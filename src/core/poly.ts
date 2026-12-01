@@ -1,16 +1,23 @@
 import polygonClipping from 'polygon-clipping';
-import type { Polygon, Segment, Vec2 } from '../types';
-import { add, clamp, dist, lineIntersection, norm, perp, scale, sub } from './vec';
+import type { Polygon, PolygonWithHoles, Segment, Vec2 } from '../types';
+import {
+  add,
+  angleOf,
+  clamp,
+  dist,
+  lerp,
+  lineIntersection,
+  norm,
+  perp,
+  pointToSegmentDist,
+  scale,
+  sub,
+} from './vec';
 
 type PCRing = [number, number][];
 type PCPoly = PCRing[];
 type PCMultiPolygon = PCPoly[];
 
-/**
- * Знаковая площадь полигона.
- * В экранных координатах (X вправо, Y вниз) > 0 означает обход по часовой стрелке,
- * при котором внутренняя нормаль ребра a->b равна perp(norm(b - a)) = (-dy, dx).
- */
 export function polySignedArea(poly: Polygon): number {
   let area = 0;
   const n = poly.length;
@@ -24,6 +31,14 @@ export function polySignedArea(poly: Polygon): number {
 
 export function polyArea(poly: Polygon): number {
   return Math.abs(polySignedArea(poly));
+}
+
+export function polyPerimeter(poly: Polygon): number {
+  let p = 0;
+  for (let i = 0; i < poly.length; i++) {
+    p += dist(poly[i], poly[(i + 1) % poly.length]);
+  }
+  return p;
 }
 
 export function ensurePositiveWinding(poly: Polygon): Polygon {
@@ -93,6 +108,14 @@ export function pointInPoly(pt: Vec2, poly: Polygon): boolean {
   return inside;
 }
 
+export function pointInPolyWithHoles(pt: Vec2, pwh: PolygonWithHoles): boolean {
+  if (!pointInPoly(pt, pwh.outer)) return false;
+  for (const h of pwh.holes) {
+    if (pointInPoly(pt, h)) return false;
+  }
+  return true;
+}
+
 export function polyEdges(poly: Polygon): Segment[] {
   const edges: Segment[] = [];
   for (let i = 0; i < poly.length; i++) {
@@ -101,7 +124,6 @@ export function polyEdges(poly: Polygon): Segment[] {
   return edges;
 }
 
-/** Убирает слипшиеся и коллинеарные вершины */
 export function cleanPoly(poly: Polygon, eps = 0.05): Polygon {
   if (poly.length < 3) return [];
   const dedup: Polygon = [];
@@ -125,21 +147,84 @@ export function cleanPoly(poly: Polygon, eps = 0.05): Polygon {
     const v1 = norm(sub(curr, prev));
     const v2 = norm(sub(next, curr));
     const crossVal = Math.abs(v1.x * v2.y - v1.y * v2.x);
-    if (crossVal > 0.015) {
+    if (crossVal > 0.012) {
       out.push(curr);
     }
   }
   return out.length >= 3 ? out : dedup;
 }
 
-/**
- * Смещает рёбра простого полигона внутрь (amount > 0) или наружу (amount < 0).
- * Используется для отступов городской стены, тротуаров и зазоров между домами.
- */
+/** Упрощает замкнутый полигон (удаляет лишние микро-точки вдоль плавных кривых) */
+export function simplifyPoly(poly: Polygon, tolerance = 0.2): Polygon {
+  const src = cleanPoly(poly, 0.06);
+  if (src.length <= 4) return src;
+
+  const dp = (pts: Vec2[], tol: number): Vec2[] => {
+    if (pts.length <= 2) return pts;
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    let maxD = -1;
+    let idx = -1;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const d = pointToSegmentDist(pts[i], first, last);
+      if (d > maxD) {
+        maxD = d;
+        idx = i;
+      }
+    }
+    if (maxD > tol && idx > 0) {
+      const left = dp(pts.slice(0, idx + 1), tol);
+      const right = dp(pts.slice(idx), tol);
+      return [...left.slice(0, -1), ...right];
+    }
+    return [first, last];
+  };
+
+  // Разрываем кольцо в самой далёкой от центроида вершине (углу)
+  const c = polyCentroid(src);
+  let startIdx = 0;
+  let maxDist = -1;
+  for (let i = 0; i < src.length; i++) {
+    const d = dist(src[i], c);
+    if (d > maxDist) {
+      maxDist = d;
+      startIdx = i;
+    }
+  }
+  const rotated = [...src.slice(startIdx), ...src.slice(0, startIdx), src[startIdx]];
+  const simp = dp(rotated, tolerance);
+  simp.pop();
+  const res = cleanPoly(simp, 0.08);
+  return res.length >= 3 ? ensurePositiveWinding(res) : src;
+}
+
+export function smoothPolyChaikin(
+  poly: Polygon,
+  iterations = 2,
+  ratio = 0.24
+): Polygon {
+  if (poly.length < 3 || iterations <= 0) return poly.slice();
+  const r = clamp(ratio, 0.05, 0.45);
+  let cur = ensurePositiveWinding(cleanPoly(poly));
+  for (let iter = 0; iter < iterations; iter++) {
+    const next: Polygon = [];
+    const n = cur.length;
+    for (let i = 0; i < n; i++) {
+      const a = cur[i];
+      const b = cur[(i + 1) % n];
+      next.push(lerp(a, b, r));
+      next.push(lerp(a, b, 1 - r));
+    }
+    cur = next;
+  }
+  return cleanPoly(cur, 0.04);
+}
+
 export function offsetPoly(poly: Polygon, amount: number): Polygon {
   const src = ensurePositiveWinding(cleanPoly(poly));
   const n = src.length;
   if (n < 3) return [];
+  if (Math.abs(amount) < 1e-5) return src;
 
   const shifted: { p: Vec2; d: Vec2 }[] = [];
   for (let i = 0; i < n; i++) {
@@ -155,7 +240,7 @@ export function offsetPoly(poly: Polygon, amount: number): Polygon {
     const prev = shifted[(i - 1 + n) % n];
     const curr = shifted[i];
     const hit = lineIntersection(prev.p, prev.d, curr.p, curr.d);
-    if (hit && dist(hit, src[i]) < Math.abs(amount) * 4 + 1) {
+    if (hit && dist(hit, src[i]) < Math.abs(amount) * 3.5 + 1) {
       out.push(hit);
     } else {
       out.push(curr.p);
@@ -188,13 +273,44 @@ export function circlePoly(center: Vec2, radius: number, segments = 24): Polygon
   return pts;
 }
 
-// --- Конвертация и булевы операции через polygon-clipping ---
+export function capsulePoly(
+  a: Vec2,
+  b: Vec2,
+  radius: number,
+  capSegs = 8
+): Polygon {
+  const d = dist(a, b);
+  if (d < 1e-4) return circlePoly(a, radius, capSegs * 2);
+  const ang = angleOf(sub(b, a));
+  const pts: Polygon = [];
+  for (let i = 0; i <= capSegs; i++) {
+    const theta = ang - Math.PI * 0.5 + (i / capSegs) * Math.PI;
+    pts.push({ x: b.x + Math.cos(theta) * radius, y: b.y + Math.sin(theta) * radius });
+  }
+  for (let i = 0; i <= capSegs; i++) {
+    const theta = ang + Math.PI * 0.5 + (i / capSegs) * Math.PI;
+    pts.push({ x: a.x + Math.cos(theta) * radius, y: a.y + Math.sin(theta) * radius });
+  }
+  return ensurePositiveWinding(pts);
+}
+
+// --- Булевы операции через polygon-clipping с защитой точности ---
+
+const snapCoord = (v: number): number => Math.round(v * 1000) / 1000;
 
 function toPCPoly(poly: Polygon): PCPoly {
   if (poly.length < 3) return [];
-  const ring: PCRing = poly.map((p) => [p.x, p.y]);
-  ring.push([poly[0].x, poly[0].y]);
+  const ring: PCRing = poly.map((p) => [snapCoord(p.x), snapCoord(p.y)]);
+  ring.push([ring[0][0], ring[0][1]]);
   return [ring];
+}
+
+function ringToPoly(ring: PCRing): Polygon {
+  const pts: Polygon = [];
+  for (let i = 0; i < ring.length - 1; i++) {
+    pts.push({ x: ring[i][0], y: ring[i][1] });
+  }
+  return cleanPoly(pts, 0.04);
 }
 
 function fromMultiPoly(mp: PCMultiPolygon): Polygon[] {
@@ -202,11 +318,7 @@ function fromMultiPoly(mp: PCMultiPolygon): Polygon[] {
   for (const poly of mp) {
     const outer = poly[0];
     if (!outer || outer.length < 4) continue;
-    const pts: Polygon = [];
-    for (let i = 0; i < outer.length - 1; i++) {
-      pts.push({ x: outer[i][0], y: outer[i][1] });
-    }
-    const cleaned = cleanPoly(pts);
+    const cleaned = ringToPoly(outer);
     if (cleaned.length >= 3 && polyArea(cleaned) > 0.25) {
       result.push(ensurePositiveWinding(cleaned));
     }
@@ -214,7 +326,24 @@ function fromMultiPoly(mp: PCMultiPolygon): Polygon[] {
   return result;
 }
 
-/** Вычитает из списка полигонов subjects все полигоны clips: subjects \ clips */
+function fromMultiPolyWithHoles(mp: PCMultiPolygon): PolygonWithHoles[] {
+  const result: PolygonWithHoles[] = [];
+  for (const poly of mp) {
+    if (!poly[0] || poly[0].length < 4) continue;
+    const outer = ringToPoly(poly[0]);
+    if (outer.length < 3 || polyArea(outer) <= 0.25) continue;
+    const holes: Polygon[] = [];
+    for (let h = 1; h < poly.length; h++) {
+      const hole = ringToPoly(poly[h]);
+      if (hole.length >= 3 && polyArea(hole) > 0.5) {
+        holes.push(ensurePositiveWinding(hole));
+      }
+    }
+    result.push({ outer: ensurePositiveWinding(outer), holes });
+  }
+  return result;
+}
+
 export function diffPolys(subjects: Polygon[], clips: Polygon[]): Polygon[] {
   const validSubj = subjects.filter((p) => p.length >= 3);
   if (validSubj.length === 0) return [];
@@ -227,11 +356,21 @@ export function diffPolys(subjects: Polygon[], clips: Polygon[]): Polygon[] {
     const res = polygonClipping.difference(subjMP, ...clipMP);
     return fromMultiPoly(res);
   } catch {
-    return validSubj;
+    // Безопасный пошаговый фолбэк, если один из вырезающих полигонов вырожден
+    let cur = validSubj;
+    for (const c of validClips) {
+      if (cur.length === 0) break;
+      try {
+        const res = polygonClipping.difference(cur.map(toPCPoly), toPCPoly(c));
+        cur = fromMultiPoly(res);
+      } catch {
+        // пропускаем проблемный полигон
+      }
+    }
+    return cur;
   }
 }
 
-/** Пересечение двух полигонов: a ∩ b */
 export function intersectPolys(a: Polygon, b: Polygon): Polygon[] {
   if (a.length < 3 || b.length < 3) return [];
   try {
@@ -242,7 +381,6 @@ export function intersectPolys(a: Polygon, b: Polygon): Polygon[] {
   }
 }
 
-/** Объединение массива полигонов */
 export function unionPolys(polys: Polygon[]): Polygon[] {
   const valid = polys.filter((p) => p.length >= 3);
   if (valid.length === 0) return [];
@@ -256,9 +394,19 @@ export function unionPolys(polys: Polygon[]): Polygon[] {
   }
 }
 
-/**
- * Сдвигает вершины полигона внутрь границ [pad, w-pad] x [pad, h-pad].
- */
+export function unionPolysWithHoles(polys: Polygon[]): PolygonWithHoles[] {
+  const valid = polys.filter((p) => p.length >= 3);
+  if (valid.length === 0) return [];
+  if (valid.length === 1) return [{ outer: ensurePositiveWinding(valid[0]), holes: [] }];
+  try {
+    const [first, ...rest] = valid.map(toPCPoly);
+    const res = polygonClipping.union(first, ...rest);
+    return fromMultiPolyWithHoles(res);
+  } catch {
+    return valid.map((p) => ({ outer: ensurePositiveWinding(p), holes: [] }));
+  }
+}
+
 export function clampPolyToBounds(
   poly: Polygon,
   w: number,

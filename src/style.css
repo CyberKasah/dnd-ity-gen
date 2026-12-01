@@ -34,8 +34,8 @@ body,
 }
 
 #sidebar {
-  width: 335px;
-  min-width: 335px;
+  width: 345px;
+  min-width: 345px;
   height: 100%;
   background: var(--panel);
   border-right: 1px solid var(--border);
@@ -169,6 +169,37 @@ select {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.building-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.building-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11.5px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.building-chip:hover {
+  border-color: var(--primary);
+}
+
+.building-chip input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  margin: 0;
 }
 
 button {

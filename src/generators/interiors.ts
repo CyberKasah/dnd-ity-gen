@@ -3,6 +3,7 @@ import {
   cleanPoly,
   ensurePositiveWinding,
   intersectPolys,
+  pointInPoly,
   polyArea,
   polyBounds,
   polyCentroid,
@@ -18,6 +19,7 @@ import {
   lerp,
   mid,
   norm,
+  perp,
   pointToSegmentDist,
   rotateAround,
   scale,
@@ -27,9 +29,12 @@ import type {
   Building,
   BuildingType,
   CityConfig,
+  District,
   Door,
   Floor,
   FloorMaterial,
+  LocationCategory,
+  LocationMeta,
   Polygon,
   Room,
   RoomRole,
@@ -46,7 +51,25 @@ interface RectBox {
   h: number;
 }
 
-/** BSP-разбиение прямоугольника дома на комнаты */
+const TITLES: Record<BuildingType, string[]> = {
+  castle: ['Донжон правителя', 'Замок Цитадели', 'Княжеский чертог'],
+  townhall: ['Ратуша', 'Зал Совета', 'Магистрат'],
+  temple: ['Храм Света', 'Собор Стражей', 'Святилище'],
+  tavern: [
+    'Таверна «Золотой сурок»',
+    'Трактир «Пьяный вепрь»',
+    'Постоялый двор «У ворот»',
+    'Таверна «Три кружки»',
+  ],
+  shop: ['Лавка древностей', 'Торговый дом', 'Лавка пряностей', 'Портняжная', 'Аптекарь'],
+  smithy: ['Кузница', 'Оружейная мастерская', 'Подковный двор'],
+  stables: ['Конюшни', 'Почтовый двор', 'Конный ряд'],
+  barracks: ['Казармы стражи', 'Караульный дом'],
+  warehouse: ['Склад гильдии', 'Амбар', 'Товарный пакгауз'],
+  manor: ['Особняк знати', 'Усадьба патриция', 'Дом советника'],
+  house: ['Жилой дом'],
+};
+
 function bspSplit(
   box: RectBox,
   minRoomDim: number,
@@ -63,40 +86,45 @@ function bspSplit(
     return;
   }
 
-  // Для таверны/склада на первом шаге отрезаем большой главный зал и больше его не дробим
   if (keepMainHall && depth === 0) {
     const splitX = box.w >= box.h;
     if (splitX && canX) {
-      const hallW = Math.round(box.w * rng.range(0.55, 0.68) * 2) / 2;
+      const hallW = Math.round(box.w * rng.range(0.56, 0.7) * 2) / 2;
       const sideW = box.w - hallW;
       if (sideW >= minRoomDim) {
-        if (rng.chance(0.5)) {
-          out.push({ x: box.x, y: box.y, w: hallW, h: box.h });
-          bspSplit({ x: box.x + hallW, y: box.y, w: sideW, h: box.h }, minRoomDim, maxRoomDim, false, depth + 1, rng, out);
-        } else {
-          out.push({ x: box.x + sideW, y: box.y, w: hallW, h: box.h });
-          bspSplit({ x: box.x, y: box.y, w: sideW, h: box.h }, minRoomDim, maxRoomDim, false, depth + 1, rng, out);
-        }
+        out.push({ x: box.x, y: box.y, w: hallW, h: box.h });
+        bspSplit(
+          { x: box.x + hallW, y: box.y, w: sideW, h: box.h },
+          minRoomDim,
+          maxRoomDim,
+          false,
+          depth + 1,
+          rng,
+          out
+        );
         return;
       }
     } else if (!splitX && canY) {
-      const hallH = Math.round(box.h * rng.range(0.55, 0.68) * 2) / 2;
+      const hallH = Math.round(box.h * rng.range(0.56, 0.7) * 2) / 2;
       const sideH = box.h - hallH;
       if (sideH >= minRoomDim) {
-        if (rng.chance(0.5)) {
-          out.push({ x: box.x, y: box.y, w: box.w, h: hallH });
-          bspSplit({ x: box.x, y: box.y + hallH, w: box.w, h: sideH }, minRoomDim, maxRoomDim, false, depth + 1, rng, out);
-        } else {
-          out.push({ x: box.x, y: box.y + sideH, w: box.w, h: hallH });
-          bspSplit({ x: box.x, y: box.y, w: box.w, h: sideH }, minRoomDim, maxRoomDim, false, depth + 1, rng, out);
-        }
+        out.push({ x: box.x, y: box.y, w: box.w, h: hallH });
+        bspSplit(
+          { x: box.x, y: box.y + hallH, w: box.w, h: sideH },
+          minRoomDim,
+          maxRoomDim,
+          false,
+          depth + 1,
+          rng,
+          out
+        );
         return;
       }
     }
   }
 
   const mustSplit = box.w > maxRoomDim || box.h > maxRoomDim;
-  if (!mustSplit && depth >= 2 && rng.chance(0.4)) {
+  if (!mustSplit && depth >= 2 && rng.chance(0.45)) {
     out.push(box);
     return;
   }
@@ -106,33 +134,61 @@ function bspSplit(
       ? true
       : canY && !canX
         ? false
-        : box.w > box.h * 1.15
+        : box.w > box.h * 1.12
           ? true
-          : box.h > box.w * 1.15
+          : box.h > box.w * 1.12
             ? false
             : rng.chance(0.5);
 
   if (splitX) {
     const cut = Math.round(rng.range(minRoomDim, box.w - minRoomDim) * 2) / 2;
-    bspSplit({ x: box.x, y: box.y, w: cut, h: box.h }, minRoomDim, maxRoomDim, false, depth + 1, rng, out);
-    bspSplit({ x: box.x + cut, y: box.y, w: box.w - cut, h: box.h }, minRoomDim, maxRoomDim, false, depth + 1, rng, out);
+    bspSplit(
+      { x: box.x, y: box.y, w: cut, h: box.h },
+      minRoomDim,
+      maxRoomDim,
+      false,
+      depth + 1,
+      rng,
+      out
+    );
+    bspSplit(
+      { x: box.x + cut, y: box.y, w: box.w - cut, h: box.h },
+      minRoomDim,
+      maxRoomDim,
+      false,
+      depth + 1,
+      rng,
+      out
+    );
   } else {
     const cut = Math.round(rng.range(minRoomDim, box.h - minRoomDim) * 2) / 2;
-    bspSplit({ x: box.x, y: box.y, w: box.w, h: cut }, minRoomDim, maxRoomDim, false, depth + 1, rng, out);
-    bspSplit({ x: box.x, y: box.y + cut, w: box.w, h: box.h - cut }, minRoomDim, maxRoomDim, false, depth + 1, rng, out);
+    bspSplit(
+      { x: box.x, y: box.y, w: box.w, h: cut },
+      minRoomDim,
+      maxRoomDim,
+      false,
+      depth + 1,
+      rng,
+      out
+    );
+    bspSplit(
+      { x: box.x, y: box.y + cut, w: box.w, h: box.h - cut },
+      minRoomDim,
+      maxRoomDim,
+      false,
+      depth + 1,
+      rng,
+      out
+    );
   }
 }
 
-/** Находит общий перекрывающийся отрезок между двумя коллинеарными рёбрами */
-function sharedEdgeSegment(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2, eps = 0.14): Segment | null {
+function sharedEdgeSegment(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2, eps = 0.16): Segment | null {
   const dirA = norm(sub(a2, a1));
   const dirB = norm(sub(b2, b1));
-  // Проверка параллельности
-  if (Math.abs(dirA.x * dirB.y - dirA.y * dirB.x) > 0.08) return null;
-  // Проверка коллинеарности (расстояние от b1 до прямой A)
+  if (Math.abs(dirA.x * dirB.y - dirA.y * dirB.x) > 0.09) return null;
   const rel = sub(b1, a1);
-  const perpDist = Math.abs(rel.x * -dirA.y + rel.y * dirA.x);
-  if (perpDist > eps) return null;
+  if (Math.abs(rel.x * -dirA.y + rel.y * dirA.x) > eps) return null;
 
   const lenA = dist(a1, a2);
   const tB1 = dot(sub(b1, a1), dirA);
@@ -140,17 +196,15 @@ function sharedEdgeSegment(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2, eps = 0.14): 
   const lo = Math.max(0, Math.min(tB1, tB2));
   const hi = Math.min(lenA, Math.max(tB1, tB2));
 
-  if (hi - lo < 0.75) return null;
+  if (hi - lo < 0.8) return null;
   return [add(a1, scale(dirA, lo)), add(a1, scale(dirA, hi))];
 }
 
 function findBestSharedWall(polyA: Polygon, polyB: Polygon): Segment | null {
   let best: Segment | null = null;
   let bestLen = 0;
-  const edgesA = polyEdges(polyA);
-  const edgesB = polyEdges(polyB);
-  for (const [a1, a2] of edgesA) {
-    for (const [b1, b2] of edgesB) {
+  for (const [a1, a2] of polyEdges(polyA)) {
+    for (const [b1, b2] of polyEdges(polyB)) {
       const seg = sharedEdgeSegment(a1, a2, b1, b2);
       if (seg) {
         const l = dist(seg[0], seg[1]);
@@ -165,46 +219,107 @@ function findBestSharedWall(polyA: Polygon, polyB: Polygon): Segment | null {
 }
 
 function pickFloorMaterial(role: RoomRole, type: BuildingType, rng: RNG): FloorMaterial {
-  if (role === 'tavern_main') return rng.chance(0.6) ? 'wood_dark' : 'wood_light';
-  if (role === 'kitchen') return rng.chance(0.55) ? 'warm_tile' : 'stone_tile';
+  if (role === 'throne' || role === 'sanctuary' || role === 'council') return 'stone_tile';
+  if (role === 'armory' || role === 'forge') return 'stone_tile';
+  if (role === 'stall_bay') return 'dirt';
+  if (type === 'castle') return rng.chance(0.7) ? 'stone_tile' : 'wood_dark';
+  if (type === 'temple') return 'stone_tile';
+  if (role === 'tavern_main') return rng.chance(0.55) ? 'wood_dark' : 'wood_light';
+  if (role === 'kitchen') return rng.chance(0.6) ? 'warm_tile' : 'stone_tile';
   if (role === 'shop') return rng.chance(0.5) ? 'warm_tile' : 'wood_light';
   if (role === 'storage') return rng.chance(0.55) ? 'stone_tile' : 'dirt';
-  if (role === 'barracks') return rng.chance(0.6) ? 'stone_tile' : 'wood_dark';
+  if (role === 'barracks') return rng.chance(0.55) ? 'stone_tile' : 'wood_dark';
   if (role === 'bedroom') return rng.chance(0.75) ? 'wood_light' : 'wood_dark';
-  if (type === 'warehouse') return 'dirt';
+  if (type === 'manor') return rng.pick(['wood_light', 'warm_tile', 'stone_tile']);
   return rng.pick(['wood_light', 'wood_dark', 'warm_tile']);
 }
 
 function assignRole(
   index: number,
   entranceRoomIdx: number,
+  largestRoomIdx: number,
   area: number,
   type: BuildingType,
   rng: RNG
 ): RoomRole {
+  if (type === 'castle') {
+    if (index === largestRoomIdx) return 'throne';
+    if (index === entranceRoomIdx) return 'hall';
+    return rng.pick(['armory', 'barracks', 'bedroom', 'kitchen', 'storage']);
+  }
+  if (type === 'temple') {
+    if (index === largestRoomIdx || index === entranceRoomIdx) return 'sanctuary';
+    return rng.pick(['hall', 'storage']);
+  }
   if (index === entranceRoomIdx) {
     if (type === 'tavern') return 'tavern_main';
     if (type === 'shop') return 'shop';
     if (type === 'barracks') return 'barracks';
     if (type === 'warehouse') return 'storage';
+    if (type === 'townhall') return 'council';
+    if (type === 'smithy') return 'forge';
+    if (type === 'stables') return 'stall_bay';
     return 'hall';
   }
-  if (type === 'tavern') {
-    return area > 14 ? rng.pick(['kitchen', 'bedroom']) : 'storage';
-  }
+  if (type === 'tavern') return area > 13 ? rng.pick(['kitchen', 'bedroom']) : 'storage';
+  if (type === 'townhall') return index === largestRoomIdx ? 'council' : rng.pick(['hall', 'storage']);
+  if (type === 'smithy') return rng.pick(['storage', 'bedroom', 'armory']);
+  if (type === 'stables') return area > 11 ? 'stall_bay' : 'storage';
   if (type === 'warehouse') return 'storage';
-  if (type === 'barracks') return area > 14 ? 'barracks' : 'storage';
-  if (type === 'shop') {
-    return rng.pick(['storage', 'bedroom', 'kitchen']);
-  }
-  // Обычный жилой дом
-  if (area < 10) return rng.chance(0.6) ? 'storage' : 'kitchen';
+  if (type === 'barracks') return area > 12 ? 'barracks' : 'armory';
+  if (type === 'shop') return rng.pick(['storage', 'bedroom', 'kitchen']);
+  if (type === 'manor') return rng.pick(['bedroom', 'hall', 'kitchen', 'bedroom']);
+
+  if (area < 9.5) return rng.chance(0.55) ? 'storage' : 'kitchen';
   return rng.pick(['bedroom', 'bedroom', 'kitchen', 'hall']);
+}
+
+function buildLocationMeta(
+  type: BuildingType,
+  district: District,
+  locationNum: number,
+  rng: RNG
+): LocationMeta {
+  if (type === 'castle') {
+    return {
+      category: 'popular',
+      code: 'ЦТ1',
+      title: rng.pick(TITLES.castle),
+      districtId: district.id,
+    };
+  }
+
+  let category: LocationCategory = 'residential';
+  if (type === 'townhall' || type === 'temple' || (type === 'tavern' && rng.chance(0.6))) {
+    category = 'popular';
+  } else if (
+    type === 'shop' ||
+    type === 'smithy' ||
+    type === 'stables' ||
+    type === 'barracks' ||
+    type === 'manor'
+  ) {
+    category = rng.chance(0.2) ? 'hidden' : 'common';
+  } else if (type === 'warehouse' && rng.chance(0.45)) {
+    category = 'hidden';
+  } else if (type === 'tavern') {
+    category = rng.chance(0.35) ? 'hidden' : 'common';
+  }
+
+  return {
+    category,
+    code: `${district.code}${locationNum}`,
+    title: rng.pick(TITLES[type]),
+    districtId: district.id,
+  };
 }
 
 export function generateBuildingInterior(
   id: string,
   lot: BuildingLot,
+  neighborFootprints: Polygon[],
+  district: District,
+  locationNum: number,
   config: CityConfig,
   rng: RNG
 ): Building {
@@ -217,28 +332,50 @@ export function generateBuildingInterior(
   const localFootprint = ensurePositiveWinding(lot.footprint.map(toLocal));
   const b = polyBounds(localFootprint);
 
-  // Для Метода А привязываем разбиение комнат к целым клеткам сетки D&D
   const snapX = rot === 0 ? Math.floor(b.minX) : b.minX;
   const snapY = rot === 0 ? Math.floor(b.minY) : b.minY;
   const snapW = rot === 0 ? Math.ceil(b.maxX) - snapX : b.w;
   const snapH = rot === 0 ? Math.ceil(b.maxY) - snapY : b.h;
 
-  const minRoomDim = clamp(4.2 - config.roomSplitDetail * 1.4, 2.7, 4.5);
-  const maxRoomDim = clamp(8.5 - config.roomSplitDetail * 3.0, 5.0, 9.0);
-  const keepMainHall = lot.type === 'tavern' || lot.type === 'warehouse';
+  const minRoomDim =
+    lot.type === 'castle'
+      ? 3.8
+      : clamp(4.0 - config.roomSplitDetail * 1.2, 2.7, 4.2);
+  const maxRoomDim =
+    lot.type === 'castle'
+      ? 8.5
+      : clamp(8.2 - config.roomSplitDetail * 2.8, 4.8, 8.6);
+  const keepMainHall =
+    lot.type === 'castle' ||
+    lot.type === 'tavern' ||
+    lot.type === 'warehouse' ||
+    lot.type === 'townhall' ||
+    lot.type === 'temple' ||
+    lot.type === 'stables';
 
   const rawRects: RectBox[] = [];
-  bspSplit(
-    { x: snapX, y: snapY, w: snapW, h: snapH },
-    minRoomDim,
-    maxRoomDim,
-    keepMainHall,
-    0,
-    rng,
-    rawRects
-  );
+  if (lot.type === 'stables' || (lot.type === 'temple' && polyArea(localFootprint) < 64)) {
+    bspSplit(
+      { x: snapX, y: snapY, w: snapW, h: snapH },
+      minRoomDim * 1.25,
+      maxRoomDim * 1.45,
+      true,
+      0,
+      rng,
+      rawRects
+    );
+  } else {
+    bspSplit(
+      { x: snapX, y: snapY, w: snapW, h: snapH },
+      minRoomDim,
+      maxRoomDim,
+      keepMainHall,
+      0,
+      rng,
+      rawRects
+    );
+  }
 
-  // Обрезаем BSP-прямоугольники внешним полигоном дома
   let roomPolys: Polygon[] = [];
   for (const r of rawRects) {
     const pieces = intersectPolys(rectPoly(r.x, r.y, r.w, r.h), localFootprint);
@@ -247,49 +384,35 @@ export function generateBuildingInterior(
     }
   }
 
-  // Сливаем мелкие «огрызки» (меньше 5.5 клеток) с соседними комнатами
-  const minRoomArea = 5.5;
-  let mergedAny = true;
-  let guard = 0;
-  while (mergedAny && roomPolys.length > 1 && guard < 20) {
-    mergedAny = false;
-    guard++;
+  const minRoomArea = lot.type === 'castle' ? 9.0 : 6.0;
+  for (let guard = 0; guard < 20 && roomPolys.length > 1; guard++) {
     const smallIdx = roomPolys.findIndex((p) => polyArea(p) < minRoomArea);
     if (smallIdx === -1) break;
 
     let bestNeighbor = -1;
-    let bestSharedLen = 0;
+    let bestLen = 0;
     for (let j = 0; j < roomPolys.length; j++) {
       if (j === smallIdx) continue;
       const shared = findBestSharedWall(roomPolys[smallIdx], roomPolys[j]);
-      if (shared) {
-        const l = dist(shared[0], shared[1]);
-        if (l > bestSharedLen) {
-          bestSharedLen = l;
-          bestNeighbor = j;
-        }
+      if (shared && dist(shared[0], shared[1]) > bestLen) {
+        bestLen = dist(shared[0], shared[1]);
+        bestNeighbor = j;
       }
     }
 
-    if (bestNeighbor !== -1) {
-      const merged = unionPolys([roomPolys[smallIdx], roomPolys[bestNeighbor]]);
-      if (merged.length === 1) {
-        const hi = Math.max(smallIdx, bestNeighbor);
-        const lo = Math.min(smallIdx, bestNeighbor);
-        roomPolys.splice(hi, 1);
-        roomPolys.splice(lo, 1);
-        roomPolys.push(merged[0]);
-        mergedAny = true;
-      }
-    }
+    if (bestNeighbor === -1) break;
+    const merged = unionPolys([roomPolys[smallIdx], roomPolys[bestNeighbor]]);
+    if (merged.length !== 1) break;
+
+    const hi = Math.max(smallIdx, bestNeighbor);
+    const lo = Math.min(smallIdx, bestNeighbor);
+    roomPolys.splice(hi, 1);
+    roomPolys.splice(lo, 1);
+    roomPolys.push(merged[0]);
   }
 
-  // Фолбэк, если всё схлопнулось
-  if (roomPolys.length === 0) {
-    roomPolys = [localFootprint];
-  }
+  if (roomPolys.length === 0) roomPolys = [localFootprint];
 
-  // --- Граф смежности комнат и внутренние стены ---
   interface SharedLink {
     i: number;
     j: number;
@@ -305,14 +428,11 @@ export function generateBuildingInterior(
       if (seg) {
         const l = dist(seg[0], seg[1]);
         innerWallsLocal.push(seg);
-        if (l >= 1.35) {
-          links.push({ i, j, seg, len: l });
-        }
+        if (l >= 1.35) links.push({ i, j, seg, len: l });
       }
     }
   }
 
-  // MST (остовное дерево), чтобы ВСЕ комнаты были гарантированно соединены дверьми
   const parent = roomPolys.map((_, i) => i);
   const find = (x: number): number => (parent[x] === x ? x : (parent[x] = find(parent[x])));
   const unite = (a: number, b: number): boolean => {
@@ -324,13 +444,13 @@ export function generateBuildingInterior(
   };
 
   const doorsLocal: Door[] = [];
-  const doorWidth = 1.05;
+  const doorWidth = lot.type === 'castle' ? 1.25 : 1.05;
   const shuffledLinks = rng.shuffle(links).sort((a, b) => b.len - a.len);
 
   const addDoorOnSeg = (seg: Segment, width: number, isEntrance: boolean) => {
     const segLen = dist(seg[0], seg[1]);
     const w = Math.min(width, segLen * 0.65);
-    const c = lerp(seg[0], seg[1], rng.range(0.38, 0.62));
+    const c = lerp(seg[0], seg[1], rng.range(0.4, 0.6));
     const d = norm(sub(seg[1], seg[0]));
     doorsLocal.push({
       a: add(c, scale(d, -w * 0.5)),
@@ -339,92 +459,76 @@ export function generateBuildingInterior(
     });
   };
 
-  const usedLinkIdx = new Set<number>();
+  const used = new Set<number>();
   for (let k = 0; k < shuffledLinks.length; k++) {
-    const link = shuffledLinks[k];
-    if (unite(link.i, link.j)) {
-      addDoorOnSeg(link.seg, doorWidth, false);
-      usedLinkIdx.add(k);
+    if (unite(shuffledLinks[k].i, shuffledLinks[k].j)) {
+      addDoorOnSeg(shuffledLinks[k].seg, doorWidth, false);
+      used.add(k);
     }
   }
-
-  // Кольцевые доп. двери для тактики D&D
   for (let k = 0; k < shuffledLinks.length; k++) {
-    if (usedLinkIdx.has(k)) continue;
-    if (rng.chance(config.extraDoorChance)) {
+    if (!used.has(k) && rng.chance(config.extraDoorChance)) {
       addDoorOnSeg(shuffledLinks[k].seg, doorWidth, false);
     }
   }
 
-  // --- Входная дверь (строго на стене, смотрящей к ближайшей дороге/площади) ---
-  const localRoadTarget = toLocal(lot.nearestRoadPoint);
-  const outerEdgesLocal = polyEdges(localFootprint);
-
-  let bestEdgeIdx = -1;
-  let bestEdgeDist = Infinity;
-  for (let e = 0; e < outerEdgesLocal.length; e++) {
-    const [p1, p2] = outerEdgesLocal[e];
-    if (dist(p1, p2) < 1.7) continue;
-    const m = mid(p1, p2);
-    const d = dist(m, localRoadTarget);
-    if (d < bestEdgeDist) {
-      bestEdgeDist = d;
-      bestEdgeIdx = e;
-    }
-  }
+  // Входная дверь на фасадном ребре lot.frontEdge
+  const frontA = toLocal(lot.frontEdge[0]);
+  const frontB = toLocal(lot.frontEdge[1]);
+  const entW =
+    lot.type === 'castle' ||
+    lot.type === 'townhall' ||
+    lot.type === 'temple' ||
+    lot.type === 'tavern' ||
+    lot.type === 'stables'
+      ? 1.65
+      : 1.05;
 
   let entranceRoomIdx = 0;
-  let entranceMidLocal: Vec2 | null = null;
+  let bestFrontSeg: Segment = [frontA, frontB];
+  let bestFrontLen = 0;
 
-  if (bestEdgeIdx !== -1) {
-    const [e1, e2] = outerEdgesLocal[bestEdgeIdx];
-    const entW = lot.type === 'tavern' || lot.type === 'shop' ? 1.35 : 1.05;
-
-    // Ставим вход в пределах той комнаты, которая выходит на это ребро
-    let bestSegOnRoom: Segment = [e1, e2];
-    let bestRoomScore = Infinity;
-
-    for (let r = 0; r < roomPolys.length; r++) {
-      for (const [r1, r2] of polyEdges(roomPolys[r])) {
-        const shared = sharedEdgeSegment(e1, e2, r1, r2, 0.2);
-        if (shared && dist(shared[0], shared[1]) >= entW + 0.45) {
-          const score = dist(mid(shared[0], shared[1]), localRoadTarget);
-          if (score < bestRoomScore) {
-            bestRoomScore = score;
-            bestSegOnRoom = shared;
-            entranceRoomIdx = r;
-          }
-        }
+  for (let r = 0; r < roomPolys.length; r++) {
+    for (const [r1, r2] of polyEdges(roomPolys[r])) {
+      const shared = sharedEdgeSegment(frontA, frontB, r1, r2, 0.25);
+      if (shared && dist(shared[0], shared[1]) > bestFrontLen) {
+        bestFrontLen = dist(shared[0], shared[1]);
+        bestFrontSeg = shared;
+        entranceRoomIdx = r;
       }
     }
-
-    const segLen = dist(bestSegOnRoom[0], bestSegOnRoom[1]);
-    const w = Math.min(entW, segLen * 0.6);
-    const c = mid(bestSegOnRoom[0], bestSegOnRoom[1]);
-    const d = norm(sub(bestSegOnRoom[1], bestSegOnRoom[0]));
-    doorsLocal.push({
-      a: add(c, scale(d, -w * 0.5)),
-      b: add(c, scale(d, w * 0.5)),
-      isEntrance: true,
-    });
-    entranceMidLocal = c;
   }
 
-  // --- Окна на наружных стенах ---
+  const entMidLocal = mid(bestFrontSeg[0], bestFrontSeg[1]);
+  const entDir = norm(sub(bestFrontSeg[1], bestFrontSeg[0]));
+  const finalEntW = Math.min(entW, dist(bestFrontSeg[0], bestFrontSeg[1]) * 0.65);
+  doorsLocal.push({
+    a: add(entMidLocal, scale(entDir, -finalEntW * 0.5)),
+    b: add(entMidLocal, scale(entDir, finalEntW * 0.5)),
+    isEntrance: true,
+  });
+
+  // Окна (для замка — узкие бойницы, для остальных — обычные окна на открытых стенах)
+  const outerEdgesLocal = polyEdges(localFootprint);
   const windowsLocal: WindowOpening[] = [];
+
   for (const [e1, e2] of outerEdgesLocal) {
     const segLen = dist(e1, e2);
     if (segLen < 2.6) continue;
     const d = norm(sub(e2, e1));
+    const outwardLocal = scale(perp(d), -1);
+
+    const probeWorld = toWorld(add(mid(e1, e2), scale(outwardLocal, 1.0)));
+    const blockedByNeighbor = neighborFootprints.some((nf) => pointInPoly(probeWorld, nf));
+    if (blockedByNeighbor) continue;
+
     const count = segLen > 7.5 ? 2 : 1;
-
-    for (let wIdx = 0; wIdx < count; wIdx++) {
-      if (!rng.chance(0.7)) continue;
-      const t = count === 1 ? 0.5 : wIdx === 0 ? 0.3 : 0.7;
+    for (let wi = 0; wi < count; wi++) {
+      if (!rng.chance(0.75)) continue;
+      const t = count === 1 ? 0.5 : wi === 0 ? 0.28 : 0.72;
       const c = lerp(e1, e2, t);
-      if (entranceMidLocal && dist(c, entranceMidLocal) < 1.8) continue;
+      if (dist(c, entMidLocal) < 1.95) continue;
 
-      // Не ставим окно прямо на стыке с внутренней перегородкой
       let hitsInner = false;
       for (const [i1, i2] of innerWallsLocal) {
         if (pointToSegmentDist(c, i1, i2) < 0.75) {
@@ -434,7 +538,7 @@ export function generateBuildingInterior(
       }
       if (hitsInner) continue;
 
-      const winW = 1.05;
+      const winW = lot.type === 'castle' ? 0.72 : 1.05;
       windowsLocal.push({
         a: add(c, scale(d, -winW * 0.5)),
         b: add(c, scale(d, winW * 0.5)),
@@ -442,11 +546,20 @@ export function generateBuildingInterior(
     }
   }
 
-  // --- Переводим всё в мировые координаты и собираем комнаты ---
+  let largestRoomIdx = 0;
+  let largestArea = -1;
+  roomPolys.forEach((rp, idx) => {
+    const a = polyArea(rp);
+    if (a > largestArea) {
+      largestArea = a;
+      largestRoomIdx = idx;
+    }
+  });
+
   const rooms: Room[] = roomPolys.map((rp, idx) => {
     const worldPoly = ensurePositiveWinding(cleanPoly(rp.map(toWorld), 0.08));
     const area = polyArea(worldPoly);
-    const role = assignRole(idx, entranceRoomIdx, area, lot.type, rng);
+    const role = assignRole(idx, entranceRoomIdx, largestRoomIdx, area, lot.type, rng);
     return {
       id: `${id}_r${idx}`,
       role,
@@ -477,8 +590,11 @@ export function generateBuildingInterior(
     id,
     type: lot.type,
     footprint: lot.footprint,
+    frontEdge: lot.frontEdge,
     rotation: lot.rotation,
     wallStyle: lot.wallStyle,
+    districtId: lot.districtId,
+    location: buildLocationMeta(lot.type, district, locationNum, rng),
     floors: [floor0],
   };
 }

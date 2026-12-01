@@ -1,103 +1,216 @@
 export interface Vec2 {
-  x: number; // В координатах сетки (1.0 = 1 клетка D&D = 5 футов)
+  x: number;
   y: number;
 }
 
 export type Segment = [Vec2, Vec2];
 export type Polygon = Vec2[];
 
+export interface PolygonWithHoles {
+  outer: Polygon;
+  holes: Polygon[];
+}
+
+export type CityShape =
+  | 'organic'
+  | 'oval'
+  | 'hexagon'
+  | 'octagon'
+  | 'pentagon'
+  | 'triangle'
+  | 'rectangle';
+
+export type CityLayout = 'chaotic' | 'organic' | 'radial' | 'linear' | 'grid';
+export type BuildingMode = 'frontage' | 'chaotic' | 'dense_row';
+export type CityScale = 'village' | 'small' | 'large' | 'huge';
+export type WallType = 'none' | 'palisade' | 'stone' | 'bastion';
+export type MoatType = 'none' | 'water' | 'dry';
+export type RiverMode = 'none' | 'meander' | 'island' | 'confluence' | 'edge';
 export type TowerShape = 'round' | 'square' | 'mix';
 export type PlazaShape = 'circle' | 'trapezoid' | 'polygon' | 'mix';
-export type BuildingType = 'house' | 'tavern' | 'shop' | 'barracks' | 'warehouse';
-export type RoomRole = 'hall' | 'bedroom' | 'kitchen' | 'storage' | 'tavern_main' | 'shop' | 'barracks';
+export type DistrictType = 'noble' | 'market' | 'craft' | 'residential' | 'slums' | 'military';
+export type LocationCategory = 'popular' | 'common' | 'hidden' | 'residential';
+
+export type BuildingType =
+  | 'house'
+  | 'tavern'
+  | 'shop'
+  | 'barracks'
+  | 'warehouse'
+  | 'townhall'
+  | 'smithy'
+  | 'stables'
+  | 'temple'
+  | 'manor'
+  | 'castle';
+
+export type RoomRole =
+  | 'hall'
+  | 'corridor'
+  | 'bedroom'
+  | 'kitchen'
+  | 'storage'
+  | 'tavern_main'
+  | 'shop'
+  | 'barracks'
+  | 'council'
+  | 'forge'
+  | 'stall_bay'
+  | 'throne'
+  | 'armory'
+  | 'sanctuary';
+
 export type FloorMaterial = 'wood_light' | 'wood_dark' | 'stone_tile' | 'warm_tile' | 'dirt';
 
 export interface CityConfig {
-  // Карта и сид
+  // Карта, форма, масштаб и планировка
   seed: number;
+  scale: CityScale;
+  cityShape: CityShape;
+  layout: CityLayout;
   gridWidth: number;
   gridHeight: number;
   pxPerCell: number;
 
-  // Городская стена
+  // Укрепления, стены и ров
   hasWalls: boolean;
-  wallMargin: number;       // отступ стены от края карты (клеток)
-  wallThickness: number;    // толщина каменной стены (клеток)
-  wallJitter: number;       // 0..1 неровность контура стены
-  towerCount: number;       // кол-во башен (помимо воротных)
+  wallType: WallType;
+  moatType: MoatType;
+  wallMargin: number;
+  wallThickness: number;
+  wallJitter: number;
+  moatWidth: number;
+  towerCount: number;
   towerShape: TowerShape;
-  towerRadius: number;      // радиус башен (клеток)
-  gateCount: number;        // 2..4 ворот
+  towerRadius: number;
+  gateCount: number;
+  hasCitadel: boolean;
+  citadelScale: number;
 
-  // Площади и дороги
-  plazaCount: number;       // 0..3
+  // Река и поля
+  riverMode: RiverMode;
+  riverWidth: number;
+  riverCurviness: number;
+  maxBridges: number;
+  hasFields: boolean;
+  fieldDensity: number;
+
+  // Площади и настройки улиц
+  plazaCount: number;
   plazaShape: PlazaShape;
-  plazaScale: number;       // 0.6..1.6 множитель размера
-  roadCurviness: number;    // 0..1 извилистость
-  mainRoadWidth: number;    // ширина главных магистралей (клеток)
-  streetDensity: number;    // 0..1 плотность вторичных улиц
-  alleyDensity: number;     // 0..1 плотность узких переулков
+  plazaScale: number;
+  hasRingRoad: boolean;
+  roadCurviness: number;
+  roadSmoothing: number;
+  mainRoadWidth: number;
+  streetWidth: number;
+  alleyWidth: number;
+  streetDensity: number;
+  alleyDensity: number;
 
-  // Дома и застройка
-  buildingDensity: number;    // 0.2..1.0 заполненность кварталов
-  rotatedHouseRatio: number;  // 0..1 доля домов по Методу Б (повёрнутых)
-  minHouseSize: number;       // мин. сторона дома (клеток)
-  maxHouseSize: number;       // макс. сторона дома (клеток)
-  buildingGap: number;        // зазор между домами / от дорог
-  lShapeChance: number;       // 0..0.8 шанс Г-образного дома
+  // Застройка и выбор зданий
+  buildingMode: BuildingMode;
+  buildingDensity: number;
+  rotatedHouseRatio: number;
+  minHouseSize: number;
+  maxHouseSize: number;
+  buildingGap: number;
+  lShapeChance: number;
+  courtyardFences: boolean;
+  enabledBuildings: Record<BuildingType, boolean>;
 
-  // Интерьеры и наполнение
-  roomSplitDetail: number;    // 0..1 глубина нарезки на комнаты
-  extraDoorChance: number;    // 0..1 шанс кольцевых доп. дверей
-  furnitureDensity: number;   // 0..1 плотность мебели
-  streetPropsDensity: number; // 0..1 телеги, бочки, колодцы, деревья
+  // Интерьеры, декор и зелень
+  roomSplitDetail: number;
+  extraDoorChance: number;
+  furnitureDensity: number;
+  streetPropsDensity: number;
+  greeneryDensity: number;
 
-  // Визуал и TTS
-  shadowIntensity: number;    // 0..1 сила падающих теней
-  cobbleDetail: number;       // 0..1 детализация брусчатки
+  // Визуал, районы и TTS
+  shadowIntensity: number;
+  cobbleDetail: number;
   showGrid: boolean;
-  gridOpacity: number;        // 0.05..0.6
+  gridOpacity: number;
+  showDistricts: boolean;
 }
+
+export const DEFAULT_ENABLED_BUILDINGS: Record<BuildingType, boolean> = {
+  house: true,
+  tavern: true,
+  shop: true,
+  smithy: true,
+  stables: true,
+  townhall: true,
+  temple: true,
+  barracks: true,
+  warehouse: true,
+  manor: true,
+  castle: true,
+};
 
 export const DEFAULT_CONFIG: CityConfig = {
   seed: 42107,
-  gridWidth: 110,
-  gridHeight: 60,
+  scale: 'large',
+  cityShape: 'organic',
+  layout: 'organic',
+  gridWidth: 145,
+  gridHeight: 90,
   pxPerCell: 64,
 
   hasWalls: true,
-  wallMargin: 5,
-  wallThickness: 2.2,
+  wallType: 'stone',
+  moatType: 'water',
+  wallMargin: 11,
+  wallThickness: 2.0,
   wallJitter: 0.35,
-  towerCount: 8,
+  moatWidth: 3.4,
+  towerCount: 10,
   towerShape: 'mix',
-  towerRadius: 2.6,
-  gateCount: 3,
+  towerRadius: 2.2,
+  gateCount: 4,
+  hasCitadel: true,
+  citadelScale: 0.9,
+
+  riverMode: 'island',
+  riverWidth: 5.4,
+  riverCurviness: 0.65,
+  maxBridges: 4,
+  hasFields: true,
+  fieldDensity: 0.78,
 
   plazaCount: 2,
   plazaShape: 'mix',
-  plazaScale: 1.0,
-  roadCurviness: 0.45,
-  mainRoadWidth: 4.4,
-  streetDensity: 0.65,
-  alleyDensity: 0.55,
+  plazaScale: 0.85,
+  hasRingRoad: true,
+  roadCurviness: 0.42,
+  roadSmoothing: 0.72,
+  mainRoadWidth: 3.2,
+  streetWidth: 2.0,
+  alleyWidth: 1.3,
+  streetDensity: 0.58,
+  alleyDensity: 0.38,
 
-  buildingDensity: 0.85,
-  rotatedHouseRatio: 0.2,
-  minHouseSize: 6,
-  maxHouseSize: 13,
-  buildingGap: 1.1,
-  lShapeChance: 0.3,
+  buildingMode: 'frontage',
+  buildingDensity: 0.9,
+  rotatedHouseRatio: 0.35,
+  minHouseSize: 5.0,
+  maxHouseSize: 10.0,
+  buildingGap: 0.75,
+  lShapeChance: 0.32,
+  courtyardFences: true,
+  enabledBuildings: { ...DEFAULT_ENABLED_BUILDINGS },
 
-  roomSplitDetail: 0.6,
+  roomSplitDetail: 0.58,
   extraDoorChance: 0.35,
-  furnitureDensity: 0.75,
-  streetPropsDensity: 0.6,
+  furnitureDensity: 0.85,
+  streetPropsDensity: 0.75,
+  greeneryDensity: 0.82,
 
-  shadowIntensity: 0.7,
-  cobbleDetail: 0.8,
+  shadowIntensity: 0.72,
+  cobbleDetail: 0.85,
   showGrid: true,
-  gridOpacity: 0.22,
+  gridOpacity: 0.2,
+  showDistricts: false,
 };
 
 export interface Tower {
@@ -108,13 +221,67 @@ export interface Tower {
   isGatehouse: boolean;
 }
 
+export interface Bastion {
+  center: Vec2;
+  polygon: Polygon;
+  innerPoly: Polygon;
+  angle: number;
+}
+
 export interface Gate {
   pos: Vec2;
-  normal: Vec2; // единичный вектор наружу
+  normal: Vec2;
   angle: number;
   width: number;
   leftTower: Tower;
   rightTower: Tower;
+}
+
+export interface Bridge {
+  center: Vec2;
+  angle: number;
+  length: number;
+  width: number;
+  style: 'stone' | 'wood';
+  polygon: Polygon;
+}
+
+export interface RiverBranch {
+  centerline: Vec2[];
+  widths: number[];
+  waterPoly: Polygon;
+  bankPoly: Polygon;
+}
+
+export interface RiverData {
+  mode: RiverMode;
+  branches: RiverBranch[];
+  waterPolys: Polygon[];
+  bankPolys: Polygon[];
+  islandPolys: Polygon[];
+  sandbars: Polygon[];
+  embankmentPolys: Polygon[];
+  watergates: { pos: Vec2; angle: number; width: number }[];
+}
+
+export interface FarmField {
+  id: string;
+  polygon: Polygon;
+  crop: 'wheat' | 'plowed' | 'pasture' | 'orchard';
+  furrowAngle: number;
+  fenceEdges: Segment[];
+}
+
+export interface CitadelData {
+  center: Vec2;
+  wallOutline: Polygon;
+  innerPoly: Polygon;
+  outerPoly: Polygon;
+  towers: Tower[];
+  gate: Gate;
+  keepFootprint: Polygon;
+  keepFrontEdge: Segment;
+  keepRotation: number;
 }
 
 export interface Plaza {
@@ -126,12 +293,41 @@ export interface Plaza {
   centerpiece: 'fountain' | 'well' | 'statue' | 'market' | 'none';
 }
 
+export interface RoadNode {
+  id: string;
+  pos: Vec2;
+  kind: 'gate' | 'plaza' | 'junction';
+  radius: number;
+}
+
 export interface Road {
   id: string;
   tier: 'main' | 'street' | 'alley';
   width: number;
-  points: Vec2[];    // равномерно сэмплированная осевая линия
-  polygon: Polygon;  // полигон дорожного полотна
+  points: Vec2[];
+  polygon: Polygon;
+  fromNodeId: string;
+  toNodeId: string;
+}
+
+export interface District {
+  id: string;
+  code: string;
+  name: string;
+  type: DistrictType;
+  wealth: number;
+  center: Vec2;
+  color: string;
+}
+
+export interface CityBlock {
+  id: string;
+  districtId: string;
+  polygon: Polygon;
+  courtyardPoly: Polygon;
+  paths: Segment[];
+  fences: Segment[];
+  gardenBeds: Polygon[];
 }
 
 export interface Door {
@@ -159,8 +355,17 @@ export type PropKind =
   | 'cart'
   | 'well'
   | 'fountain'
+  | 'statue'
   | 'tree'
-  | 'stall';
+  | 'bush'
+  | 'hedge'
+  | 'lamp'
+  | 'stall'
+  | 'throne'
+  | 'altar'
+  | 'anvil'
+  | 'hay'
+  | 'weapon_rack';
 
 export interface PropItem {
   kind: PropKind;
@@ -181,7 +386,7 @@ export interface Room {
 }
 
 export interface Floor {
-  level: number; // 0 = 1-й этаж; задел под level 1, 2
+  level: number;
   rooms: Room[];
   outerWalls: Segment[];
   innerWalls: Segment[];
@@ -189,24 +394,45 @@ export interface Floor {
   windows: WindowOpening[];
 }
 
+export interface LocationMeta {
+  category: LocationCategory;
+  code: string;
+  title: string;
+  districtId: string;
+}
+
 export interface Building {
   id: string;
   type: BuildingType;
   footprint: Polygon;
-  rotation: number; // 0 для Метода А, угол дороги для Метода Б
+  frontEdge: Segment;
+  rotation: number;
   wallStyle: 'stone' | 'timber';
+  districtId: string;
+  location: LocationMeta;
   floors: Floor[];
 }
 
 export interface CityData {
   config: CityConfig;
-  wallOutline: Polygon;        // осевая линия городской стены
-  wallInnerPoly: Polygon;      // внутренний контур города (внутри стен)
-  wallOuterPoly: Polygon;      // внешний контур стены
+  wallOutline: Polygon;
+  wallInnerPoly: Polygon;
+  wallOuterPoly: Polygon;
   towers: Tower[];
+  bastions: Bastion[];
   gates: Gate[];
+  moatPoly: PolygonWithHoles[];
+  moatBridges: Bridge[];
+  river: RiverData | null;
+  riverBridges: Bridge[];
+  citadel: CitadelData | null;
+  fields: FarmField[];
   plazas: Plaza[];
+  roadNodes: RoadNode[];
   roads: Road[];
+  pavedSurface: PolygonWithHoles[];
+  districts: District[];
+  blocks: CityBlock[];
   buildings: Building[];
   streetProps: PropItem[];
 }

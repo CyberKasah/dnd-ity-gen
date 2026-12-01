@@ -28,7 +28,7 @@ function updateHud(): void {
   const outH = H * pxPerCell;
   const heavyWarn = outW * outH > 8192 * 6144 ? ' ⚠ тяжёлый PNG' : '';
   hudInfo.textContent =
-    `Сид ${seed} • ${W}×${H} кл. • Домов: ${city.buildings.length} (комн: ${totalRooms}) • PNG: ${outW}×${outH}px${heavyWarn}`;
+    `Сид ${seed} • ${W}×${H} кл. • Кварталов: ${city.blocks.length} • Домов: ${city.buildings.length} (${totalRooms} комн.) • PNG: ${outW}×${outH}px${heavyWarn}`;
 }
 
 function runRebuild(kind: ChangeKind, refit = false): void {
@@ -50,6 +50,7 @@ function runRebuild(kind: ChangeKind, refit = false): void {
   } else if (kind === 'render') {
     city.config.shadowIntensity = config.shadowIntensity;
     city.config.cobbleDetail = config.cobbleDetail;
+    city.config.showDistricts = config.showDistricts;
   }
 
   const buffer = buildPreviewBuffer(city);
@@ -63,7 +64,7 @@ function scheduleRebuild(kind: ChangeKind, refit = false): void {
     return;
   }
   window.clearTimeout(debounceTimer);
-  debounceTimer = window.setTimeout(() => runRebuild(kind, refit), 45);
+  debounceTimer = window.setTimeout(() => runRebuild(kind, refit), 50);
 }
 
 const controls = new ControlsPanel(controlsRoot, config, {
@@ -82,12 +83,12 @@ btnExport.addEventListener('click', async () => {
   const prevText = btnExport.textContent;
   btnExport.disabled = true;
   btnExport.textContent = 'Рендер PNG...';
-  // Даём браузеру перерисовать кнопку перед синхронным рендером
   await new Promise((r) => setTimeout(r, 30));
   try {
     city.config.pxPerCell = config.pxPerCell;
     city.config.showGrid = config.showGrid;
     city.config.gridOpacity = config.gridOpacity;
+    city.config.showDistricts = config.showDistricts;
     await exportCityPNG(city);
   } catch (err) {
     alert(err instanceof Error ? err.message : 'Ошибка экспорта PNG');
@@ -97,7 +98,6 @@ btnExport.addEventListener('click', async () => {
   }
 });
 
-// Горячие клавиши: R — новый сид, F — вписать, G — сетка
 window.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
   const k = e.key.toLowerCase();
@@ -109,8 +109,11 @@ window.addEventListener('keydown', (e) => {
     config.showGrid = !config.showGrid;
     controls.sync();
     runRebuild('grid', false);
+  } else if (k === 'd') {
+    config.showDistricts = !config.showDistricts;
+    controls.sync();
+    runRebuild('render', false);
   }
 });
 
-// Первый запуск
 runRebuild('geometry', true);
