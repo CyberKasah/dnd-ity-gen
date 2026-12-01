@@ -6,7 +6,6 @@ import {
   ensurePositiveWinding,
   intersectPolys,
   offsetPoly,
-  pointInPoly,
   polyArea,
   polyBounds,
   polyCentroid,
@@ -21,7 +20,6 @@ import {
   angleOf,
   clamp,
   dist,
-  dot,
   lerp,
   norm,
   perp,
@@ -42,9 +40,24 @@ import type {
   Vec2,
 } from '../types';
 
-/**
- * Строит полигон русла с ПЕРЕМЕННОЙ шириной (расширения на излучинах, естественная береговая линия).
- */
+/** Сглаживает полилинию Лапласом (убирает резкие изломы и складки на рукавах) */
+function smoothPolyline(pts: Vec2[], passes = 3): Vec2[] {
+  if (pts.length < 4) return pts.slice();
+  let cur = pts.slice();
+  for (let p = 0; p < passes; p++) {
+    const next = cur.slice();
+    for (let i = 1; i < cur.length - 1; i++) {
+      next[i] = {
+        x: cur[i - 1].x * 0.25 + cur[i].x * 0.5 + cur[i + 1].x * 0.25,
+        y: cur[i - 1].y * 0.25 + cur[i].y * 0.5 + cur[i + 1].y * 0.25,
+      };
+    }
+    cur = next;
+  }
+  return cur;
+}
+
+/** Строит полигон русла с плавно меняющейся естественной шириной */
 function polylineToVariableRibbon(
   points: Vec2[],
   halfWidths: number[],
@@ -59,7 +72,7 @@ function polylineToVariableRibbon(
     const next = points[Math.min(points.length - 1, i + 1)];
     const dir = norm(sub(next, prev));
     const n = perp(dir);
-    const hw = Math.max(0.8, (halfWidths[i] ?? halfWidths[0]) + extraPad);
+    const hw = Math.max(0.75, (halfWidths[i] ?? halfWidths[0]) + extraPad);
     left.push(add(points[i], scale(n, hw)));
     right.push(add(points[i], scale(n, -hw)));
   }
@@ -67,42 +80,40 @@ function polylineToVariableRibbon(
   return ensurePositiveWinding(cleanPoly([...left, ...right.reverse()], 0.08));
 }
 
-function buildBranchWithNaturalWidth(
-  rawCtrl: Vec2[],
-  baseWidth: number,
+function buildBranchFromPoints(
+  centerline: Vec2[],
+  widthFn: (t: number, pt: Vec2) => number,
   noise2d: (x: number, y: number) => number,
-  rng: RNG,
-  taperEnds = false
+  rng: RNG
 ): RiverBranch {
-  const smooth = sampleCatmullRom(rawCtrl, 18);
-  const centerline = resamplePolyline(smooth, 1.5);
   const widths: number[] = [];
   const halfWidths: number[] = [];
-
   const phase = rng.range(0, 100);
+
   for (let i = 0; i < centerline.length; i++) {
-    const p = centerline[i];
     const t = i / Math.max(1, centerline.length - 1);
-    const n1 = noise2d(p.x * 0.045 + phase, p.y * 0.045);
-    const n2 = noise2d(p.x * 0.12 - phase, p.y * 0.12);
-    // Ширина плавно «дышит» от 0.72x до 1.38x (заводи, перекаты, широкие плёсы)
-    let mult = 1.0 + n1 * 0.28 + n2 * 0.12;
-    if (taperEnds) {
-      const endEase = Math.sin(clamp(t, 0.05, 0.95) * Math.PI);
-      mult *= 0.65 + 0.35 * Math.pow(endEase, 0.45);
-    }
-    const w = clamp(baseWidth * mult, 2.1, baseWidth * 1.55);
+    const p = centerline[i];
+    const baseW = widthFn(t, p);
+    const n1 = noise2d(p.x * 0.04 + phase, p.y * 0.04);
+    const n2 = noise2d(p.x * 0.1 - phase, p.y * 0.1);
+    const mult = 1.0 + n1 * 0.2 + n2 * 0.08;
+    const w = clamp(baseW * mult, 1.9, baseW * 1.38);
     widths.push(w);
     halfWidths.push(w * 0.5);
   }
 
   const waterPoly = polylineToVariableRibbon(centerline, halfWidths, 0);
-  const bankPoly = polylineToVariableRibbon(centerline, halfWidths, 1.25);
-
+  const bankPoly = polylineToVariableRibbon(centerline, halfWidths, 1.15);
   return { centerline, widths, waterPoly, bankPoly };
 }
 
-/** Генерирует живую реку: извилистую, с раздвоением на два русла и островом, со слиянием притока или по краю */
+/**
+ * Генерирует естественную реку без острых углов и самопересечений:
+ * - 'meander': плавная извилистая река
+ * - 'island': аккуратное раздвоение на два рукава с заселяемым островом посередине
+ * - 'confluence': плавное слияние двух притоков по касательной (с расширением русла ниже)
+ * - 'edge': река вдоль окраины города
+ */
 export function generateRiver(
   config: CityConfig,
   wallOutline: Polygon,
@@ -114,191 +125,211 @@ export function generateRiver(
 
   const W = config.gridWidth;
   const H = config.gridHeight;
-  const baseWidth = clamp(config.riverWidth, 2.8, 10.0);
+  const baseWidth = clamp(config.riverWidth, 2.8, 9.5);
   const curv = clamp(config.riverCurviness, 0.1, 1.0);
   const noise2d = createNoise2D(() => rng.next());
-  const isWide = W >= H * 1.06;
+  const isWide = W >= H * 1.08;
 
-  // Подбираем траекторию главного русла с хорошими излучинами и обходом городских ворот
-  let mainCtrl: Vec2[] = [];
+  // В режиме island / confluence на широкой карте река течёт сверху вниз (делит город на 2 больших берега),
+  // в edge — вдоль длинной стороны
+  const defaultHoriz = config.riverMode === 'edge' ? isWide : !isWide;
+
+  let bestCtrl: Vec2[] = [];
   let bestClearance = -1;
-  let mainHorizontal = !isWide;
 
   for (let attempt = 0; attempt < 12; attempt++) {
-    const ctrl: Vec2[] = [];
     const horiz =
       config.riverMode === 'edge'
-        ? isWide || rng.chance(0.6)
-        : isWide
-          ? attempt % 3 === 0
-          : attempt % 2 === 0;
+        ? defaultHoriz
+        : attempt < 8
+          ? defaultHoriz
+          : !defaultHoriz;
+    const ctrl: Vec2[] = [];
 
     if (config.riverMode === 'edge') {
-      const amp = (horiz ? H : W) * (0.04 + curv * 0.055);
+      const amp = (horiz ? H : W) * (0.03 + curv * 0.045);
       if (horiz) {
-        const baseY = H - Math.max(config.wallMargin * 0.52, baseWidth * 0.8 + 2.4);
+        const baseY = H - Math.max(config.wallMargin * 0.5, baseWidth * 0.75 + 2.4);
         ctrl.push({ x: -5, y: baseY + rng.range(-amp, amp) });
-        ctrl.push({ x: W * 0.28, y: baseY - amp * rng.range(0.4, 1.1) });
-        ctrl.push({ x: W * 0.55, y: baseY + amp * rng.range(0.3, 1.0) });
-        ctrl.push({ x: W * 0.8, y: baseY - amp * rng.range(0.2, 0.9) });
-        ctrl.push({ x: W + 5, y: baseY + rng.range(-amp * 0.5, amp * 0.8) });
+        ctrl.push({ x: W * 0.33, y: baseY - amp * rng.range(0.3, 0.9) });
+        ctrl.push({ x: W * 0.67, y: baseY + amp * rng.range(0.3, 0.9) });
+        ctrl.push({ x: W + 5, y: baseY + rng.range(-amp, amp) });
       } else {
-        const baseX = W - Math.max(config.wallMargin * 0.52, baseWidth * 0.8 + 2.4);
+        const baseX = W - Math.max(config.wallMargin * 0.5, baseWidth * 0.75 + 2.4);
         ctrl.push({ x: baseX + rng.range(-amp, amp), y: -5 });
-        ctrl.push({ x: baseX - amp * rng.range(0.4, 1.1), y: H * 0.28 });
-        ctrl.push({ x: baseX + amp * rng.range(0.3, 1.0), y: H * 0.55 });
-        ctrl.push({ x: baseX - amp * rng.range(0.2, 0.9), y: H * 0.8 });
-        ctrl.push({ x: baseX + rng.range(-amp * 0.5, amp * 0.8), y: H + 5 });
+        ctrl.push({ x: baseX - amp * rng.range(0.3, 0.9), y: H * 0.33 });
+        ctrl.push({ x: baseX + amp * rng.range(0.3, 0.9), y: H * 0.67 });
+        ctrl.push({ x: baseX + rng.range(-amp, amp), y: H + 5 });
       }
     } else {
-      // Настоящая меандрирующая река (5–6 опорных точек с крупными естественными излучинами)
-      const amp = (horiz ? H : W) * (0.075 + curv * 0.14);
+      // Спокойные естественные меандры (без диких 160° петель!)
+      const ampScale =
+        config.riverMode === 'island'
+          ? 0.02 + curv * 0.035
+          : 0.04 + curv * 0.075;
+      const amp = (horiz ? H : W) * ampScale;
       const sgn = rng.chance(0.5) ? 1 : -1;
 
       if (horiz) {
-        const baseY = H * rng.range(0.36, 0.64);
-        ctrl.push({ x: -5, y: clamp(baseY + rng.range(-amp, amp), H * 0.18, H * 0.82) });
-        ctrl.push({ x: W * 0.22, y: clamp(baseY + sgn * amp * rng.range(0.65, 1.15), H * 0.16, H * 0.84) });
-        ctrl.push({ x: W * 0.5, y: clamp(baseY - sgn * amp * rng.range(0.55, 1.05), H * 0.18, H * 0.82) });
-        ctrl.push({ x: W * 0.78, y: clamp(baseY + sgn * amp * rng.range(0.5, 1.0), H * 0.16, H * 0.84) });
-        ctrl.push({ x: W + 5, y: clamp(baseY + rng.range(-amp, amp), H * 0.18, H * 0.82) });
+        const baseY = H * (config.riverMode === 'island' ? rng.range(0.45, 0.55) : rng.range(0.38, 0.62));
+        ctrl.push({ x: -5, y: clamp(baseY + rng.range(-amp, amp), H * 0.22, H * 0.78) });
+        ctrl.push({ x: W * 0.28, y: clamp(baseY + sgn * amp * rng.range(0.55, 1.0), H * 0.2, H * 0.8) });
+        ctrl.push({ x: W * 0.72, y: clamp(baseY - sgn * amp * rng.range(0.55, 1.0), H * 0.2, H * 0.8) });
+        ctrl.push({ x: W + 5, y: clamp(baseY + rng.range(-amp, amp), H * 0.22, H * 0.78) });
       } else {
-        const baseX = W * rng.range(0.34, 0.66);
-        ctrl.push({ x: clamp(baseX + rng.range(-amp, amp), W * 0.18, W * 0.82), y: -5 });
-        ctrl.push({ x: clamp(baseX + sgn * amp * rng.range(0.65, 1.15), W * 0.16, W * 0.84), y: H * 0.22 });
-        ctrl.push({ x: clamp(baseX - sgn * amp * rng.range(0.55, 1.05), W * 0.18, W * 0.82), y: H * 0.5 });
-        ctrl.push({ x: clamp(baseX + sgn * amp * rng.range(0.5, 1.0), W * 0.16, W * 0.84), y: H * 0.78 });
-        ctrl.push({ x: clamp(baseX + rng.range(-amp, amp), W * 0.18, W * 0.82), y: H + 5 });
+        const baseX = W * (config.riverMode === 'island' ? rng.range(0.45, 0.55) : rng.range(0.38, 0.62));
+        ctrl.push({ x: clamp(baseX + rng.range(-amp, amp), W * 0.22, W * 0.78), y: -5 });
+        ctrl.push({ x: clamp(baseX + sgn * amp * rng.range(0.55, 1.0), W * 0.2, W * 0.8), y: H * 0.28 });
+        ctrl.push({ x: clamp(baseX - sgn * amp * rng.range(0.55, 1.0), W * 0.2, W * 0.8), y: H * 0.72 });
+        ctrl.push({ x: clamp(baseX + rng.range(-amp, amp), W * 0.22, W * 0.78), y: H + 5 });
       }
     }
 
-    const previewCL = resamplePolyline(sampleCatmullRom(ctrl, 14), 2.0);
+    const preview = resamplePolyline(sampleCatmullRom(ctrl, 16), 2.0);
     let minGateD = 999;
     for (const g of gates) {
-      const d = nearestOnPolyline(g.pos, previewCL).dist;
+      const d = nearestOnPolyline(g.pos, preview).dist;
       if (d < minGateD) minGateD = d;
     }
 
     if (minGateD > bestClearance) {
       bestClearance = minGateD;
-      mainCtrl = ctrl;
-      mainHorizontal = horiz;
-      if (minGateD > baseWidth + 5.0) break;
+      bestCtrl = ctrl;
+      if (minGateD > baseWidth + 5.5) break;
     }
   }
 
+  const baseCL = smoothPolyline(resamplePolyline(sampleCatmullRom(bestCtrl, 20), 1.6), 2);
   const branches: RiverBranch[] = [];
   const islandPolys: Polygon[] = [];
   const sandbars: Polygon[] = [];
 
   if (config.riverMode === 'island') {
-    // --- Раздвоение реки на два живых рукава с островом в середине города ---
-    const fullCL = resamplePolyline(sampleCatmullRom(mainCtrl, 18), 1.6);
-    const nPts = fullCL.length;
-    const splitIdx = Math.max(3, Math.floor(nPts * rng.range(0.24, 0.34)));
-    const mergeIdx = Math.min(nPts - 4, Math.floor(nPts * rng.range(0.68, 0.78)));
+    // --- Плавное раздвоение на два симметрично-живых рукава (0 острых складок!) ---
+    const nPts = baseCL.length;
+    const tSplit = rng.range(0.24, 0.30);
+    const tMerge = rng.range(0.70, 0.76);
+    const islandHalfW = clamp(Math.min(W, H) * 0.115 + baseWidth * 0.45, 7.2, 13.5);
 
-    const upstream = fullCL.slice(0, splitIdx + 1);
-    const midSpan = fullCL.slice(splitIdx, mergeIdx + 1);
-    const downstream = fullCL.slice(mergeIdx);
-
-    const islandHalfW = clamp(baseWidth * 1.15 + Math.min(W, H) * 0.055, 5.5, 12.5);
     const leftPts: Vec2[] = [];
     const rightPts: Vec2[] = [];
 
-    for (let i = 0; i < midSpan.length; i++) {
-      const t = i / Math.max(1, midSpan.length - 1);
-      const bulge = Math.sin(t * Math.PI);
-      const prev = midSpan[Math.max(0, i - 1)];
-      const next = midSpan[Math.min(midSpan.length - 1, i + 1)];
+    for (let i = 0; i < nPts; i++) {
+      const t = i / Math.max(1, nPts - 1);
+      const prev = baseCL[Math.max(0, i - 1)];
+      const next = baseCL[Math.min(nPts - 1, i + 1)];
       const n = perp(norm(sub(next, prev)));
 
-      // Асимметричный живой остров (один рукав шире, второй уже)
-      const offL = islandHalfW * Math.pow(bulge, 0.85) * (0.92 + 0.15 * Math.sin(t * Math.PI * 2));
-      const offR = islandHalfW * Math.pow(bulge, 0.85) * (0.78 - 0.12 * Math.sin(t * Math.PI * 2));
-      leftPts.push(add(midSpan[i], scale(n, offL)));
-      rightPts.push(add(midSpan[i], scale(n, -offR)));
+      if (t <= tSplit || t >= tMerge) {
+        leftPts.push(baseCL[i]);
+        rightPts.push(baseCL[i]);
+      } else {
+        const u = (t - tSplit) / (tMerge - tSplit);
+        // Гладкая S-колоколообразная кривая без изломов на развилках
+        const bulge = Math.pow(Math.sin(u * Math.PI), 1.15);
+        leftPts.push(add(baseCL[i], scale(n, islandHalfW * bulge)));
+        rightPts.push(add(baseCL[i], scale(n, -islandHalfW * 0.92 * bulge)));
+      }
     }
 
-    // Основной широкий рукав (вверх + левый рукав + вниз)
-    const mainFull = [...upstream.slice(0, -1), ...leftPts, ...downstream.slice(1)];
-    const mainBranch = buildBranchWithNaturalWidth(mainFull, baseWidth * 0.82, noise2d, rng, false);
+    const leftSmooth = smoothPolyline(leftPts, 4);
+    const rightSmooth = smoothPolyline(rightPts, 4);
 
-    // Второй рукав (от точки разветвления по правой дуге к слиянию)
-    const sideCtrl = [
-      fullCL[Math.max(0, splitIdx - 1)],
-      ...rightPts.filter((_, idx) => idx % 3 === 0 || idx === rightPts.length - 1),
-      fullCL[Math.min(nPts - 1, mergeIdx + 1)],
-    ];
-    const sideBranch = buildBranchWithNaturalWidth(sideCtrl, baseWidth * 0.62, noise2d, rng, true);
+    // До развилки и после слияния ширина = baseWidth, на рукавах = 0.62 * baseWidth
+    const branchWidthFn = (t: number) => {
+      if (t <= tSplit || t >= tMerge) return baseWidth;
+      const u = (t - tSplit) / (tMerge - tSplit);
+      const splitBlend = Math.sin(u * Math.PI);
+      return baseWidth * (1.0 - 0.38 * splitBlend);
+    };
 
-    branches.push(mainBranch, sideBranch);
+    const brLeft = buildBranchFromPoints(leftSmooth, branchWidthFn, noise2d, rng);
+    const brRight = buildBranchFromPoints(rightSmooth, (t) => branchWidthFn(t) * 0.94, noise2d, rng);
+    branches.push(brLeft, brRight);
 
-    // Вычисляем чистый полигон острова между двумя рукавами
-    const islandRaw = ensurePositiveWinding(cleanPoly([...leftPts, ...rightPts.slice().reverse()], 0.2));
-    if (islandRaw.length >= 3) {
-      const islandCarved = diffPolys([islandRaw], [mainBranch.waterPoly, sideBranch.waterPoly]);
-      for (const isl of islandCarved) {
-        if (polyArea(isl) > 12) islandPolys.push(isl);
+    // Остров между рукавами
+    const islLeft: Vec2[] = [];
+    const islRight: Vec2[] = [];
+    for (let i = 0; i < nPts; i++) {
+      const t = i / Math.max(1, nPts - 1);
+      if (t > tSplit + 0.02 && t < tMerge - 0.02) {
+        islLeft.push(leftSmooth[i]);
+        islRight.push(rightSmooth[i]);
+      }
+    }
+    if (islLeft.length >= 3) {
+      const rawIsl = ensurePositiveWinding(cleanPoly([...islLeft, ...islRight.reverse()], 0.2));
+      const carved = diffPolys([rawIsl], [brLeft.waterPoly, brRight.waterPoly]);
+      for (const isl of carved) {
+        if (polyArea(isl) > 14) islandPolys.push(isl);
       }
     }
   } else if (config.riverMode === 'confluence') {
-    // --- Слияние двух рек (основное русло + приток, впадающий под естественным углом) ---
-    const mainBranch = buildBranchWithNaturalWidth(mainCtrl, baseWidth, noise2d, rng, false);
+    // --- Плавное слияние по касательной: два более узких потока -> один широкий ниже ---
+    const nPts = baseCL.length;
+    const tJoin = rng.range(0.46, 0.56);
+    const joinIdx = clamp(Math.round(tJoin * (nPts - 1)), 4, nPts - 5);
+
+    const mainBranch = buildBranchFromPoints(
+      baseCL,
+      (t) => (t < tJoin ? baseWidth * 0.74 : baseWidth * (0.74 + 0.36 * clamp((t - tJoin) / 0.12, 0, 1))),
+      noise2d,
+      rng
+    );
     branches.push(mainBranch);
 
-    const cl = mainBranch.centerline;
-    const joinIdx = Math.floor(cl.length * rng.range(0.42, 0.62));
-    const joinPt = cl[joinIdx];
-    const mainDir = norm(
-      sub(cl[Math.min(cl.length - 1, joinIdx + 2)], cl[Math.max(0, joinIdx - 2)])
-    );
+    // Приток плавно вливается по касательной к течению mainCL
+    const joinPt = baseCL[joinIdx];
+    const afterPt = baseCL[Math.min(nPts - 1, joinIdx + 3)];
+    const flowDir = norm(sub(afterPt, joinPt));
     const sideSign = rng.chance(0.5) ? 1 : -1;
-    const sideNormal = scale(perp(mainDir), sideSign);
+    const sideN = scale(perp(flowDir), sideSign);
 
-    // Направляем приток вверх по течению (под острым углом ~45-65° к главному руслу)
-    const tribDir = norm(add(scale(sideNormal, 0.85), scale(mainDir, -0.55)));
+    // Контрольные точки притока: от края карты -> плавная дуга -> точно в поток по течению
+    const entryDir = norm(add(scale(sideN, 0.68), scale(flowDir, -0.73)));
     const farDist = Math.max(W, H) * 0.85;
-    const startPt = add(joinPt, scale(tribDir, farDist));
+    const startPt = add(joinPt, scale(entryDir, farDist));
 
-    const nTrib = perp(tribDir);
-    const amp = Math.min(W, H) * (0.05 + curv * 0.08);
-    const tribCtrl: Vec2[] = [
-      startPt,
-      add(lerp(startPt, joinPt, 0.35), scale(nTrib, amp)),
-      add(lerp(startPt, joinPt, 0.7), scale(nTrib, -amp * 0.7)),
-      add(joinPt, scale(mainDir, 1.5)),
-    ];
+    const mid1 = add(lerp(startPt, joinPt, 0.42), scale(perp(entryDir), sideSign * 3.5));
+    const mid2 = add(joinPt, add(scale(flowDir, -9.5), scale(sideN, 4.2)));
+    const mergePt = add(joinPt, scale(flowDir, 2.5));
 
-    const tribBranch = buildBranchWithNaturalWidth(tribCtrl, baseWidth * 0.68, noise2d, rng, false);
+    const tribCL = smoothPolyline(
+      resamplePolyline(sampleCatmullRom([startPt, mid1, mid2, joinPt, mergePt], 18), 1.6),
+      3
+    );
+
+    const tribBranch = buildBranchFromPoints(
+      tribCL,
+      (t) => baseWidth * (t > 0.85 ? 0.62 * (1 - (t - 0.85) * 1.4) : 0.62),
+      noise2d,
+      rng
+    );
     branches.push(tribBranch);
   } else {
-    // Обычная меандрирующая река или река вдоль края
-    const mainBranch = buildBranchWithNaturalWidth(mainCtrl, baseWidth, noise2d, rng, false);
+    const mainBranch = buildBranchFromPoints(baseCL, () => baseWidth, noise2d, rng);
     branches.push(mainBranch);
   }
 
-  // Объединяем воду и берега всех рукавов в единые полигоны
   const waterPolys = unionPolys(branches.map((b) => b.waterPoly));
   const bankPolys = unionPolys(branches.map((b) => b.bankPoly));
 
-  // Песчаные косы/отмели на внутренних сторонах крутых излучин
+  // Аккуратные песчаные косы строго внутри русла на внутренних поворотах
   for (const br of branches) {
-    for (let i = 4; i < br.centerline.length - 4; i += 6) {
+    for (let i = 5; i < br.centerline.length - 5; i += 8) {
       const pPrev = br.centerline[i - 3];
       const pCurr = br.centerline[i];
       const pNext = br.centerline[i + 3];
       const d1 = norm(sub(pCurr, pPrev));
       const d2 = norm(sub(pNext, pCurr));
       const turn = d1.x * d2.y - d1.y * d2.x;
-      if (Math.abs(turn) < 0.14) continue;
+      if (Math.abs(turn) < 0.1) continue;
 
-      // Внутренняя сторона поворота — здесь намывается песчаная коса
       const inward = scale(perp(d1), turn > 0 ? 1 : -1);
       const hw = (br.widths[i] ?? baseWidth) * 0.5;
-      const barCenter = add(pCurr, scale(inward, hw * 0.76));
-      const barLen = rng.range(3.2, 5.5);
-      const barWid = hw * rng.range(0.32, 0.48);
+      const barCenter = add(pCurr, scale(inward, hw * 0.82));
+      const barLen = rng.range(3.0, 4.8);
+      const barWid = hw * 0.34;
       const ang = angleOf(add(d1, d2));
 
       const pts: Polygon = [];
@@ -311,7 +342,13 @@ export function generateRiver(
           )
         );
       }
-      sandbars.push(ensurePositiveWinding(pts));
+      const rawBar = ensurePositiveWinding(pts);
+      for (const wp of waterPolys) {
+        const clipped = intersectPolys(rawBar, wp);
+        for (const c of clipped) {
+          if (polyArea(c) > 0.6) sandbars.push(c);
+        }
+      }
     }
   }
 
@@ -327,7 +364,7 @@ export function generateRiver(
     }
   }
 
-  // Водные ворота в местах пересечения каждого рукава с городской стеной
+  // Водные ворота в стенах
   const watergates: { pos: Vec2; angle: number; width: number }[] = [];
   if (config.hasWalls && config.wallType !== 'none' && wallOutline.length >= 3) {
     for (const br of branches) {
@@ -335,20 +372,18 @@ export function generateRiver(
         for (let i = 0; i < br.centerline.length - 1; i++) {
           const hit = segmentIntersection(br.centerline[i], br.centerline[i + 1], wA, wB);
           if (hit) {
-            if (watergates.some((wg) => dist(wg.pos, hit) < 4.5)) continue;
+            if (watergates.some((wg) => dist(wg.pos, hit) < 5.0)) continue;
             const localW = br.widths[i] ?? baseWidth;
             watergates.push({
               pos: hit,
               angle: angleOf(sub(wB, wA)),
-              width: localW + 1.2,
+              width: localW + 1.1,
             });
           }
         }
       }
     }
   }
-
-  void mainHorizontal;
 
   return {
     mode: config.riverMode,
@@ -362,7 +397,6 @@ export function generateRiver(
   };
 }
 
-/** Рекурсивно режет зону на естественные (не шахматные!) поля с разными углами и размерами */
 function splitFieldZone(
   poly: Polygon,
   minArea: number,
@@ -378,7 +412,6 @@ function splitFieldZone(
     return;
   }
 
-  // Находим самую длинную сторону и режем поперёк неё с естественным смещением
   let longest = 0;
   let longDir: Vec2 = { x: 1, y: 0 };
   for (const [a, b] of polyEdges(poly)) {
@@ -391,12 +424,10 @@ function splitFieldZone(
 
   const c = polyCentroid(poly);
   const cutDir = rotate(perp(longDir), rng.range(-0.18, 0.18));
-  const offsetDir = longDir;
   const b = polyBounds(poly);
   const span = Math.max(b.w, b.h);
-  const origin = add(c, scale(offsetDir, rng.range(-0.16, 0.16) * span));
+  const origin = add(c, scale(longDir, rng.range(-0.16, 0.16) * span));
 
-  // Делаем широкую полосу-междурядье (0.7 клетки) чтобы отделить поля друг от друга
   const halfGap = 0.38;
   const far = 260;
   const n = perp(cutDir);
@@ -428,7 +459,6 @@ function splitFieldZone(
   for (const p of pieces2) splitFieldZone(p, minArea, maxArea, depth + 1, rng, out);
 }
 
-/** Естественные поля, луга и сады за стенами (без шахматной сетки!) */
 export function generateFields(
   config: CityConfig,
   wallOuterPoly: Polygon,
@@ -516,7 +546,5 @@ export function generateFields(
     }
   }
 
-  void dot;
-  void pointInPoly;
   return fields;
 }

@@ -4,6 +4,7 @@ import {
   ensurePositiveWinding,
   offsetPoly,
   pointInPoly,
+  polyArea,
   polyBounds,
   polyCentroid,
   smoothPolyChaikin,
@@ -52,9 +53,9 @@ function buildPlazaPolygon(
 
   let base: Polygon;
   if (shape === 'trapezoid') {
-    const wTop = radius * rng.range(1.15, 1.5);
-    const wBot = radius * rng.range(1.5, 1.85);
-    const h = radius * rng.range(1.2, 1.55);
+    const wTop = radius * rng.range(1.15, 1.48);
+    const wBot = radius * rng.range(1.48, 1.82);
+    const h = radius * rng.range(1.2, 1.5);
     const angle = rng.range(-0.28, 0.28);
     base = [
       { x: center.x - wTop * 0.5, y: center.y - h * 0.5 },
@@ -81,13 +82,13 @@ function buildPlazaPolygon(
   return ensurePositiveWinding(smoothPolyChaikin(base, iters, ratio));
 }
 
-function minDistToRiver(pt: Vec2, river: RiverData, defaultW: number): number {
+function minDistToRiverEdge(pt: Vec2, river: RiverData, defaultW: number): number {
   let best = Infinity;
   for (const br of river.branches) {
     const hit = nearestOnPolyline(pt, br.centerline);
     const localW = br.widths.length > 0 ? Math.max(...br.widths) : defaultW;
-    const edgeDist = hit.dist - localW * 0.5;
-    if (edgeDist < best) best = edgeDist;
+    const d = hit.dist - localW * 0.5;
+    if (d < best) best = d;
   }
   return best;
 }
@@ -105,18 +106,19 @@ export function generatePlazas(
   const bounds = polyBounds(wallInnerPoly);
   const center0 = polyCentroid(wallInnerPoly);
   const minDim = Math.min(bounds.w, bounds.h);
-  const baseRadius = clamp(minDim * 0.09 * config.plazaScale, 3.4, minDim * 0.135);
+  const baseRadius = clamp(minDim * 0.082 * config.plazaScale, 3.2, minDim * 0.125);
 
-  const safeZone = offsetPoly(wallInnerPoly, baseRadius + 7.0);
+  const safeZone = offsetPoly(wallInnerPoly, baseRadius + 7.2);
   const checkPoly = safeZone.length >= 3 ? safeZone : wallInnerPoly;
   const citadelGuard = citadel ? offsetPoly(citadel.outerPoly, -(baseRadius + 4.2)) : [];
 
-  const isClear = (pt: Vec2, radius: number, existing: Plaza[]): boolean => {
+  const isClear = (pt: Vec2, radius: number, existing: Plaza[], allowIsland = false): boolean => {
     if (!pointInPoly(pt, checkPoly)) return false;
     if (citadelGuard.length >= 3 && pointInPoly(pt, citadelGuard)) return false;
     if (river) {
-      if (river.bankPolys.some((bp) => pointInPoly(pt, bp))) return false;
-      if (minDistToRiver(pt, river, config.riverWidth) < radius + 3.2) return false;
+      if (river.waterPolys.some((wp) => pointInPoly(pt, wp))) return false;
+      const clearance = allowIsland ? radius + 1.8 : radius + 3.0;
+      if (minDistToRiverEdge(pt, river, config.riverWidth) < clearance) return false;
     }
     for (const other of existing) {
       if (dist(pt, other.center) < radius + other.radius + 14) return false;
@@ -125,13 +127,26 @@ export function generatePlazas(
   };
 
   const plazas: Plaza[] = [];
+
   for (let i = 0; i < count; i++) {
     const radius = baseRadius * (i === 0 ? 1.0 : 0.78) * rng.range(0.92, 1.06);
     let center: Vec2 | null = null;
 
-    if (i === 0) {
+    // Если есть крупный речной остров — первую площадь можно красиво поставить на острове (как Сите)
+    if (i === 0 && river && river.islandPolys.length > 0) {
+      const mainIsl = river.islandPolys[0];
+      if (polyArea(mainIsl) > 130) {
+        const ic = polyCentroid(mainIsl);
+        const islRad = Math.min(radius * 0.85, 4.2);
+        if (isClear(ic, islRad, plazas, true)) {
+          center = ic;
+        }
+      }
+    }
+
+    if (!center && i === 0) {
       for (let attempt = 0; attempt < 40; attempt++) {
-        const spread = attempt < 15 ? 0.14 : 0.3;
+        const spread = attempt < 15 ? 0.16 : 0.32;
         const cand: Vec2 = {
           x: center0.x + rng.range(-bounds.w * spread, bounds.w * spread),
           y: center0.y + rng.range(-bounds.h * spread, bounds.h * spread),
@@ -144,7 +159,7 @@ export function generatePlazas(
     }
 
     if (!center) {
-      for (let attempt = 0; attempt < 75; attempt++) {
+      for (let attempt = 0; attempt < 80; attempt++) {
         const cand: Vec2 = {
           x: bounds.minX + bounds.w * rng.range(0.16, 0.84),
           y: bounds.minY + bounds.h * rng.range(0.16, 0.84),
