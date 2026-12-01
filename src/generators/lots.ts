@@ -1,7 +1,6 @@
 import { RNG } from '../core/rng';
 import {
   circlePoly,
-  cleanPoly,
   diffPolys,
   ensurePositiveWinding,
   intersectPolys,
@@ -70,10 +69,6 @@ function normalizeHouseAngle(rad: number): number {
   return a;
 }
 
-/**
- * Быстрая и 100% строгая проверка: весь цельный полигон дома лежит строго ВНУТРИ квартала,
- * не вылезая за его границы ни одним углом и ни одним ребром.
- */
 function isPolyStrictlyInside(inner: Polygon, outer: Polygon): boolean {
   if (inner.length < 4 || outer.length < 3) return false;
   if (!pointInPoly(polyCentroid(inner), outer)) return false;
@@ -93,7 +88,6 @@ function isPolyStrictlyInside(inner: Polygon, outer: Polygon): boolean {
   return true;
 }
 
-/** Проверяет, пересекается ли дом с любым из уже занятых участков (с учётом зазора) */
 function overlapsAny(poly: Polygon, existing: Polygon[]): boolean {
   const b1 = polyBounds(poly);
   for (const other of existing) {
@@ -121,7 +115,7 @@ function isNearStreetOrPlaza(pt: Vec2, roads: Road[], plazas: Plaza[]): boolean 
   for (const r of roads) {
     if (pointInPoly(pt, r.polygon)) return true;
     const hit = nearestOnPolyline(pt, r.points);
-    if (hit.dist <= r.width * 0.5 + 1.35) return true;
+    if (hit.dist <= r.width * 0.5 + 1.4) return true;
   }
   return false;
 }
@@ -190,7 +184,7 @@ function extractFrontageChains(
     for (let i = 0; i < n; i++) {
       const a = blockPoly[i];
       const b = blockPoly[(i + 1) % n];
-      if (dist(a, b) >= 3.5) chains.push([a, b]);
+      if (dist(a, b) >= 3.2) chains.push([a, b]);
     }
   }
 
@@ -242,10 +236,6 @@ function findNearestStreetEdgeOfHouse(
   return best;
 }
 
-/**
- * Строит ЦЕЛЬНЫЙ архитектурный прямоугольный или Г-образный дом (все углы строго 90°!),
- * стоящий ровно фасадом вдоль линии улицы (от pStart в направлении dir, вглубь inward).
- */
 function buildCleanArchitecturalHouse(
   pStart: Vec2,
   dir: Vec2,
@@ -263,11 +253,10 @@ function buildCleanArchitecturalHouse(
 
   const frontEdge: Segment = [p0, p1];
 
-  // Г-образный вырез только с задней (дворовой) стороны — фасад всегда идеально ровный!
-  if (w >= 6.8 && d >= 6.0 && rng.chance(lShapeChance)) {
+  if (w >= 6.6 && d >= 5.8 && rng.chance(lShapeChance)) {
     const nw = Math.round(w * rng.range(0.32, 0.44) * 2) / 2;
     const nd = Math.round(d * rng.range(0.32, 0.44) * 2) / 2;
-    if (w - nw >= 3.4 && d - nd >= 3.4) {
+    if (w - nw >= 3.3 && d - nd >= 3.3) {
       const cutRight = rng.chance(0.5);
       if (cutRight) {
         const a = p0;
@@ -393,12 +382,12 @@ export function generateLots(
   districts: District[],
   rng: RNG
 ): LotsResult {
-  const wallSetback = config.hasWalls && config.wallType !== 'none' ? 1.7 : 0.8;
+  const wallSetback = config.hasWalls && config.wallType !== 'none' ? 1.6 : 0.8;
   const innerZone = offsetPoly(wallInnerPoly, wallSetback);
   const buildableBase = innerZone.length >= 3 ? innerZone : wallInnerPoly;
 
   const clipPolys: Polygon[] = [];
-  const kerb = 0.25;
+  const kerb = 0.22;
   for (const r of roads) {
     if (r.polygon.length >= 3) {
       const exp = offsetPoly(r.polygon, -kerb);
@@ -415,23 +404,22 @@ export function generateLots(
     clipPolys.push(d);
   }
   for (const t of towers) {
-    clipPolys.push(circlePoly(t.center, t.radius + 1.4, 12));
+    clipPolys.push(circlePoly(t.center, t.radius + 1.35, 12));
   }
   if (river) {
     for (const bp of river.bankPolys) {
-      const riverClear = offsetPoly(bp, -0.35);
+      const riverClear = offsetPoly(bp, -0.32);
       clipPolys.push(riverClear.length >= 3 ? riverClear : bp);
     }
   }
   if (citadel) {
-    const citClear = offsetPoly(citadel.outerPoly, -1.6);
+    const citClear = offsetPoly(citadel.outerPoly, -1.5);
     clipPolys.push(citClear.length >= 3 ? citClear : citadel.outerPoly);
     for (const ct of citadel.towers) {
-      clipPolys.push(circlePoly(ct.center, ct.radius + 1.15, 10));
+      clipPolys.push(circlePoly(ct.center, ct.radius + 1.1, 10));
     }
   }
 
-  // Кварталы города + жилые зоны на речных островах (если есть)
   const rawBlocks = diffPolys([buildableBase], clipPolys);
   if (river && river.islandPolys.length > 0) {
     const islClips = [
@@ -439,8 +427,8 @@ export function generateLots(
       ...plazas.map((p) => p.polygon),
     ];
     for (const isl of river.islandPolys) {
-      const innerIsl = offsetPoly(isl, 1.1);
-      if (innerIsl.length >= 3 && polyArea(innerIsl) > 28) {
+      const innerIsl = offsetPoly(isl, 0.95);
+      if (innerIsl.length >= 3 && polyArea(innerIsl) > 25) {
         const islBlocks = diffPolys([innerIsl], islClips);
         for (const ib of islBlocks) rawBlocks.push(ib);
       }
@@ -451,11 +439,11 @@ export function generateLots(
   const maxS = Math.max(minS + 1.8, config.maxHouseSize);
   const effectiveGap =
     config.buildingMode === 'dense_row'
-      ? Math.min(0.24, config.buildingGap)
+      ? Math.min(0.22, config.buildingGap)
       : config.buildingMode === 'chaotic'
-        ? Math.max(0.85, config.buildingGap * 1.15)
-        : clamp(config.buildingGap, 0.35, 2.2);
-  const minArea = Math.max(15, minS * minS * 0.65);
+        ? Math.max(0.8, config.buildingGap * 1.1)
+        : clamp(config.buildingGap, 0.3, 2.2);
+  const minArea = Math.max(14, minS * minS * 0.58);
 
   const blocks: CityBlock[] = [];
   const lots: BuildingLot[] = [];
@@ -471,7 +459,7 @@ export function generateLots(
   const anyCityBuildingEnabled = CITY_BUILDING_TYPES.some((t) => config.enabledBuildings[t]);
 
   for (let bIdx = 0; bIdx < rawBlocks.length; bIdx++) {
-    const blockPoly = simplifyPoly(rawBlocks[bIdx], 0.2);
+    const blockPoly = simplifyPoly(rawBlocks[bIdx], 0.18);
     if (blockPoly.length < 3 || polyArea(blockPoly) < minArea) continue;
 
     const blockId = `blk_${bIdx}`;
@@ -479,15 +467,15 @@ export function generateLots(
     const district = assignDistrict(blockCenter, districts);
     const wealth = district.wealth;
 
-    const localMin = clamp(minS * (0.9 + wealth * 0.14), 4.0, 9.5);
-    const localMax = clamp(maxS * (0.88 + wealth * 0.2), localMin + 1.6, 13.5);
+    const localMin = clamp(minS * (0.9 + wealth * 0.12), 4.0, 9.2);
+    const localMax = clamp(maxS * (0.88 + wealth * 0.18), localMin + 1.5, 13.0);
 
     const occupiedPolys: Polygon[] = [];
     const blockLots: BuildingLot[] = [];
 
     const chains = extractFrontageChains(blockPoly, roads, plazas)
       .map((c) => ({ chain: c, len: chainLength(c) }))
-      .filter((c) => c.len >= localMin * 0.72)
+      .filter((c) => c.len >= localMin * 0.65)
       .sort((a, b) => b.len - a.len);
 
     const streetSegments: Segment[] = [];
@@ -542,22 +530,21 @@ export function generateLots(
       blockLots.push(lot);
       lots.push(lot);
 
-      const expanded = offsetPoly(housePoly, -Math.max(0.2, effectiveGap));
+      const expanded = offsetPoly(housePoly, -Math.max(0.18, effectiveGap));
       occupiedPolys.push(expanded.length >= 3 ? expanded : housePoly);
       return true;
     };
 
     if (anyCityBuildingEnabled && config.buildingMode === 'chaotic') {
-      // --- ХАОТИЧНАЯ ЗАСТРОЙКА: цельные 90°-дома под живыми углами, 0 наездов ---
       const b = polyBounds(blockPoly);
       const blockArea = polyArea(blockPoly);
-      const attempts = Math.min(110, Math.max(22, Math.round((blockArea / 12) * config.buildingDensity)));
+      const attempts = Math.min(130, Math.max(28, Math.round((blockArea / 10) * config.buildingDensity)));
 
       for (let attempt = 0; attempt < attempts; attempt++) {
-        const w = Math.round(rng.range(localMin, localMax * 0.9) * 2) / 2;
-        const h = Math.round(rng.range(localMin * 0.85, localMax * 0.82) * 2) / 2;
-        const cx = rng.range(b.minX + w * 0.4, b.maxX - w * 0.4);
-        const cy = rng.range(b.minY + h * 0.4, b.maxY - h * 0.4);
+        const w = Math.round(rng.range(localMin * 0.9, localMax * 0.88) * 2) / 2;
+        const h = Math.round(rng.range(localMin * 0.82, localMax * 0.8) * 2) / 2;
+        const cx = rng.range(b.minX + w * 0.35, b.maxX - w * 0.35);
+        const cy = rng.range(b.minY + h * 0.35, b.maxY - h * 0.35);
         const center: Vec2 = { x: cx, y: cy };
         if (!pointInPoly(center, blockPoly)) continue;
 
@@ -570,7 +557,7 @@ export function generateLots(
             baseAng = normalizeHouseAngle(angleOf(hit.tangent));
           }
         }
-        const rot = baseAng + rng.range(-0.42, 0.42);
+        const rot = baseAng + rng.range(-0.4, 0.4);
         const dir: Vec2 = { x: Math.cos(rot), y: Math.sin(rot) };
         const inward = perp(dir);
         const pStart = add(add(center, scale(dir, -w * 0.5)), scale(inward, -h * 0.5));
@@ -580,44 +567,43 @@ export function generateLots(
         tryCommitCleanHouse(poly, frontEdge, rot);
       }
     } else if (anyCityBuildingEnabled) {
-      // --- ФАСАДНАЯ ЗАСТРОЙКА ('frontage' / 'dense_row'): ЦЕЛЬНЫЕ 90°-ДОМА БЕЗ РЕЗКИ В ОГРЫЗКИ! ---
-      const minDepth = Math.max(3.8, localMin * 0.78);
+      // --- СТРОГАЯ ПЛОТНАЯ ФАСАДНАЯ ЗАСТРОЙКА ---
+      const minDepth = Math.max(3.6, localMin * 0.72);
 
       for (const { chain, len: totalLen } of chains) {
-        let cursor = 0.4;
+        let cursor = 0.3;
 
-        while (cursor + localMin * 0.75 < totalLen - 0.4) {
+        while (cursor + localMin * 0.68 < totalLen - 0.3) {
           if (
             config.buildingMode !== 'dense_row' &&
             cursor > totalLen * 0.28 &&
             cursor < totalLen * 0.72 &&
-            rng.chance((1 - config.buildingDensity) * 0.8)
+            rng.chance((1 - config.buildingDensity) * 0.75)
           ) {
-            cursor += rng.range(2.2, 3.6);
+            cursor += rng.range(2.0, 3.2);
             continue;
           }
 
-          const remain = totalLen - 0.4 - cursor;
+          const remain = totalLen - 0.3 - cursor;
           const targetW =
-            remain < localMin * 1.55
-              ? Math.max(localMin * 0.85, remain)
+            remain < localMin * 1.5
+              ? Math.max(localMin * 0.8, remain)
               : clamp(rng.range(localMin, localMax), localMin, remain);
-          const targetD = clamp(rng.range(localMin * 0.85, localMax * 0.78), minDepth, 9.6);
+          const targetD = clamp(rng.range(localMin * 0.82, localMax * 0.76), minDepth, 9.2);
 
           const pStart = sampleChainAt(chain, cursor);
           const pEnd = sampleChainAt(chain, Math.min(totalLen, cursor + targetW));
           const chordLen = dist(pStart, pEnd);
-          if (chordLen < 3.4) {
-            cursor += 1.4;
+          if (chordLen < 3.2) {
+            cursor += 1.1;
             continue;
           }
 
           const rawDir = norm(sub(pEnd, pStart));
           const rawAngle = angleOf(rawDir);
           const normAngle = normalizeHouseAngle(rawAngle);
-          const isNearOrtho = Math.abs(normAngle) < 0.16;
+          const isNearOrtho = Math.abs(normAngle) < 0.18;
 
-          // На почти прямых улицах — строго ортогонально (под сетку D&D), на наклонных — ровно по касательной улицы!
           let dir = rawDir;
           let rot = normAngle;
           if (isNearOrtho) {
@@ -627,18 +613,18 @@ export function generateLots(
           }
           const inward = perp(dir);
 
-          // Пытаемся вписать ЦЕЛЬНЫЙ дом, адаптивно подбирая глубину и ширину (если квартал узкий или угол изогнут)
           const sizeAttempts: [number, number, number][] = [
-            [Math.round(chordLen * 2) / 2, Math.round(targetD * 2) / 2, 0.3],
-            [Math.round(chordLen * 2) / 2, Math.round(targetD * 0.78 * 2) / 2, 0.35],
-            [Math.round(chordLen * 0.84 * 2) / 2, Math.round(targetD * 0.78 * 2) / 2, 0.45],
-            [Math.round(chordLen * 0.82 * 2) / 2, minDepth, 0.55],
-            [Math.max(4.0, Math.round(localMin * 0.88 * 2) / 2), minDepth, 0.7],
+            [Math.round(chordLen * 2) / 2, Math.round(targetD * 2) / 2, 0.25],
+            [Math.round(chordLen * 2) / 2, Math.round(targetD * 0.78 * 2) / 2, 0.3],
+            [Math.round(chordLen * 0.85 * 2) / 2, Math.round(targetD * 0.75 * 2) / 2, 0.4],
+            [Math.round(chordLen * 0.8 * 2) / 2, minDepth, 0.5],
+            [Math.max(3.8, Math.round(localMin * 0.85 * 2) / 2), minDepth, 0.65],
+            [Math.max(3.8, Math.round(localMin * 0.78 * 2) / 2), 3.6, 0.8],
           ];
 
           let placedW = 0;
           for (const [tryW, tryD, setback] of sizeAttempts) {
-            if (tryW < 3.8 || tryD < 3.6) continue;
+            if (tryW < 3.6 || tryD < 3.5) continue;
             const { poly, frontEdge } = buildCleanArchitecturalHouse(
               pStart,
               dir,
@@ -655,24 +641,27 @@ export function generateLots(
             }
           }
 
-          cursor += placedW > 0 ? placedW + effectiveGap : 1.8;
+          cursor += placedW > 0 ? placedW + effectiveGap : 1.1;
         }
       }
 
-      // Второй эшелон: если в центре крупного квартала осталось большое пустое ядро, ставим 1–2 цельных дома во дворе
+      // Второй эшелон: плотно дозаполняем просторные пустые ядра кварталов (под углом главной стороны)
       const remPre = diffPolys(
         [blockPoly],
         blockLots.map((l) => l.footprint)
       );
       for (const r of remPre) {
-        if (polyArea(r) < 75) continue;
+        if (polyArea(r) < 55) continue;
         const rb = polyBounds(r);
-        for (let attempt = 0; attempt < 10; attempt++) {
-          const w = Math.round(rng.range(localMin, Math.min(localMax, 8.5)) * 2) / 2;
-          const h = Math.round(rng.range(localMin * 0.85, Math.min(localMax * 0.85, 7.5)) * 2) / 2;
-          const cx = rng.range(rb.minX + w * 0.5, rb.maxX - w * 0.5);
-          const cy = rng.range(rb.minY + h * 0.5, rb.maxY - h * 0.5);
-          const pStart: Vec2 = { x: Math.round((cx - w * 0.5) * 2) / 2, y: Math.round((cy - h * 0.5) * 2) / 2 };
+        for (let attempt = 0; attempt < 18; attempt++) {
+          const w = Math.round(rng.range(localMin * 0.9, Math.min(localMax, 8.2)) * 2) / 2;
+          const h = Math.round(rng.range(localMin * 0.8, Math.min(localMax * 0.8, 7.2)) * 2) / 2;
+          const cx = rng.range(rb.minX + w * 0.45, rb.maxX - w * 0.45);
+          const cy = rng.range(rb.minY + h * 0.45, rb.maxY - h * 0.45);
+          const pStart: Vec2 = {
+            x: Math.round((cx - w * 0.5) * 2) / 2,
+            y: Math.round((cy - h * 0.5) * 2) / 2,
+          };
           const { poly } = buildCleanArchitecturalHouse(
             pStart,
             { x: 1, y: 0 },
@@ -680,7 +669,7 @@ export function generateLots(
             w,
             h,
             0,
-            0.2,
+            0.22,
             rng
           );
           const frontEdge = findNearestStreetEdgeOfHouse(poly, roads, plazas);
@@ -781,7 +770,6 @@ export function generateLots(
     });
   }
 
-  // Гарантируем ключевые знаковые здания, только если они включены пользователем
   if (lots.length >= 10) {
     const byArea = lots
       .filter((l) => l.type === 'house')

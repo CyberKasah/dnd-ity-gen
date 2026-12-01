@@ -88,7 +88,7 @@ function createUnifiedCobblePattern(
   return pat;
 }
 
-/** Отрисовка естественных полей за стенами: пшеница, пашня, пастбища, сады */
+/** Отрисовка естественных полей за стенами */
 function renderFarmFields(ctx: CanvasRenderingContext2D, fields: FarmField[]): void {
   for (const f of fields) {
     if (f.polygon.length < 3) continue;
@@ -147,14 +147,13 @@ function renderFarmFields(ctx: CanvasRenderingContext2D, fields: FarmField[]): v
   }
 }
 
-/** Отрисовка крепостного рва — водного или сухого (земляной ров с откосами и кольями) */
-function renderMoat(
+/** Отрисовка сухого рва (земляные откосы + оборонительные колья) */
+function renderDryMoat(
   ctx: CanvasRenderingContext2D,
   moatPoly: PolygonWithHoles[],
-  moatType: MoatType,
   seed: number
 ): void {
-  if (moatPoly.length === 0 || moatType === 'none') return;
+  if (moatPoly.length === 0) return;
 
   ctx.save();
   ctx.beginPath();
@@ -163,118 +162,169 @@ function renderMoat(
     for (const h of pwh.holes) tracePolySubpath(ctx, h);
   }
 
-  if (moatType === 'water') {
-    ctx.strokeStyle = '#3f4534';
-    ctx.lineWidth = 0.9;
-    ctx.lineJoin = 'round';
-    ctx.stroke();
+  ctx.strokeStyle = '#3c3426';
+  ctx.lineWidth = 0.95;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
 
-    ctx.fillStyle = '#2c5b76';
-    ctx.fill('evenodd');
+  ctx.fillStyle = '#4e412f';
+  ctx.fill('evenodd');
 
-    ctx.clip('evenodd');
-    ctx.strokeStyle = 'rgba(136, 194, 218, 0.34)';
-    ctx.lineWidth = 1.1;
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(20, 44, 62, 0.45)';
-    ctx.lineWidth = 0.35;
-    ctx.stroke();
-  } else {
-    // Сухой ров: земляные откосы, глубокое дно и оборонительные колья
-    ctx.strokeStyle = '#3c3426';
-    ctx.lineWidth = 0.95;
-    ctx.lineJoin = 'round';
-    ctx.stroke();
+  ctx.clip('evenodd');
+  ctx.strokeStyle = 'rgba(118, 102, 74, 0.55)';
+  ctx.lineWidth = 1.65;
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(26, 20, 14, 0.45)';
+  ctx.lineWidth = 0.45;
+  ctx.stroke();
 
-    // Глубокое земляное дно
-    ctx.fillStyle = '#4e412f';
-    ctx.fill('evenodd');
-
-    ctx.clip('evenodd');
-
-    // Светлый наклонный откос вдоль стен и внешнего края
-    ctx.strokeStyle = 'rgba(118, 102, 74, 0.55)';
-    ctx.lineWidth = 1.65;
-    ctx.stroke();
-
-    // Тень под откосом
-    ctx.strokeStyle = 'rgba(26, 20, 14, 0.45)';
-    ctx.lineWidth = 0.45;
-    ctx.stroke();
-
-    // Колья/рогатки вдоль дна рва (прорисовываем точками вдоль смещённого внутреннего контура)
-    const rng = new RNG(seed ^ 0x93f2a1);
-    for (const pwh of moatPoly) {
-      for (const h of pwh.holes) {
-        const spikeLine = offsetPoly(h, -1.35);
-        if (spikeLine.length < 3) continue;
-        for (let i = 0; i < spikeLine.length; i++) {
-          const a = spikeLine[i];
-          const b = spikeLine[(i + 1) % spikeLine.length];
-          const segLen = dist(a, b);
-          const dir = norm(sub(b, a));
-          for (let d = 0.6; d < segLen; d += 1.05) {
-            const p = add(a, scale(dir, d));
-            const jx = rng.range(-0.18, 0.18);
-            const jy = rng.range(-0.18, 0.18);
-            ctx.fillStyle = '#2d1e10';
-            ctx.beginPath();
-            ctx.arc(p.x + jx, p.y + jy, 0.18, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = '#9b7b4e';
-            ctx.beginPath();
-            ctx.arc(p.x + jx - 0.03, p.y + jy - 0.03, 0.09, 0, Math.PI * 2);
-            ctx.fill();
-          }
+  const rng = new RNG(seed ^ 0x93f2a1);
+  for (const pwh of moatPoly) {
+    for (const h of pwh.holes) {
+      const spikeLine = offsetPoly(h, -1.35);
+      if (spikeLine.length < 3) continue;
+      for (let i = 0; i < spikeLine.length; i++) {
+        const a = spikeLine[i];
+        const b = spikeLine[(i + 1) % spikeLine.length];
+        const segLen = dist(a, b);
+        const dir = norm(sub(b, a));
+        for (let d = 0.6; d < segLen; d += 1.05) {
+          const p = add(a, scale(dir, d));
+          const jx = rng.range(-0.18, 0.18);
+          const jy = rng.range(-0.18, 0.18);
+          ctx.fillStyle = '#2d1e10';
+          ctx.beginPath();
+          ctx.arc(p.x + jx, p.y + jy, 0.18, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#9b7b4e';
+          ctx.beginPath();
+          ctx.arc(p.x + jx - 0.03, p.y + jy - 0.03, 0.09, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
     }
   }
-
   ctx.restore();
 }
 
-/** Отрисовка многорукавной реки: берега, набережные, переменная глубина, течение, песчаные косы и острова */
-function renderRiver(
+/**
+ * Бесшовная многослойная отрисовка ВСЕЙ ВОДЫ (водный ров + многорукавная река):
+ * 1) Все земляные берега, откосы рва, набережные и тёмный урез (рисуются ПОД водой)
+ * 2) Сплошная единая заливка водой (ров + река) — полностью стирает любые перегородки в стыках!
+ * 3) Внутренние детали воды (глубокий фарватер, течение, песчаные косы, мягкая кромка мелководья)
+ * 4) Острова поверх воды
+ */
+function renderUnifiedWaterSystem(
   ctx: CanvasRenderingContext2D,
-  river: RiverData,
-  textures: TexturePack
+  moatPoly: PolygonWithHoles[],
+  moatType: MoatType,
+  river: RiverData | null,
+  textures: TexturePack,
+  seed: number
 ): void {
-  // 1. Природные галечно-песчаные берега
-  for (const bp of river.bankPolys) {
-    if (bp.length < 3) continue;
+  const hasWaterMoat = moatType === 'water' && moatPoly.length > 0;
+  const hasDryMoat = moatType === 'dry' && moatPoly.length > 0;
+  const hasRiver = river !== null && river.waterPolys.length > 0;
+
+  // Если ров сухой — рисуем его отдельно ниже реки
+  if (hasDryMoat) {
+    renderDryMoat(ctx, moatPoly, seed);
+  }
+
+  if (!hasWaterMoat && !hasRiver) return;
+
+  // --- СЛОЙ 1: Земляные берега, откосы рва и каменные набережные ---
+  if (hasWaterMoat) {
     ctx.save();
-    tracePoly(ctx, bp);
-    ctx.fillStyle = '#7d755a';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(54, 50, 36, 0.42)';
-    ctx.lineWidth = 0.35;
+    ctx.beginPath();
+    for (const pwh of moatPoly) {
+      tracePolySubpath(ctx, pwh.outer);
+      for (const h of pwh.holes) tracePolySubpath(ctx, h);
+    }
+    ctx.strokeStyle = '#535742';
+    ctx.lineWidth = 1.2;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    ctx.strokeStyle = '#2d3538';
+    ctx.lineWidth = 0.42;
     ctx.stroke();
     ctx.restore();
   }
 
-  // 2. Каменные набережные внутри городских стен
-  for (const q of river.embankmentPolys) {
-    if (q.length < 3) continue;
-    ctx.save();
-    tracePoly(ctx, q);
-    ctx.fillStyle = textures.floors.stone_tile ?? '#9c978d';
-    ctx.fill();
-    ctx.strokeStyle = '#3d3a34';
-    ctx.lineWidth = 0.22;
-    ctx.stroke();
-    ctx.restore();
-  }
+  if (river) {
+    for (const bp of river.bankPolys) {
+      if (bp.length < 3) continue;
+      ctx.save();
+      tracePoly(ctx, bp);
+      ctx.fillStyle = '#7d755a';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(54, 50, 36, 0.42)';
+      ctx.lineWidth = 0.35;
+      ctx.stroke();
+      ctx.restore();
+    }
 
-  // 3. Единая водная гладь всех рукавов
-  if (river.waterPolys.length > 0) {
+    for (const q of river.embankmentPolys) {
+      if (q.length < 3) continue;
+      ctx.save();
+      tracePoly(ctx, q);
+      ctx.fillStyle = textures.floors.stone_tile ?? '#9c978d';
+      ctx.fill();
+      ctx.strokeStyle = '#3d3a34';
+      ctx.lineWidth = 0.22;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Тёмный урез берега реки (под водой — сотрётся в местах впадения в ров!)
     ctx.save();
     ctx.beginPath();
     for (const wp of river.waterPolys) {
       tracePolySubpath(ctx, wp);
     }
-    ctx.fillStyle = '#2d6687';
+    ctx.strokeStyle = '#27343a';
+    ctx.lineWidth = 0.42;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // --- СЛОЙ 2: ЕДИНОЕ ЗЕРКАЛО ВОДЫ (светлая кромка мелководья + основная глубина) ---
+  // Сначала заливаем чуть более светлой водой мелководья, затем чуть суженной/основной,
+  // чтобы ров и река слились БЕЗ ЕДИНОГО ШВА в местах пересечения!
+  const waterBaseColor = '#2c6484';
+  const shallowEdgeColor = 'rgba(148, 206, 226, 0.35)';
+
+  // 2a. Единая подложка воды (полностью закрывает перегородки между рвом и рекой)
+  if (hasWaterMoat) {
+    ctx.save();
+    ctx.beginPath();
+    for (const pwh of moatPoly) {
+      tracePolySubpath(ctx, pwh.outer);
+      for (const h of pwh.holes) tracePolySubpath(ctx, h);
+    }
+    ctx.fillStyle = waterBaseColor;
+    ctx.fill('evenodd');
+
+    // Светлая каёмка мелководья по краям рва (будет перекрыта водой реки в местах стыка!)
+    ctx.clip('evenodd');
+    ctx.strokeStyle = shallowEdgeColor;
+    ctx.lineWidth = 0.95;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (river && hasRiver) {
+    // 2b. Вода реки поверх стыков со рвом — стирает внутреннюю каёмку рва на впадении!
+    ctx.save();
+    ctx.beginPath();
+    for (const wp of river.waterPolys) {
+      tracePolySubpath(ctx, wp);
+    }
+    ctx.fillStyle = waterBaseColor;
     ctx.fill();
+
     ctx.clip();
 
     // Глубокий фарватер по центру каждого рукава
@@ -283,7 +333,7 @@ function renderRiver(
       const avgW =
         br.widths.reduce((a, b) => a + b, 0) / Math.max(1, br.widths.length);
 
-      ctx.strokeStyle = 'rgba(22, 62, 90, 0.56)';
+      ctx.strokeStyle = 'rgba(20, 58, 86, 0.56)';
       ctx.lineWidth = avgW * 0.52;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
@@ -295,8 +345,8 @@ function renderRiver(
       }
       ctx.stroke();
 
-      // Блики и струи течения
-      ctx.strokeStyle = 'rgba(182, 228, 248, 0.26)';
+      // Струи течения
+      ctx.strokeStyle = 'rgba(182, 228, 248, 0.25)';
       ctx.lineWidth = 0.14;
       ctx.setLineDash([1.6, 2.3]);
       for (const frac of [-0.22, 0, 0.22]) {
@@ -315,58 +365,63 @@ function renderRiver(
       ctx.setLineDash([]);
     }
 
-    // Песчаные косы и отмели на внутренних излучинах
+    // Песчаные косы на внутренних поворотах
     for (const bar of river.sandbars) {
       if (bar.length < 3) continue;
       tracePoly(ctx, bar);
       ctx.fillStyle = 'rgba(176, 162, 118, 0.72)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(142, 198, 214, 0.45)';
-      ctx.lineWidth = 0.32;
+      ctx.strokeStyle = 'rgba(142, 198, 214, 0.42)';
+      ctx.lineWidth = 0.3;
       ctx.stroke();
     }
 
-    // Мелководье / пена по кромке воды
-    ctx.beginPath();
-    for (const wp of river.waterPolys) {
-      tracePolySubpath(ctx, wp);
-    }
-    ctx.strokeStyle = 'rgba(166, 216, 234, 0.38)';
-    ctx.lineWidth = 0.48;
-    ctx.stroke();
-
     ctx.restore();
 
-    // Тёмный урез берега
-    ctx.save();
-    ctx.beginPath();
-    for (const wp of river.waterPolys) {
-      tracePolySubpath(ctx, wp);
+    // 2c. Мягкая глубина внутри рва (поверх, только в центральной части канала рва — стыкуется с рекой!)
+    if (hasWaterMoat) {
+      ctx.save();
+      ctx.beginPath();
+      for (const pwh of moatPoly) {
+        tracePolySubpath(ctx, pwh.outer);
+        for (const h of pwh.holes) tracePolySubpath(ctx, h);
+      }
+      ctx.clip('evenodd');
+      // Глубокая тень по середине канала рва (не создаёт перегородки!)
+      for (const pwh of moatPoly) {
+        for (const h of pwh.holes) {
+          const midRing = offsetPoly(h, -1.6);
+          if (midRing.length >= 3) {
+            tracePoly(ctx, midRing);
+            ctx.strokeStyle = 'rgba(20, 56, 82, 0.42)';
+            ctx.lineWidth = 1.6;
+            ctx.lineJoin = 'round';
+            ctx.stroke();
+          }
+        }
+      }
+      ctx.restore();
     }
-    ctx.strokeStyle = 'rgba(30, 36, 38, 0.65)';
-    ctx.lineWidth = 0.18;
-    ctx.stroke();
-    ctx.restore();
-  }
 
-  // 4. Речные острова (суша между рукавами с песчаной кромкой и травой/двором)
-  for (const isl of river.islandPolys) {
-    if (isl.length < 3) continue;
-    ctx.save();
-    tracePoly(ctx, isl);
-    ctx.fillStyle = '#8b8162';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(34, 42, 44, 0.6)';
-    ctx.lineWidth = 0.22;
-    ctx.stroke();
-
-    const innerLand = offsetPoly(isl, 0.65);
-    if (innerLand.length >= 3) {
-      tracePoly(ctx, innerLand);
-      ctx.fillStyle = textures.courtyard ?? '#62704e';
+    // --- СЛОЙ 3: Речные острова поверх воды ---
+    for (const isl of river.islandPolys) {
+      if (isl.length < 3) continue;
+      ctx.save();
+      tracePoly(ctx, isl);
+      ctx.fillStyle = '#8b8162';
       ctx.fill();
+      ctx.strokeStyle = 'rgba(34, 42, 44, 0.62)';
+      ctx.lineWidth = 0.24;
+      ctx.stroke();
+
+      const innerLand = offsetPoly(isl, 0.65);
+      if (innerLand.length >= 3) {
+        tracePoly(ctx, innerLand);
+        ctx.fillStyle = textures.courtyard ?? '#62704e';
+        ctx.fill();
+      }
+      ctx.restore();
     }
-    ctx.restore();
   }
 }
 
@@ -742,7 +797,7 @@ export function renderTerrain(
   ctx.fillStyle = textures.grass ?? '#4a5a3d';
   ctx.fillRect(0, 0, W, H);
 
-  // 2. Естественные поля и сады за стенами
+  // 2. Поля и сады за стенами
   renderFarmFields(ctx, city.fields);
 
   // 3. Внутренняя земля дворов города
@@ -760,18 +815,64 @@ export function renderTerrain(
   // 5. Детали дворов кварталов
   drawCourtyardDetails(ctx, city.blocks);
 
-  // 6. Бесшовная сеть дорог и площадей
-  renderSeamlessPavedNetwork(ctx, city, rng);
+  // 6. Единая водная система (бесшовное слияние водного рва и реки + острова)
+  renderUnifiedWaterSystem(ctx, city.moatPoly, moatType, city.river, textures, seed);
 
-  // 7. Крепостной ров (водный или сухой)
-  renderMoat(ctx, city.moatPoly, moatType, seed);
+  // 7. Бесшовная сеть дорог и площадей (обязательно поверх берегов, но НЕ внутри русла)
+  // Чтобы дороги на подходах к мостам ложились аккуратно поверх берегов/острова,
+  // а вода реки перекрывала только то, что не закрыто мостами, рисуем:
+  // дороги -> водные пролёты под мостами уже нарисованы, поэтому прокладываем дороги с обрезкой по воде,
+  // либо рисуем дороги ДО воды и мосты ПОСЛЕ воды!
+  // Перерисовываем дороги на островах/суше поверх островов, не залезая в воду:
+  renderRoadsOverLandAndIslands(ctx, city, rng);
 
-  // 8. Многорукавная река, набережные, песчаные косы и острова
-  if (city.river) {
-    renderRiver(ctx, city.river, textures);
-  }
-
-  // 9. Мосты через ров и через реку
+  // 8. Мосты поверх воды (над рвом и над всеми рукавами реки)
   renderBridges(ctx, city.moatBridges, shadowIntensity);
   renderBridges(ctx, city.riverBridges, shadowIntensity);
+}
+
+/**
+ * Рисует дороги поверх суши и островов, аккуратно вырезая водную гладь (чтобы сквозные
+ * дороги-переправы на воде были закрыты мостами, а на острове и берегах лежала чистая брусчатка).
+ */
+function renderRoadsOverLandAndIslands(
+  ctx: CanvasRenderingContext2D,
+  city: CityData,
+  rng: RNG
+): void {
+  const { gridWidth: W, gridHeight: H, moatType } = city.config;
+  const hasWaterMoat = moatType === 'water' && city.moatPoly.length > 0;
+  const hasDryMoat = moatType === 'dry' && city.moatPoly.length > 0;
+  const hasRiver = city.river !== null && city.river.waterPolys.length > 0;
+
+  if (!hasWaterMoat && !hasDryMoat && !hasRiver) {
+    renderSeamlessPavedNetwork(ctx, city, rng);
+    return;
+  }
+
+  // Используем clip('evenodd'): внешний прямоугольник карты МИНУС водная гладь (ров и река),
+  // но ПЛЮС речные острова (они — суша, по ним должны идти улицы!)
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(-5, -5, W + 10, H + 10);
+
+  if (hasWaterMoat || hasDryMoat) {
+    for (const pwh of city.moatPoly) {
+      tracePolySubpath(ctx, pwh.outer);
+      for (const h of pwh.holes) tracePolySubpath(ctx, h);
+    }
+  }
+  if (city.river) {
+    for (const wp of city.river.waterPolys) {
+      tracePolySubpath(ctx, wp);
+    }
+    // Вычитаем острова обратно из маски воды -> острова снова становятся открытыми для дорог!
+    for (const isl of city.river.islandPolys) {
+      tracePolySubpath(ctx, isl);
+    }
+  }
+
+  ctx.clip('evenodd');
+  renderSeamlessPavedNetwork(ctx, city, rng);
+  ctx.restore();
 }
