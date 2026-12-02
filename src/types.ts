@@ -20,12 +20,42 @@ export type CityShape =
   | 'triangle'
   | 'rectangle';
 
-export type CityLayout = 'chaotic' | 'organic' | 'radial' | 'linear' | 'grid';
+export type CityLayout =
+  | 'organic'
+  | 'radial'
+  | 'linear'
+  | 'chaotic'
+  | 'grid'
+  | 'voronoi'
+  | 'desire_paths';
+
 export type BuildingMode = 'frontage' | 'chaotic' | 'dense_row';
+export type RoofMode = 'interiors_all' | 'landmarks_open' | 'roofs_all';
+export type ManorPlacement = 'inside' | 'outside' | 'both';
+export type ManorStyle = 'l_rotunda' | 'courtyard_villa' | 'townhouse_palace' | 'twin_wing';
+export type ChurchRoofStyle = 'cruciform_dome' | 'basilica_spire' | 'chapel_belltower';
+export type CitadelShape =
+  | 'mix'
+  | 'rectangle'
+  | 'elongated'
+  | 'l_shape'
+  | 'pentagon'
+  | 'hexagon'
+  | 'organic';
+
 export type CityScale = 'village' | 'small' | 'large' | 'huge';
 export type WallType = 'none' | 'palisade' | 'stone' | 'bastion';
+export type InnerWallType = 'none' | 'palisade' | 'stone' | 'bastion';
 export type MoatType = 'none' | 'water' | 'dry';
-export type RiverMode = 'none' | 'meander' | 'island' | 'confluence' | 'edge';
+export type OuterDefenseType =
+  | 'none'
+  | 'outer_palisade'
+  | 'outer_stone'
+  | 'earthwork_stakes'
+  | 'ravelins';
+export type OuterTowerShape = 'wood' | 'round' | 'square' | 'none';
+export type RiverMode = 'none' | 'through' | 'edge';
+export type SeaSide = 'none' | 'south' | 'north' | 'west' | 'east';
 export type TowerShape = 'round' | 'square' | 'mix';
 export type PlazaShape = 'circle' | 'trapezoid' | 'polygon' | 'mix';
 export type DistrictType = 'noble' | 'market' | 'craft' | 'residential' | 'slums' | 'military';
@@ -44,6 +74,15 @@ export type BuildingType =
   | 'manor'
   | 'castle';
 
+export type LandmarkBuildingType =
+  | 'townhall'
+  | 'temple'
+  | 'tavern'
+  | 'stables'
+  | 'smithy'
+  | 'barracks'
+  | 'manor';
+
 export type RoomRole =
   | 'hall'
   | 'corridor'
@@ -51,6 +90,7 @@ export type RoomRole =
   | 'kitchen'
   | 'storage'
   | 'tavern_main'
+  | 'tavern_lounge'
   | 'shop'
   | 'barracks'
   | 'council'
@@ -58,9 +98,36 @@ export type RoomRole =
   | 'stall_bay'
   | 'throne'
   | 'armory'
-  | 'sanctuary';
+  | 'sanctuary'
+  | 'vestry'
+  | 'rotunda'
+  | 'washroom';
 
 export type FloorMaterial = 'wood_light' | 'wood_dark' | 'stone_tile' | 'warm_tile' | 'dirt';
+
+export interface HeightMapData {
+  cols: number;
+  rows: number;
+  cellSize: number;
+  values: number[];
+  hillCenter: Vec2;
+}
+
+export interface LandmarkCountsConfig {
+  townhall: number;
+  temple: number;
+  tavern: number;
+  stables: number;
+  smithy: number;
+  barracks: number;
+  manor: number;
+}
+
+export interface AuthoredRoomSpec {
+  role: RoomRole;
+  polygon: Polygon;
+  floorMaterial: FloorMaterial;
+}
 
 export interface CityConfig {
   // Карта, форма, масштаб и планировка
@@ -72,10 +139,20 @@ export interface CityConfig {
   gridHeight: number;
   pxPerCell: number;
 
-  // Укрепления, стены и ров
+  // Рельеф
+  hillStrength: number;
+  showContours: boolean;
+
+  // Многослойная фортификация (основная + внутренняя + передовая за рвом)
   hasWalls: boolean;
   wallType: WallType;
   moatType: MoatType;
+  moatSmoothness: number;
+  hasInnerWall: boolean;
+  innerWallType: InnerWallType;
+  innerWallTowerShape: TowerShape;
+  outerDefense: OuterDefenseType;
+  outerDefenseTowerShape: OuterTowerShape;
   wallMargin: number;
   wallThickness: number;
   wallJitter: number;
@@ -84,13 +161,23 @@ export interface CityConfig {
   towerShape: TowerShape;
   towerRadius: number;
   gateCount: number;
+
+  // Замки / Цитадели (0, 1 или 2, разных форм!)
   hasCitadel: boolean;
+  citadelCount: number;
+  citadelShape: CitadelShape;
   citadelScale: number;
 
-  // Река и поля
+  // Порт / Море, Река и Поля
+  seaSide: SeaSide;
+  pierCount: number;
   riverMode: RiverMode;
   riverWidth: number;
+  riverBends: number;
   riverCurviness: number;
+  riverSplits: number;
+  riverTributaries: number;
+  riverAngle: number;
   maxBridges: number;
   hasFields: boolean;
   fieldDensity: number;
@@ -108,8 +195,11 @@ export interface CityConfig {
   streetDensity: number;
   alleyDensity: number;
 
-  // Застройка и выбор зданий
+  // Застройка, масштаб знаковых зданий, особняк и крыши
   buildingMode: BuildingMode;
+  roofMode: RoofMode;
+  manorPlacement: ManorPlacement;
+  landmarkScale: number;
   buildingDensity: number;
   rotatedHouseRatio: number;
   minHouseSize: number;
@@ -118,6 +208,7 @@ export interface CityConfig {
   lShapeChance: number;
   courtyardFences: boolean;
   enabledBuildings: Record<BuildingType, boolean>;
+  landmarkCounts: LandmarkCountsConfig;
 
   // Интерьеры, декор и зелень
   roomSplitDetail: number;
@@ -148,68 +239,100 @@ export const DEFAULT_ENABLED_BUILDINGS: Record<BuildingType, boolean> = {
   castle: true,
 };
 
+export const DEFAULT_LANDMARK_COUNTS: LandmarkCountsConfig = {
+  townhall: 1,
+  temple: 1,
+  tavern: 2,
+  stables: 1,
+  smithy: 1,
+  barracks: 1,
+  manor: 1,
+};
+
 export const DEFAULT_CONFIG: CityConfig = {
   seed: 42107,
   scale: 'large',
   cityShape: 'organic',
   layout: 'organic',
-  gridWidth: 145,
-  gridHeight: 90,
-  pxPerCell: 64,
+  gridWidth: 215,
+  gridHeight: 145,
+  pxPerCell: 48,
+
+  hillStrength: 0.5,
+  showContours: true,
 
   hasWalls: true,
   wallType: 'stone',
   moatType: 'water',
-  wallMargin: 11,
-  wallThickness: 2.0,
-  wallJitter: 0.35,
-  moatWidth: 3.4,
+  moatSmoothness: 0.85,
+  hasInnerWall: false,
+  innerWallType: 'none',
+  innerWallTowerShape: 'mix',
+  outerDefense: 'none',
+  outerDefenseTowerShape: 'wood',
+  wallMargin: 19,
+  wallThickness: 2.2,
+  wallJitter: 0.3,
+  moatWidth: 4.4,
   towerCount: 10,
   towerShape: 'mix',
-  towerRadius: 2.2,
+  towerRadius: 2.5,
   gateCount: 4,
-  hasCitadel: true,
-  citadelScale: 0.9,
 
-  riverMode: 'island',
-  riverWidth: 5.4,
-  riverCurviness: 0.65,
+  hasCitadel: true,
+  citadelCount: 1,
+  citadelShape: 'mix',
+  citadelScale: 1.0,
+
+  seaSide: 'none',
+  pierCount: 4,
+  riverMode: 'through',
+  riverWidth: 5.8,
+  riverBends: 2,
+  riverCurviness: 0.55,
+  riverSplits: 1,
+  riverTributaries: 1,
+  riverAngle: 0,
   maxBridges: 4,
   hasFields: true,
   fieldDensity: 0.78,
 
   plazaCount: 2,
   plazaShape: 'mix',
-  plazaScale: 0.85,
-  hasRingRoad: true,
-  roadCurviness: 0.42,
+  plazaScale: 0.88,
+  hasRingRoad: false,
+  roadCurviness: 0.36,
   roadSmoothing: 0.72,
-  mainRoadWidth: 3.2,
-  streetWidth: 2.0,
-  alleyWidth: 1.3,
-  streetDensity: 0.58,
-  alleyDensity: 0.38,
+  mainRoadWidth: 3.4,
+  streetWidth: 2.1,
+  alleyWidth: 1.35,
+  streetDensity: 0.55,
+  alleyDensity: 0.35,
 
   buildingMode: 'frontage',
+  roofMode: 'interiors_all',
+  manorPlacement: 'inside',
+  landmarkScale: 1.05,
   buildingDensity: 0.9,
-  rotatedHouseRatio: 0.35,
-  minHouseSize: 5.0,
-  maxHouseSize: 10.0,
+  rotatedHouseRatio: 0.32,
+  minHouseSize: 5.5,
+  maxHouseSize: 10.5,
   buildingGap: 0.75,
-  lShapeChance: 0.32,
+  lShapeChance: 0.35,
   courtyardFences: true,
   enabledBuildings: { ...DEFAULT_ENABLED_BUILDINGS },
+  landmarkCounts: { ...DEFAULT_LANDMARK_COUNTS },
 
   roomSplitDetail: 0.58,
   extraDoorChance: 0.35,
-  furnitureDensity: 0.85,
-  streetPropsDensity: 0.75,
-  greeneryDensity: 0.82,
+  furnitureDensity: 0.88,
+  streetPropsDensity: 0.8,
+  greeneryDensity: 0.86,
 
   shadowIntensity: 0.72,
-  cobbleDetail: 0.85,
+  cobbleDetail: 0.88,
   showGrid: true,
-  gridOpacity: 0.2,
+  gridOpacity: 0.18,
   showDistricts: false,
 };
 
@@ -226,6 +349,9 @@ export interface Bastion {
   polygon: Polygon;
   innerPoly: Polygon;
   angle: number;
+  glacisPoly?: Polygon;
+  ditchOuterPoly?: Polygon;
+  bridge?: Bridge;
 }
 
 export interface Gate {
@@ -237,6 +363,27 @@ export interface Gate {
   rightTower: Tower;
 }
 
+export interface InnerWallData {
+  wallType: InnerWallType;
+  towerShape: TowerShape;
+  outline: Polygon;
+  innerPoly: Polygon;
+  outerPoly: Polygon;
+  thickness: number;
+  towers: Tower[];
+  bastions: Bastion[];
+  gates: Gate[];
+}
+
+export interface OuterDefenseData {
+  type: OuterDefenseType;
+  towerShape: OuterTowerShape;
+  palisadeOutline: Polygon;
+  watchtowers: Tower[];
+  ravelins: Bastion[];
+  gateGaps: { pos: Vec2; width: number }[];
+}
+
 export interface Bridge {
   center: Vec2;
   angle: number;
@@ -244,6 +391,45 @@ export interface Bridge {
   width: number;
   style: 'stone' | 'wood';
   polygon: Polygon;
+}
+
+export interface Pier {
+  start: Vec2;
+  end: Vec2;
+  width: number;
+  angle: number;
+  style: 'wood' | 'stone';
+  polygon: Polygon;
+  bollards: Vec2[];
+}
+
+export interface Ship {
+  pos: Vec2;
+  angle: number;
+  length: number;
+  width: number;
+  kind: 'galley' | 'cog' | 'boat';
+  sailColor: string;
+}
+
+export interface SeaData {
+  side: SeaSide;
+  waterPoly: Polygon;
+  beachPoly: Polygon;
+  quayPoly: Polygon;
+  coastLine: Vec2[];
+  piers: Pier[];
+  ships: Ship[];
+  harborBeacons: Tower[];
+}
+
+export interface RiverRock {
+  pos: Vec2;
+  rx: number;
+  ry: number;
+  angle: number;
+  flowAngle: number;
+  inWater: boolean;
 }
 
 export interface RiverBranch {
@@ -260,8 +446,10 @@ export interface RiverData {
   bankPolys: Polygon[];
   islandPolys: Polygon[];
   sandbars: Polygon[];
+  rocks: RiverRock[];
   embankmentPolys: Polygon[];
   watergates: { pos: Vec2; angle: number; width: number }[];
+  moatFeederPolys: Polygon[];
 }
 
 export interface FarmField {
@@ -272,7 +460,17 @@ export interface FarmField {
   fenceEdges: Segment[];
 }
 
+export interface CitadelWing {
+  footprint: Polygon;
+  frontEdge: Segment;
+  role: 'great_hall' | 'barracks' | 'kitchen';
+  authoredRooms?: AuthoredRoomSpec[];
+}
+
 export interface CitadelData {
+  id: string;
+  isPrimary: boolean;
+  shape: CitadelShape;
   center: Vec2;
   wallOutline: Polygon;
   innerPoly: Polygon;
@@ -282,6 +480,8 @@ export interface CitadelData {
   keepFootprint: Polygon;
   keepFrontEdge: Segment;
   keepRotation: number;
+  keepRooms: AuthoredRoomSpec[];
+  wings: CitadelWing[];
 }
 
 export interface Plaza {
@@ -291,6 +491,7 @@ export interface Plaza {
   shape: 'circle' | 'trapezoid' | 'polygon';
   polygon: Polygon;
   centerpiece: 'fountain' | 'well' | 'statue' | 'market' | 'none';
+  isMainCivic?: boolean;
 }
 
 export interface RoadNode {
@@ -302,7 +503,7 @@ export interface RoadNode {
 
 export interface Road {
   id: string;
-  tier: 'main' | 'street' | 'alley';
+  tier: 'main' | 'street' | 'alley' | 'dirt';
   width: number;
   points: Vec2[];
   polygon: Polygon;
@@ -365,7 +566,16 @@ export type PropKind =
   | 'altar'
   | 'anvil'
   | 'hay'
-  | 'weapon_rack';
+  | 'weapon_rack'
+  | 'water_trough'
+  | 'coal_pile'
+  | 'hitching_post'
+  | 'pew'
+  | 'flowerbed'
+  | 'feast_table'
+  | 'prep_table'
+  | 'handcart'
+  | 'boulder';
 
 export interface PropItem {
   kind: PropKind;
@@ -408,13 +618,30 @@ export interface Building {
   frontEdge: Segment;
   rotation: number;
   wallStyle: 'stone' | 'timber';
+  roofColor?: string;
+  churchRoofStyle?: ChurchRoofStyle;
+  manorStyle?: ManorStyle;
+  rotundaCenter?: Vec2;
+  rotundaRadius?: number;
   districtId: string;
   location: LocationMeta;
   floors: Floor[];
+  isLandmark?: boolean;
+  yardPoly?: Polygon;
+  yardKind?: 'paddock' | 'patio' | 'forge_yard' | 'garden';
+  awningEdge?: Segment;
+  awningColor?: string;
+  columns?: Vec2[];
+  stepsEdge?: Segment;
+  stallDividers?: Segment[];
+  buttresses?: Vec2[];
+  floorPattern?: 'checker_stone' | 'marble_mosaic' | 'straw_dirt';
+  authoredRooms?: AuthoredRoomSpec[];
 }
 
 export interface CityData {
   config: CityConfig;
+  heightMap: HeightMapData;
   wallOutline: Polygon;
   wallInnerPoly: Polygon;
   wallOuterPoly: Polygon;
@@ -423,13 +650,20 @@ export interface CityData {
   gates: Gate[];
   moatPoly: PolygonWithHoles[];
   moatBridges: Bridge[];
+  unifiedWater: PolygonWithHoles[];
+  unifiedWaterBanks: PolygonWithHoles[];
+  innerWall: InnerWallData | null;
+  outerDefense: OuterDefenseData | null;
+  sea: SeaData | null;
   river: RiverData | null;
   riverBridges: Bridge[];
   citadel: CitadelData | null;
+  citadels: CitadelData[];
   fields: FarmField[];
   plazas: Plaza[];
   roadNodes: RoadNode[];
   roads: Road[];
+  suburbRoads: Road[];
   pavedSurface: PolygonWithHoles[];
   districts: District[];
   blocks: CityBlock[];

@@ -1,8 +1,97 @@
 import { RNG } from '../core/rng';
-import { angleOf, dist, norm, sub } from '../core/vec';
-import type { CityData, Floor, PropItem, Segment } from '../types';
+import { offsetPoly, pointInPoly, polyArea, polyBounds, polyCentroid, polyEdges } from '../core/poly';
+import { add, angleOf, dist, mid, norm, perp, scale, sub } from '../core/vec';
+import type { Building, CityData, Floor, FloorMaterial, PropItem, Room, Segment } from '../types';
 import { tracePoly } from './terrain';
 import type { TexturePack } from './textures';
+
+/** Создаёт тёплые фактурные D&D-полы (золотой дуб, тёмный орех, плитняк кухни/собора) */
+function createHandcraftedFloorPatterns(
+  ctx: CanvasRenderingContext2D,
+  seed: number
+): Record<FloorMaterial, CanvasPattern | null> {
+  const makePlanks = (baseRGB: [number, number, number], darkLine: string, sOff: number) => {
+    const size = 160;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const g = c.getContext('2d')!;
+    const rng = new RNG(seed ^ sOff);
+
+    g.fillStyle = darkLine;
+    g.fillRect(0, 0, size, size);
+
+    const rows = 8;
+    const rh = size / rows;
+    for (let r = 0; r < rows; r++) {
+      let x = -(r % 3) * 18;
+      while (x < size) {
+        const pw = rng.range(46, 84);
+        const sh = rng.int(-14, 15);
+        g.fillStyle = `rgb(${baseRGB[0] + sh}, ${baseRGB[1] + sh}, ${baseRGB[2] + Math.round(sh * 0.7)})`;
+        g.fillRect(x + 1, r * rh + 1, pw - 2, rh - 2);
+
+        g.strokeStyle = 'rgba(42, 22, 8, 0.14)';
+        g.lineWidth = 0.8;
+        g.beginPath();
+        g.moveTo(x + 2, r * rh + rh * 0.35);
+        g.lineTo(x + pw - 2, r * rh + rh * 0.35);
+        g.moveTo(x + 2, r * rh + rh * 0.72);
+        g.lineTo(x + pw - 2, r * rh + rh * 0.72);
+        g.stroke();
+
+        g.fillStyle = 'rgba(28, 16, 8, 0.45)';
+        g.fillRect(x + 3, r * rh + 4, 1.5, 1.5);
+        g.fillRect(x + 3, r * rh + rh - 6, 1.5, 1.5);
+        x += pw;
+      }
+    }
+    const pat = ctx.createPattern(c, 'repeat');
+    if (pat) pat.setTransform(new DOMMatrix().scale(3.6 / size, 3.6 / size));
+    return pat;
+  };
+
+  const makeStoneFlag = (baseRGB: [number, number, number], sOff: number) => {
+    const size = 160;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const g = c.getContext('2d')!;
+    const rng = new RNG(seed ^ sOff);
+
+    g.fillStyle = '#4a4339';
+    g.fillRect(0, 0, size, size);
+
+    const rows = 6;
+    const rh = size / rows;
+    for (let r = 0; r < rows; r++) {
+      let x = (r % 2) * -14;
+      while (x < size) {
+        const bw = rng.range(22, 38);
+        const sh = rng.int(-13, 14);
+        g.fillStyle = `rgb(${baseRGB[0] + sh}, ${baseRGB[1] + sh}, ${baseRGB[2] + sh})`;
+        g.beginPath();
+        g.roundRect(x + 1.4, r * rh + 1.4, bw - 2.8, rh - 2.8, 3);
+        g.fill();
+
+        g.fillStyle = 'rgba(255, 250, 236, 0.16)';
+        g.fillRect(x + 2.5, r * rh + 2.5, bw - 5, 2.2);
+        x += bw;
+      }
+    }
+    const pat = ctx.createPattern(c, 'repeat');
+    if (pat) pat.setTransform(new DOMMatrix().scale(4.2 / size, 4.2 / size));
+    return pat;
+  };
+
+  return {
+    wood_light: makePlanks([196, 142, 86], '#4d3018', 0x11aa22),
+    wood_dark: makePlanks([158, 106, 62], '#38210f', 0x22bb33),
+    stone_tile: makeStoneFlag([172, 168, 158], 0x33cc44),
+    warm_tile: makeStoneFlag([194, 174, 136], 0x44dd55),
+    dirt: makeStoneFlag([134, 114, 84], 0x55ee66),
+  };
+}
 
 function drawPropLocal(
   ctx: CanvasRenderingContext2D,
@@ -16,27 +105,29 @@ function drawPropLocal(
   if (kind === 'rug') {
     ctx.fillStyle = color ?? '#7c2d2d';
     ctx.fillRect(-hw, -hh, w, h);
-    ctx.strokeStyle = 'rgba(236, 206, 148, 0.58)';
+    ctx.strokeStyle = 'rgba(240, 212, 152, 0.65)';
     ctx.lineWidth = 0.08;
     ctx.strokeRect(-hw + 0.14, -hh + 0.14, w - 0.28, h - 0.28);
-    ctx.strokeStyle = 'rgba(220, 200, 165, 0.55)';
+    ctx.strokeStyle = 'rgba(240, 212, 152, 0.32)';
+    ctx.lineWidth = 0.05;
+    ctx.strokeRect(-hw + 0.28, -hh + 0.28, w - 0.56, h - 0.56);
+    ctx.strokeStyle = 'rgba(224, 206, 170, 0.58)';
     ctx.lineWidth = 0.05;
     for (let y = -hh + 0.1; y <= hh - 0.1; y += 0.2) {
       ctx.beginPath();
-      ctx.moveTo(-hw - 0.1, y);
+      ctx.moveTo(-hw - 0.11, y);
       ctx.lineTo(-hw, y);
       ctx.moveTo(hw, y);
-      ctx.lineTo(hw + 0.1, y);
+      ctx.lineTo(hw + 0.11, y);
       ctx.stroke();
     }
     return;
   }
 
-  // Тень под объектом
   if (shadowAlpha > 0.01 && kind !== 'lamp') {
     ctx.save();
-    ctx.fillStyle = `rgba(12, 10, 8, ${shadowAlpha * 0.42})`;
-    const off = kind === 'tree' ? 0.36 : kind === 'bush' || kind === 'hedge' ? 0.18 : 0.12;
+    ctx.fillStyle = `rgba(12, 10, 8, ${shadowAlpha * 0.45})`;
+    const off = kind === 'tree' ? 0.42 : kind === 'bush' || kind === 'hedge' ? 0.2 : 0.13;
     if (
       kind === 'barrel' ||
       kind === 'round_table' ||
@@ -44,10 +135,12 @@ function drawPropLocal(
       kind === 'fountain' ||
       kind === 'statue' ||
       kind === 'tree' ||
-      kind === 'bush'
+      kind === 'bush' ||
+      kind === 'coal_pile' ||
+      kind === 'boulder'
     ) {
       ctx.beginPath();
-      ctx.arc(off, off, hw * (kind === 'tree' ? 0.96 : 1.02), 0, Math.PI * 2);
+      ctx.arc(off, off, hw * (kind === 'tree' ? 0.96 : 1.04), 0, Math.PI * 2);
       ctx.fill();
     } else {
       ctx.fillRect(-hw + off, -hh + off, w, h);
@@ -57,115 +150,310 @@ function drawPropLocal(
 
   switch (kind) {
     case 'bed': {
-      ctx.fillStyle = '#5e3c20';
+      ctx.fillStyle = '#57361a';
       ctx.fillRect(-hw, -hh, w, h);
-      ctx.fillStyle = '#ded4c2';
+      ctx.fillStyle = '#e5dccb';
       ctx.fillRect(-hw + 0.1, -hh + 0.12, w - 0.2, h - 0.24);
-      ctx.fillStyle = '#f2ece0';
+      ctx.fillStyle = '#f7f2e6';
+      ctx.strokeStyle = 'rgba(70,56,42,0.4)';
+      ctx.lineWidth = 0.04;
       ctx.beginPath();
-      ctx.roundRect(-hw + 0.18, -hh + 0.18, w - 0.36, h * 0.24, 0.12);
+      ctx.roundRect(-hw + 0.16, -hh + 0.16, w - 0.32, h * 0.24, 0.12);
       ctx.fill();
-      ctx.fillStyle = color ?? '#7c3030';
+      ctx.stroke();
+      ctx.fillStyle = color ?? '#823232';
       ctx.fillRect(-hw + 0.1, -hh + h * 0.38, w - 0.2, h * 0.52);
-      ctx.fillStyle = 'rgba(255,255,255,0.18)';
-      ctx.fillRect(-hw + 0.1, -hh + h * 0.38, w - 0.2, 0.12);
-      ctx.strokeStyle = 'rgba(30,18,10,0.5)';
-      ctx.lineWidth = 0.06;
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.fillRect(-hw + 0.1, -hh + h * 0.38, w - 0.2, 0.14);
+      ctx.strokeStyle = '#1f140b';
+      ctx.lineWidth = 0.07;
       ctx.strokeRect(-hw, -hh, w, h);
       break;
     }
 
-    case 'table': {
-      ctx.fillStyle = '#6c492a';
-      const seats = Math.max(2, Math.floor(w / 0.85));
+    case 'table':
+    case 'feast_table': {
+      const isFeast = kind === 'feast_table';
+      const seats = Math.max(2, Math.floor(w / (isFeast ? 0.68 : 0.8)));
+
       for (let i = 0; i < seats; i++) {
         const sx = -hw + ((i + 0.5) / seats) * w;
-        ctx.fillRect(sx - 0.18, -hh - 0.2, 0.36, 0.22);
-        ctx.fillRect(sx - 0.18, hh - 0.02, 0.36, 0.22);
+        const jTop = (((i * 7) % 3) - 1) * 0.09;
+        const jBot = (((i * 5) % 3) - 1) * 0.09;
+        for (const [sy, rotJ] of [
+          [-hh - 0.14, jTop],
+          [hh + 0.14, jBot],
+        ] as [number, number][]) {
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.rotate(rotJ);
+          ctx.fillStyle = '#6b4525';
+          ctx.strokeStyle = '#241409';
+          ctx.lineWidth = 0.05;
+          ctx.fillRect(-0.2, -0.17, 0.4, 0.34);
+          ctx.strokeRect(-0.2, -0.17, 0.4, 0.34);
+          ctx.restore();
+        }
       }
-      ctx.fillStyle = '#8b5e34';
+
+      ctx.fillStyle = isFeast ? '#8c5a30' : '#966538';
       ctx.fillRect(-hw, -hh, w, h);
-      ctx.strokeStyle = '#472d16';
-      ctx.lineWidth = 0.07;
+      ctx.strokeStyle = '#241509';
+      ctx.lineWidth = 0.08;
       ctx.strokeRect(-hw, -hh, w, h);
-      ctx.strokeStyle = 'rgba(52,32,14,0.35)';
+
+      ctx.strokeStyle = 'rgba(42, 24, 10, 0.36)';
+      ctx.lineWidth = 0.045;
+      ctx.beginPath();
+      ctx.moveTo(-hw, -hh * 0.32);
+      ctx.lineTo(hw, -hh * 0.32);
+      ctx.moveTo(-hw, hh * 0.32);
+      ctx.lineTo(hw, hh * 0.32);
+      ctx.stroke();
+
+      for (let i = 0; i < seats; i++) {
+        const sx = -hw + ((i + 0.5) / seats) * w;
+        ctx.fillStyle = '#ece6d8';
+        ctx.beginPath();
+        ctx.arc(sx, -hh * 0.55, 0.11, 0, Math.PI * 2);
+        ctx.arc(sx, hh * 0.55, 0.11, 0, Math.PI * 2);
+        ctx.fill();
+        if (i % 2 === 0) {
+          ctx.fillStyle = '#cfa042';
+          ctx.beginPath();
+          ctx.arc(sx + 0.16, -hh * 0.42, 0.055, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      const candles = isFeast ? [-hw * 0.45, 0, hw * 0.45] : [0];
+      for (const cx of candles) {
+        const cGlow = ctx.createRadialGradient(cx, 0, 0.02, cx, 0, 0.72);
+        cGlow.addColorStop(0, 'rgba(255, 206, 98, 0.55)');
+        cGlow.addColorStop(0.55, 'rgba(240, 140, 36, 0.18)');
+        cGlow.addColorStop(1, 'rgba(240, 130, 30, 0)');
+        ctx.fillStyle = cGlow;
+        ctx.beginPath();
+        ctx.arc(cx, 0, 0.72, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff2b2';
+        ctx.beginPath();
+        ctx.arc(cx, 0, 0.075, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 'prep_table': {
+      ctx.fillStyle = '#996a3d';
+      ctx.fillRect(-hw, -hh, w, h);
+      ctx.strokeStyle = '#241509';
+      ctx.lineWidth = 0.08;
+      ctx.strokeRect(-hw, -hh, w, h);
+
+      ctx.fillStyle = '#c49a64';
+      ctx.fillRect(-hw * 0.65, -hh * 0.55, w * 0.36, h * 0.55);
+      ctx.strokeStyle = '#5c3c1e';
+      ctx.lineWidth = 0.04;
+      ctx.strokeRect(-hw * 0.65, -hh * 0.55, w * 0.36, h * 0.55);
+
+      ctx.fillStyle = '#528c38';
+      ctx.beginPath();
+      ctx.arc(-hw * 0.42, -hh * 0.25, 0.11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#d64536';
+      ctx.beginPath();
+      ctx.arc(-hw * 0.22, -hh * 0.15, 0.08, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#c9883c';
+      ctx.beginPath();
+      ctx.ellipse(hw * 0.15, hh * 0.1, 0.22, 0.14, 0.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#ece6d8';
+      ctx.strokeStyle = '#595248';
       ctx.lineWidth = 0.04;
       ctx.beginPath();
-      ctx.moveTo(-hw, 0);
-      ctx.lineTo(hw, 0);
+      ctx.arc(hw * 0.58, -hh * 0.1, 0.18, 0, Math.PI * 2);
+      ctx.fill();
       ctx.stroke();
+      break;
+    }
+
+    case 'handcart': {
+      ctx.strokeStyle = '#4d3017';
+      ctx.lineWidth = 0.08;
+      ctx.beginPath();
+      ctx.moveTo(hw, -hh * 0.45);
+      ctx.lineTo(hw + 0.55, -hh * 0.35);
+      ctx.moveTo(hw, hh * 0.45);
+      ctx.lineTo(hw + 0.55, hh * 0.35);
+      ctx.stroke();
+
+      ctx.fillStyle = '#8b5e34';
+      ctx.strokeStyle = '#241409';
+      ctx.lineWidth = 0.07;
+      ctx.fillRect(-hw, -hh, w, h);
+      ctx.strokeRect(-hw, -hh, w, h);
+
+      const bundleCols = ['#e6dec8', '#d6c8a8', '#c78c52', '#dcd4be'];
+      for (let i = 0; i < 4; i++) {
+        const bx = -hw + 0.16 + i * ((w - 0.32) / 4);
+        ctx.fillStyle = bundleCols[i % bundleCols.length];
+        ctx.beginPath();
+        ctx.roundRect(bx, -hh + 0.12, (w - 0.44) / 4, h - 0.24, 0.12);
+        ctx.fill();
+        ctx.strokeStyle = '#473624';
+        ctx.lineWidth = 0.04;
+        ctx.stroke();
+      }
       break;
     }
 
     case 'round_table': {
-      ctx.fillStyle = '#684426';
       for (let i = 0; i < 4; i++) {
         const a = (i / 4) * Math.PI * 2 + 0.4;
         ctx.beginPath();
-        ctx.arc(Math.cos(a) * (hw + 0.14), Math.sin(a) * (hw + 0.14), 0.18, 0, Math.PI * 2);
+        ctx.arc(Math.cos(a) * (hw + 0.16), Math.sin(a) * (hw + 0.16), 0.19, 0, Math.PI * 2);
+        ctx.fillStyle = '#684426';
         ctx.fill();
+        ctx.strokeStyle = '#241409';
+        ctx.lineWidth = 0.05;
+        ctx.stroke();
       }
       ctx.beginPath();
       ctx.arc(0, 0, hw, 0, Math.PI * 2);
-      ctx.fillStyle = '#8f6237';
+      ctx.fillStyle = '#946438';
       ctx.fill();
-      ctx.strokeStyle = '#472d16';
-      ctx.lineWidth = 0.07;
+      ctx.strokeStyle = '#241409';
+      ctx.lineWidth = 0.08;
       ctx.stroke();
+
+      const cGlow = ctx.createRadialGradient(0, 0, 0.02, 0, 0, 0.55);
+      cGlow.addColorStop(0, 'rgba(255, 206, 98, 0.48)');
+      cGlow.addColorStop(1, 'rgba(240, 130, 30, 0)');
+      ctx.fillStyle = cGlow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 0.55, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff2b2';
+      ctx.beginPath();
+      ctx.arc(0, 0, 0.07, 0, Math.PI * 2);
+      ctx.fill();
       break;
     }
 
     case 'counter': {
-      ctx.fillStyle = '#754c29';
-      ctx.fillRect(-hw, -hh, w, h);
-      ctx.fillStyle = '#99693d';
-      ctx.fillRect(-hw + 0.07, -hh + 0.07, w - 0.14, h - 0.14);
-      ctx.strokeStyle = '#3c2511';
-      ctx.lineWidth = 0.07;
-      ctx.strokeRect(-hw, -hh, w, h);
+      const stools = Math.max(2, Math.floor(w / 0.8));
+      for (let i = 0; i < stools; i++) {
+        const sx = -hw + ((i + 0.5) / stools) * w;
+        ctx.beginPath();
+        ctx.arc(sx, hh + 0.25, 0.19, 0, Math.PI * 2);
+        ctx.fillStyle = '#6e4726';
+        ctx.fill();
+        ctx.strokeStyle = '#241409';
+        ctx.lineWidth = 0.05;
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = '#6c4422';
+      ctx.beginPath();
+      ctx.roundRect(-hw, -hh, w, h, 0.15);
+      ctx.fill();
+      ctx.fillStyle = '#9c6b3e';
+      ctx.beginPath();
+      ctx.roundRect(-hw + 0.07, -hh + 0.07, w - 0.14, h - 0.14, 0.1);
+      ctx.fill();
+      ctx.strokeStyle = '#241409';
+      ctx.lineWidth = 0.08;
+      ctx.beginPath();
+      ctx.roundRect(-hw, -hh, w, h, 0.15);
+      ctx.stroke();
+
+      for (let i = 0; i < Math.max(2, Math.floor(w / 1.2)); i++) {
+        const bx = -hw + 0.45 + i * 1.1;
+        if (bx > hw - 0.35) break;
+        ctx.fillStyle = i % 2 === 0 ? '#5c8c42' : '#d6a43e';
+        ctx.beginPath();
+        ctx.arc(bx, 0, 0.08, 0, Math.PI * 2);
+        ctx.fill();
+      }
       break;
     }
 
     case 'hearth': {
-      ctx.fillStyle = '#5c5b59';
+      const haloR = Math.max(w, h) * 1.85;
+      const halo = ctx.createRadialGradient(0, 0, 0.1, 0, 0, haloR);
+      halo.addColorStop(0, 'rgba(255, 184, 62, 0.52)');
+      halo.addColorStop(0.45, 'rgba(240, 112, 24, 0.22)');
+      halo.addColorStop(1, 'rgba(220, 80, 16, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(0, 0, haloR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#756f66';
       ctx.fillRect(-hw, -hh, w, h);
-      ctx.strokeStyle = '#2d2c2b';
-      ctx.lineWidth = 0.08;
+      ctx.strokeStyle = '#211e1b';
+      ctx.lineWidth = 0.09;
       ctx.strokeRect(-hw, -hh, w, h);
-      ctx.fillStyle = '#26201c';
-      ctx.fillRect(-hw * 0.65, -hh * 0.4, w * 0.65, h * 0.72);
-      const grad = ctx.createRadialGradient(0, hh * 0.05, 0.05, 0, hh * 0.05, hw * 0.75);
-      grad.addColorStop(0, 'rgba(255, 196, 74, 0.95)');
-      grad.addColorStop(0.55, 'rgba(218, 84, 24, 0.75)');
+
+      ctx.fillStyle = '#a69d8f';
+      const stones = 4;
+      for (let i = 0; i < stones; i++) {
+        const sx = -hw + 0.06 + (i / stones) * (w - 0.12);
+        ctx.fillRect(sx, -hh + 0.05, (w - 0.24) / stones, 0.22);
+        ctx.fillRect(sx, hh - 0.27, (w - 0.24) / stones, 0.22);
+      }
+
+      ctx.fillStyle = '#261a14';
+      ctx.fillRect(-hw * 0.62, -hh * 0.56, w * 0.62, h * 0.56);
+
+      const grad = ctx.createRadialGradient(0, 0, 0.04, 0, 0, Math.max(hw, hh) * 0.72);
+      grad.addColorStop(0, 'rgba(255, 242, 146, 1)');
+      grad.addColorStop(0.42, 'rgba(255, 148, 32, 0.94)');
+      grad.addColorStop(0.82, 'rgba(212, 58, 16, 0.75)');
       grad.addColorStop(1, 'rgba(180, 40, 10, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(0, hh * 0.05, hw * 0.75, 0, Math.PI * 2);
+      ctx.arc(0, 0, Math.max(hw, hh) * 0.72, 0, Math.PI * 2);
       ctx.fill();
       break;
     }
 
     case 'bookshelf': {
-      ctx.fillStyle = '#5c3a1e';
+      ctx.fillStyle = '#57361a';
       ctx.fillRect(-hw, -hh, w, h);
-      const bookCols = ['#8f332c', '#365878', '#446940', '#9c7c32', '#6a416e'];
-      const count = Math.max(4, Math.floor(w / 0.24));
+      const bookCols = ['#96342c', '#345c82', '#44703e', '#a88430', '#6e4074'];
+      const count = Math.max(4, Math.floor(w / 0.23));
       const bw = (w - 0.16) / count;
       for (let i = 0; i < count; i++) {
         ctx.fillStyle = bookCols[i % bookCols.length];
         ctx.fillRect(-hw + 0.08 + i * bw, -hh + 0.1, bw - 0.04, h - 0.2);
       }
-      ctx.strokeStyle = '#331f0e';
-      ctx.lineWidth = 0.06;
+      ctx.strokeStyle = '#241409';
+      ctx.lineWidth = 0.07;
       ctx.strokeRect(-hw, -hh, w, h);
       break;
     }
 
     case 'bench': {
-      ctx.fillStyle = '#7e5630';
+      ctx.fillStyle = '#855930';
       ctx.fillRect(-hw, -hh, w, h);
-      ctx.strokeStyle = '#3f2814';
-      ctx.lineWidth = 0.06;
+      ctx.strokeStyle = '#241409';
+      ctx.lineWidth = 0.07;
+      ctx.strokeRect(-hw, -hh, w, h);
+      break;
+    }
+
+    case 'pew': {
+      ctx.fillStyle = '#754b26';
+      ctx.fillRect(-hw, -hh, w, h);
+      ctx.fillStyle = '#4c2e14';
+      ctx.fillRect(-hw, -hh, w, h * 0.34);
+      ctx.strokeStyle = '#211307';
+      ctx.lineWidth = 0.065;
       ctx.strokeRect(-hw, -hh, w, h);
       break;
     }
@@ -173,25 +461,27 @@ function drawPropLocal(
     case 'barrel': {
       ctx.beginPath();
       ctx.arc(0, 0, hw, 0, Math.PI * 2);
-      ctx.fillStyle = '#7c522c';
+      ctx.fillStyle = '#85562c';
       ctx.fill();
-      ctx.strokeStyle = '#363432';
-      ctx.lineWidth = 0.08;
+      ctx.strokeStyle = '#242220';
+      ctx.lineWidth = 0.085;
       ctx.stroke();
       ctx.beginPath();
       ctx.arc(0, 0, hw * 0.68, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(42, 26, 12, 0.55)';
-      ctx.lineWidth = 0.05;
+      ctx.strokeStyle = 'rgba(38, 22, 10, 0.6)';
+      ctx.lineWidth = 0.055;
       ctx.stroke();
       break;
     }
 
     case 'crate': {
-      ctx.fillStyle = '#9c7244';
+      ctx.fillStyle = '#a67948';
       ctx.fillRect(-hw, -hh, w, h);
-      ctx.strokeStyle = '#4a3219';
-      ctx.lineWidth = 0.07;
+      ctx.strokeStyle = '#26170a';
+      ctx.lineWidth = 0.08;
       ctx.strokeRect(-hw, -hh, w, h);
+      ctx.strokeStyle = '#5c3c1e';
+      ctx.lineWidth = 0.06;
       ctx.beginPath();
       ctx.moveTo(-hw + 0.06, -hh + 0.06);
       ctx.lineTo(hw - 0.06, hh - 0.06);
@@ -202,94 +492,165 @@ function drawPropLocal(
     }
 
     case 'throne': {
-      // Каменный подиум с ковровой дорожкой + золочёное кресло трона
-      ctx.fillStyle = '#8b867d';
+      ctx.fillStyle = '#9c968b';
       ctx.fillRect(-hw, -hh, w, h);
-      ctx.strokeStyle = '#3d3a35';
-      ctx.lineWidth = 0.07;
+      ctx.strokeStyle = '#24221f';
+      ctx.lineWidth = 0.08;
       ctx.strokeRect(-hw, -hh, w, h);
-      // Красный бархат на ступенях
       ctx.fillStyle = color ?? '#8a232b';
       ctx.fillRect(-hw * 0.72, -hh + 0.08, w * 0.72, h - 0.16);
-      // Подлокотники и спинка трона
-      ctx.fillStyle = '#c49d45';
+      ctx.fillStyle = '#cfa442';
       ctx.fillRect(-hw * 0.52, -hh + 0.14, w * 0.52, h * 0.24);
       ctx.fillRect(-hw * 0.52, -hh + 0.14, w * 0.14, h * 0.68);
       ctx.fillRect(hw * 0.38, -hh + 0.14, w * 0.14, h * 0.68);
-      ctx.strokeStyle = '#5c4212';
+      ctx.strokeStyle = '#4c350c';
       ctx.lineWidth = 0.06;
       ctx.strokeRect(-hw * 0.52, -hh + 0.14, w * 0.52, h * 0.68);
       break;
     }
 
     case 'altar': {
-      // Каменный алтарь со светлой скатертью и свечами по краям
-      ctx.fillStyle = '#aba69c';
+      ctx.fillStyle = '#a8a296';
+      ctx.fillRect(-hw * 1.12, -hh * 1.18, w * 1.12, h * 1.18);
+      ctx.strokeStyle = '#262421';
+      ctx.lineWidth = 0.07;
+      ctx.strokeRect(-hw * 1.12, -hh * 1.18, w * 1.12, h * 1.18);
+
+      ctx.fillStyle = '#cfc9bc';
       ctx.fillRect(-hw, -hh, w, h);
-      ctx.strokeStyle = '#3d3a35';
-      ctx.lineWidth = 0.08;
       ctx.strokeRect(-hw, -hh, w, h);
-      // Вышитая дорожка по центру
-      ctx.fillStyle = '#dfd7c5';
-      ctx.fillRect(-hw * 0.76, -hh + 0.1, w * 0.76, h - 0.2);
-      ctx.fillStyle = '#c29b3e';
-      ctx.fillRect(-hw * 0.22, -hh + 0.06, w * 0.22, h - 0.12);
-      // Пара свечей по краям
-      for (const cx of [-hw * 0.72, hw * 0.72]) {
-        const glow = ctx.createRadialGradient(cx, 0, 0.02, cx, 0, 0.5);
-        glow.addColorStop(0, 'rgba(255, 224, 120, 0.85)');
+
+      ctx.fillStyle = '#f2ead8';
+      ctx.fillRect(-hw * 0.78, -hh + 0.1, w * 0.78, h - 0.2);
+      ctx.fillStyle = '#d4a63a';
+      ctx.fillRect(-hw * 0.2, -hh + 0.06, w * 0.2, h - 0.12);
+
+      for (const cx of [-hw * 0.74, hw * 0.74]) {
+        const glow = ctx.createRadialGradient(cx, 0, 0.02, cx, 0, 0.75);
+        glow.addColorStop(0, 'rgba(255, 224, 120, 0.95)');
         glow.addColorStop(1, 'rgba(255, 190, 60, 0)');
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(cx, 0, 0.5, 0, Math.PI * 2);
+        ctx.arc(cx, 0, 0.75, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#fff3c4';
+        ctx.fillStyle = '#fff5cc';
         ctx.beginPath();
-        ctx.arc(cx, 0, 0.1, 0, Math.PI * 2);
+        ctx.arc(cx, 0, 0.12, 0, Math.PI * 2);
         ctx.fill();
       }
       break;
     }
 
     case 'anvil': {
-      // Деревянная колода + железная наковальня сверху
       ctx.fillStyle = '#6c492a';
       ctx.beginPath();
       ctx.roundRect(-hw * 0.9, -hh * 0.9, w * 0.9, h * 0.9, 0.14);
       ctx.fill();
-      ctx.strokeStyle = '#331f0f';
-      ctx.lineWidth = 0.06;
+      ctx.strokeStyle = '#26170a';
+      ctx.lineWidth = 0.07;
       ctx.stroke();
 
       ctx.fillStyle = '#3a3d42';
       ctx.beginPath();
-      ctx.moveTo(-hw * 0.85, 0);
-      ctx.lineTo(-hw * 0.25, -hh * 0.52);
-      ctx.lineTo(hw * 0.72, -hh * 0.45);
-      ctx.lineTo(hw * 0.72, hh * 0.45);
-      ctx.lineTo(-hw * 0.25, hh * 0.52);
+      ctx.moveTo(-hw * 0.88, 0);
+      ctx.lineTo(-hw * 0.25, -hh * 0.54);
+      ctx.lineTo(hw * 0.74, -hh * 0.45);
+      ctx.lineTo(hw * 0.74, hh * 0.45);
+      ctx.lineTo(-hw * 0.25, hh * 0.54);
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = '#686d75';
+      ctx.fillStyle = '#747a84';
       ctx.fillRect(-hw * 0.2, -hh * 0.28, w * 0.4, h * 0.28);
-      ctx.strokeStyle = '#1b1d20';
-      ctx.lineWidth = 0.06;
+      ctx.strokeStyle = '#181a1d';
+      ctx.lineWidth = 0.07;
       ctx.stroke();
       break;
     }
 
+    case 'water_trough': {
+      ctx.fillStyle = '#614226';
+      ctx.fillRect(-hw, -hh, w, h);
+      ctx.strokeStyle = '#241409';
+      ctx.lineWidth = 0.07;
+      ctx.strokeRect(-hw, -hh, w, h);
+      ctx.fillStyle = '#3e96ad';
+      ctx.fillRect(-hw + 0.11, -hh + 0.11, w - 0.22, h - 0.22);
+      ctx.fillStyle = 'rgba(215, 248, 255, 0.42)';
+      ctx.fillRect(-hw + 0.18, -hh + 0.16, w * 0.55, 0.1);
+      break;
+    }
+
+    case 'coal_pile': {
+      ctx.fillStyle = '#1f2126';
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * hw * 0.34, Math.sin(a) * hh * 0.32, hw * 0.46, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#35383f';
+      ctx.beginPath();
+      ctx.arc(-hw * 0.1, -hh * 0.1, hw * 0.42, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 118, 36, 0.9)';
+      ctx.beginPath();
+      ctx.arc(hw * 0.12, 0.05, 0.09, 0, Math.PI * 2);
+      ctx.arc(-hw * 0.16, hh * 0.14, 0.07, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'hitching_post': {
+      ctx.strokeStyle = '#5c3c1e';
+      ctx.lineWidth = 0.14;
+      ctx.beginPath();
+      ctx.moveTo(-hw, 0);
+      ctx.lineTo(hw, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#26170a';
+      for (const px of [-hw + 0.12, 0, hw - 0.12]) {
+        ctx.beginPath();
+        ctx.arc(px, 0, 0.14, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 'flowerbed': {
+      ctx.fillStyle = '#4e4132';
+      ctx.fillRect(-hw, -hh, w, h);
+      ctx.strokeStyle = '#9c968b';
+      ctx.lineWidth = 0.14;
+      ctx.strokeRect(-hw, -hh, w, h);
+      ctx.fillStyle = '#427834';
+      ctx.fillRect(-hw + 0.12, -hh + 0.12, w - 0.24, h - 0.24);
+
+      const petals = ['#e65252', '#f5d24e', '#cf6ee6', '#f7f4e8', '#eb8442'];
+      const nx = Math.max(3, Math.floor(w / 0.45));
+      const ny = Math.max(2, Math.floor(h / 0.42));
+      for (let ix = 0; ix < nx; ix++) {
+        for (let iy = 0; iy < ny; iy++) {
+          const fx = -hw + 0.25 + ((ix + 0.5) / nx) * (w - 0.5);
+          const fy = -hh + 0.22 + ((iy + 0.5) / ny) * (h - 0.44);
+          ctx.fillStyle = petals[(ix * 3 + iy * 5) % petals.length];
+          ctx.beginPath();
+          ctx.arc(fx, fy, 0.12, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      break;
+    }
+
     case 'hay': {
-      // Тюк/настил сена в конюшне
-      ctx.fillStyle = '#b99c4a';
+      ctx.fillStyle = '#c8a94e';
       ctx.beginPath();
       ctx.roundRect(-hw, -hh, w, h, 0.16);
       ctx.fill();
-      ctx.strokeStyle = '#755e22';
-      ctx.lineWidth = 0.06;
+      ctx.strokeStyle = '#6e561d';
+      ctx.lineWidth = 0.07;
       ctx.stroke();
-      // Соломинки
-      ctx.strokeStyle = '#e0c66c';
-      ctx.lineWidth = 0.05;
+      ctx.strokeStyle = '#edd274';
+      ctx.lineWidth = 0.06;
       for (let i = -2; i <= 2; i++) {
         ctx.beginPath();
         ctx.moveTo(-hw * 0.75, i * hh * 0.28);
@@ -302,14 +663,13 @@ function drawPropLocal(
     case 'weapon_rack': {
       ctx.fillStyle = '#5c3c20';
       ctx.fillRect(-hw, -hh, w, h);
-      ctx.strokeStyle = '#2d1c0d';
-      ctx.lineWidth = 0.06;
+      ctx.strokeStyle = '#241409';
+      ctx.lineWidth = 0.07;
       ctx.strokeRect(-hw, -hh, w, h);
-      // Стальные клинки/копья на стойке
       const count = Math.max(3, Math.floor(w / 0.34));
       const step = (w - 0.24) / count;
-      ctx.strokeStyle = '#b8c0c8';
-      ctx.lineWidth = 0.07;
+      ctx.strokeStyle = '#c8d0d8';
+      ctx.lineWidth = 0.075;
       for (let i = 0; i < count; i++) {
         const x = -hw + 0.12 + (i + 0.5) * step;
         ctx.beginPath();
@@ -321,7 +681,7 @@ function drawPropLocal(
     }
 
     case 'cart': {
-      ctx.strokeStyle = '#5c3c20';
+      ctx.strokeStyle = '#4d3017';
       ctx.lineWidth = 0.09;
       ctx.beginPath();
       ctx.moveTo(hw, -hh * 0.45);
@@ -329,21 +689,21 @@ function drawPropLocal(
       ctx.moveTo(hw, hh * 0.45);
       ctx.lineTo(hw + 0.72, hh * 0.35);
       ctx.stroke();
-      ctx.fillStyle = '#3d2815';
+      ctx.fillStyle = '#362210';
       ctx.fillRect(-hw * 0.55, -hh - 0.12, 0.55, 0.14);
       ctx.fillRect(-hw * 0.55, hh - 0.02, 0.55, 0.14);
       ctx.fillRect(hw * 0.2, -hh - 0.12, 0.55, 0.14);
       ctx.fillRect(hw * 0.2, hh - 0.02, 0.55, 0.14);
-      ctx.fillStyle = '#8b6239';
+      ctx.fillStyle = '#94683d';
       ctx.fillRect(-hw, -hh, w, h);
-      ctx.strokeStyle = '#452c15';
+      ctx.strokeStyle = '#241409';
       ctx.lineWidth = 0.08;
       ctx.strokeRect(-hw, -hh, w, h);
       for (let x = -hw + 0.35; x < hw; x += 0.35) {
         ctx.beginPath();
         ctx.moveTo(x, -hh);
         ctx.lineTo(x, hh);
-        ctx.strokeStyle = 'rgba(55,34,15,0.4)';
+        ctx.strokeStyle = 'rgba(48,28,12,0.42)';
         ctx.lineWidth = 0.04;
         ctx.stroke();
       }
@@ -354,18 +714,18 @@ function drawPropLocal(
       const stripes = 6;
       const sw = w / stripes;
       for (let i = 0; i < stripes; i++) {
-        ctx.fillStyle = i % 2 === 0 ? (color ?? '#9c3c34') : '#dfd4be';
+        ctx.fillStyle = i % 2 === 0 ? (color ?? '#a63b32') : '#ebe0ca';
         ctx.fillRect(-hw + i * sw, -hh, sw + 0.01, h);
       }
-      ctx.strokeStyle = '#3b2818';
-      ctx.lineWidth = 0.07;
+      ctx.strokeStyle = '#26180d';
+      ctx.lineWidth = 0.08;
       ctx.strokeRect(-hw, -hh, w, h);
       break;
     }
 
     case 'statue': {
-      ctx.fillStyle = '#9a958b';
-      ctx.strokeStyle = '#3a3834';
+      ctx.fillStyle = '#a8a296';
+      ctx.strokeStyle = '#262421';
       ctx.lineWidth = 0.09;
       ctx.beginPath();
       for (let i = 0; i < 8; i++) {
@@ -379,16 +739,16 @@ function drawPropLocal(
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = '#b4afa4';
+      ctx.fillStyle = '#c4beb2';
       ctx.fillRect(-hw * 0.52, -hh * 0.52, w * 0.52, h * 0.52);
       ctx.strokeRect(-hw * 0.52, -hh * 0.52, w * 0.52, h * 0.52);
 
       ctx.beginPath();
       ctx.arc(0, 0, hw * 0.32, 0, Math.PI * 2);
-      ctx.fillStyle = '#5c7a6e';
+      ctx.fillStyle = '#5c8274';
       ctx.fill();
-      ctx.strokeStyle = '#2c3d36';
-      ctx.lineWidth = 0.06;
+      ctx.strokeStyle = '#243630';
+      ctx.lineWidth = 0.07;
       ctx.stroke();
       break;
     }
@@ -397,34 +757,34 @@ function drawPropLocal(
     case 'well': {
       ctx.beginPath();
       ctx.arc(0, 0, hw, 0, Math.PI * 2);
-      ctx.fillStyle = '#87837a';
+      ctx.fillStyle = '#9c968b';
       ctx.fill();
-      ctx.strokeStyle = '#3b3935';
+      ctx.strokeStyle = '#262421';
       ctx.lineWidth = 0.1;
       ctx.stroke();
 
       ctx.beginPath();
       ctx.arc(0, 0, hw * 0.72, 0, Math.PI * 2);
-      ctx.fillStyle = '#3e7da3';
+      ctx.fillStyle = '#3b98b0';
       ctx.fill();
 
       ctx.beginPath();
-      ctx.arc(-hw * 0.15, -hw * 0.15, hw * 0.42, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(205, 236, 255, 0.45)';
-      ctx.lineWidth = 0.06;
+      ctx.arc(-hw * 0.14, -hw * 0.14, hw * 0.44, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(218, 248, 255, 0.55)';
+      ctx.lineWidth = 0.07;
       ctx.stroke();
 
       if (kind === 'fountain') {
         ctx.beginPath();
-        ctx.arc(0, 0, hw * 0.25, 0, Math.PI * 2);
-        ctx.fillStyle = '#a29e94';
+        ctx.arc(0, 0, hw * 0.26, 0, Math.PI * 2);
+        ctx.fillStyle = '#b8b2a6';
         ctx.fill();
-        ctx.strokeStyle = '#474540';
-        ctx.lineWidth = 0.06;
+        ctx.strokeStyle = '#383530';
+        ctx.lineWidth = 0.07;
         ctx.stroke();
       } else {
         ctx.strokeStyle = '#5c3c20';
-        ctx.lineWidth = 0.16;
+        ctx.lineWidth = 0.17;
         ctx.beginPath();
         ctx.moveTo(-hw * 0.95, 0);
         ctx.lineTo(hw * 0.95, 0);
@@ -434,37 +794,37 @@ function drawPropLocal(
     }
 
     case 'lamp': {
-      const glow = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1.55);
-      glow.addColorStop(0, 'rgba(255, 214, 120, 0.36)');
-      glow.addColorStop(0.55, 'rgba(245, 178, 72, 0.14)');
+      const glow = ctx.createRadialGradient(0, 0, 0.05, 0, 0, 1.75);
+      glow.addColorStop(0, 'rgba(255, 214, 116, 0.42)');
+      glow.addColorStop(0.55, 'rgba(245, 178, 72, 0.16)');
       glow.addColorStop(1, 'rgba(245, 178, 72, 0)');
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(0, 0, 1.55, 0, Math.PI * 2);
+      ctx.arc(0, 0, 1.75, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.beginPath();
       ctx.arc(0, 0, 0.16, 0, Math.PI * 2);
-      ctx.fillStyle = '#2d2b2a';
+      ctx.fillStyle = '#242220';
       ctx.fill();
       ctx.beginPath();
-      ctx.arc(0, 0, 0.09, 0, Math.PI * 2);
-      ctx.fillStyle = '#ffe08a';
+      ctx.arc(0, 0, 0.095, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffe594';
       ctx.fill();
       break;
     }
 
     case 'hedge': {
-      ctx.fillStyle = '#2f5228';
+      ctx.fillStyle = '#265424';
       ctx.beginPath();
       ctx.roundRect(-hw, -hh, w, h, hh * 0.85);
       ctx.fill();
-      ctx.fillStyle = '#467338';
+      ctx.fillStyle = '#48883a';
       ctx.beginPath();
       ctx.roundRect(-hw + 0.08, -hh + 0.06, w - 0.16, h * 0.72, hh * 0.65);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(22, 38, 18, 0.55)';
-      ctx.lineWidth = 0.06;
+      ctx.strokeStyle = '#193617';
+      ctx.lineWidth = 0.07;
       ctx.beginPath();
       ctx.roundRect(-hw, -hh, w, h, hh * 0.85);
       ctx.stroke();
@@ -472,27 +832,29 @@ function drawPropLocal(
     }
 
     case 'bush': {
-      ctx.fillStyle = '#33592c';
+      ctx.fillStyle = '#275926';
       for (let i = 0; i < 5; i++) {
         const a = (i / 5) * Math.PI * 2;
         ctx.beginPath();
         ctx.arc(Math.cos(a) * hw * 0.28, Math.sin(a) * hw * 0.28, hw * 0.58, 0, Math.PI * 2);
         ctx.fill();
       }
-      ctx.fillStyle = '#528240';
+      ctx.fillStyle = '#4d913e';
       ctx.beginPath();
       ctx.arc(-hw * 0.12, -hw * 0.12, hw * 0.52, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = 'rgba(155, 198, 106, 0.45)';
+      ctx.fillStyle = 'rgba(154, 214, 102, 0.55)';
       ctx.beginPath();
-      ctx.arc(-hw * 0.22, -hw * 0.22, hw * 0.26, 0, Math.PI * 2);
+      ctx.arc(-hw * 0.22, -hw * 0.22, hw * 0.28, 0, Math.PI * 2);
       ctx.fill();
       break;
     }
 
     case 'tree': {
       const lobes = 7;
-      ctx.fillStyle = '#2e5428';
+      ctx.fillStyle = '#214f25';
+      ctx.strokeStyle = '#153318';
+      ctx.lineWidth = 0.08;
       ctx.beginPath();
       for (let i = 0; i < lobes; i++) {
         const a = (i / lobes) * Math.PI * 2;
@@ -501,25 +863,42 @@ function drawPropLocal(
         ctx.arc(Math.cos(a) * hw * 0.34, Math.sin(a) * hw * 0.34, r, 0, Math.PI * 2);
       }
       ctx.fill();
+      ctx.stroke();
 
-      ctx.fillStyle = '#47763a';
+      ctx.fillStyle = '#3c7d34';
       for (let i = 0; i < 5; i++) {
         const a = (i / 5) * Math.PI * 2 + 0.5;
         ctx.beginPath();
         ctx.arc(
           Math.cos(a) * hw * 0.28 - hw * 0.12,
           Math.sin(a) * hw * 0.28 - hw * 0.12,
-          hw * 0.4,
+          hw * 0.42,
           0,
           Math.PI * 2
         );
         ctx.fill();
       }
 
-      ctx.fillStyle = 'rgba(132, 182, 92, 0.42)';
+      ctx.fillStyle = '#6db548';
       ctx.beginPath();
-      ctx.arc(-hw * 0.22, -hw * 0.22, hw * 0.34, 0, Math.PI * 2);
+      ctx.arc(-hw * 0.2, -hw * 0.2, hw * 0.34, 0, Math.PI * 2);
       ctx.fill();
+
+      ctx.fillStyle = 'rgba(176, 228, 118, 0.5)';
+      ctx.beginPath();
+      ctx.arc(-hw * 0.26, -hw * 0.26, hw * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case 'boulder': {
+      ctx.fillStyle = '#928c80';
+      ctx.strokeStyle = '#2b2824';
+      ctx.lineWidth = 0.08;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, hw, hh, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
       break;
     }
   }
@@ -534,6 +913,788 @@ export function drawProp(
   ctx.translate(prop.pos.x, prop.pos.y);
   ctx.rotate(prop.angle);
   drawPropLocal(ctx, prop, shadowAlpha);
+  ctx.restore();
+}
+
+/**
+ * КАМЕННАЯ ЗУБЧАТАЯ КРЫША-ТЕРРАСА ЗАМКА / ДОНЖОНА:
+ * Вместо скатной деревенской черепицы у замка — плоская боевая кровля из каменных плит,
+ * зубчатый парапет (мерлоны) по периметру, 4 угловые турели, люк лестницы и геральдическое знамя!
+ */
+function drawCastleBattlementRoof(ctx: CanvasRenderingContext2D, b: Building): void {
+  const poly = b.footprint;
+  if (poly.length < 3) return;
+  const bb = polyBounds(poly);
+  const c = polyCentroid(poly);
+
+  ctx.save();
+  tracePoly(ctx, poly);
+  ctx.fillStyle = '#8b877e';
+  ctx.fill();
+  ctx.strokeStyle = '#1f1d1b';
+  ctx.lineWidth = 0.22;
+  ctx.stroke();
+
+  // Внутренняя углублённая каменная боевая площадка
+  const deck = offsetPoly(poly, 0.92);
+  if (deck.length >= 3) {
+    ctx.save();
+    tracePoly(ctx, deck);
+    ctx.fillStyle = '#a8a296';
+    ctx.fill();
+    ctx.clip();
+
+    // Плиты кровли
+    ctx.strokeStyle = 'rgba(54, 50, 44, 0.34)';
+    ctx.lineWidth = 0.07;
+    for (let x = bb.minX; x <= bb.maxX; x += 1.25) {
+      ctx.beginPath();
+      ctx.moveTo(x, bb.minY);
+      ctx.lineTo(x, bb.maxY);
+      ctx.stroke();
+    }
+    for (let y = bb.minY; y <= bb.maxY; y += 1.25) {
+      ctx.beginPath();
+      ctx.moveTo(bb.minX, y);
+      ctx.lineTo(bb.maxX, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    tracePoly(ctx, deck);
+    ctx.strokeStyle = '#383530';
+    ctx.lineWidth = 0.14;
+    ctx.stroke();
+  }
+
+  // Зубцы (мерлоны) по всему периметру крыши донжона
+  ctx.fillStyle = '#bab4a8';
+  ctx.strokeStyle = '#242220';
+  ctx.lineWidth = 0.07;
+  for (const [e1, e2] of polyEdges(poly)) {
+    const segLen = dist(e1, e2);
+    const dir = norm(sub(e2, e1));
+    const inward = perp(dir);
+    const ang = angleOf(dir);
+    for (let d = 1.0; d < segLen - 0.9; d += 1.45) {
+      const pt = add(add(e1, scale(dir, d)), scale(inward, 0.34));
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(ang);
+      ctx.fillRect(-0.42, -0.26, 0.84, 0.52);
+      ctx.strokeRect(-0.42, -0.26, 0.84, 0.52);
+      ctx.restore();
+    }
+  }
+
+  // 4 угловые сторожевые турели с коническими шлемами или каменными площадками
+  for (const pt of poly) {
+    ctx.fillStyle = '#9c978d';
+    ctx.strokeStyle = '#1f1d1b';
+    ctx.lineWidth = 0.12;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 1.05, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#485970';
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 0.68, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#d4b24c';
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 0.16, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Каменная будка выхода лестницы + геральдический флагшток со знаменем
+  ctx.fillStyle = '#757169';
+  ctx.strokeStyle = '#242220';
+  ctx.lineWidth = 0.09;
+  ctx.fillRect(c.x - 1.3, c.y - 1.0, 2.6, 2.0);
+  ctx.strokeRect(c.x - 1.3, c.y - 1.0, 2.6, 2.0);
+
+  // Решётка/люк
+  ctx.fillStyle = '#4f351c';
+  ctx.fillRect(c.x - 0.75, c.y - 0.55, 1.5, 1.1);
+  ctx.strokeRect(c.x - 0.75, c.y - 0.55, 1.5, 1.1);
+
+  // Развевающееся алое знамя замка
+  ctx.fillStyle = '#9c242c';
+  ctx.strokeStyle = '#381014';
+  ctx.lineWidth = 0.07;
+  ctx.beginPath();
+  ctx.moveTo(c.x + 1.5, c.y - 0.2);
+  ctx.lineTo(c.x + 3.4, c.y - 0.75);
+  ctx.lineTo(c.x + 3.0, c.y - 0.1);
+  ctx.lineTo(c.x + 3.5, c.y + 0.45);
+  ctx.lineTo(c.x + 1.5, c.y + 0.25);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#e6c55c';
+  ctx.beginPath();
+  ctx.arc(c.x + 1.5, c.y, 0.18, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * УНИКАЛЬНЫЕ КРЫШИ ХРАМОВ И СОБОРОВ (3 стиля — сразу отличаются с высоты!):
+ * - `cruciform_dome`: крестообразная сланцевая кровля + большой золотой/медный купол с барабаном
+ * - `basilica_spire`: крутая двухскатная готическая кровля + высокий восьмигранный шпиль и крест
+ * - `chapel_belltower`: каменная кровля + выраженная квадратная шатровая колокольня сбоку
+ */
+function drawChurchRoof(ctx: CanvasRenderingContext2D, b: Building): void {
+  const poly = b.footprint;
+  if (poly.length < 3) return;
+
+  const style = b.churchRoofStyle ?? 'cruciform_dome';
+  const fDir = norm(sub(b.frontEdge[1], b.frontEdge[0]));
+  const fIn = perp(fDir);
+  const fMid = mid(b.frontEdge[0], b.frontEdge[1]);
+  const fAng = angleOf(fDir);
+  const bb = polyBounds(poly);
+  const c = polyCentroid(poly);
+  const diag = Math.hypot(bb.w, bb.h) * 0.7;
+
+  const baseSlate =
+    style === 'cruciform_dome'
+      ? '#44596e'
+      : style === 'basilica_spire'
+        ? '#524459'
+        : '#3d5e52';
+
+  // 1. Основная сланцевая кровля с черепичными линиями и крестовыми коньками
+  ctx.save();
+  tracePoly(ctx, poly);
+  ctx.fillStyle = baseSlate;
+  ctx.fill();
+  ctx.clip();
+
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.rotate(fAng);
+
+  // Полутень по продольному скату нефа
+  ctx.fillStyle = 'rgba(255, 248, 236, 0.14)';
+  ctx.fillRect(-diag, -diag, diag, diag * 2);
+  ctx.fillStyle = 'rgba(12, 16, 24, 0.24)';
+  ctx.fillRect(0, -diag, diag, diag * 2);
+
+  // Сланцевая черепица
+  ctx.strokeStyle = 'rgba(20, 24, 32, 0.34)';
+  ctx.lineWidth = 0.055;
+  for (let x = -diag; x <= diag; x += 0.38) {
+    ctx.beginPath();
+    ctx.moveTo(x, -diag);
+    ctx.lineTo(x, diag);
+    ctx.stroke();
+  }
+
+  // Продольный и поперечный каменные коньки (образуют чёткий крест на крыше!)
+  ctx.fillStyle = '#c4beb2';
+  ctx.strokeStyle = '#242220';
+  ctx.lineWidth = 0.06;
+  ctx.fillRect(-0.22, -diag, 0.44, diag * 2);
+  ctx.strokeRect(-0.22, -diag, 0.44, diag * 2);
+  ctx.fillRect(-diag, -0.22, diag * 2, 0.44);
+  ctx.strokeRect(-diag, -0.22, diag * 2, 0.44);
+
+  ctx.restore();
+  ctx.restore();
+
+  // Обводка крыши собора
+  ctx.save();
+  tracePoly(ctx, poly);
+  ctx.strokeStyle = '#1e1b18';
+  ctx.lineWidth = 0.18;
+  ctx.stroke();
+
+  // Центр средокрестия (между нефом и апсидой)
+  const crossCenter = add(fMid, scale(fIn, Math.min(bb.w, bb.h) * 0.62));
+
+  if (style === 'cruciform_dome') {
+    // Большой ребристый купол (медно-золотой или бирюзово-медный) на каменном барабане!
+    const domeR = 2.35;
+    // Тень от купола
+    ctx.fillStyle = 'rgba(10, 12, 18, 0.38)';
+    ctx.beginPath();
+    ctx.arc(crossCenter.x + 0.35, crossCenter.y + 0.4, domeR + 0.15, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Каменный барабан
+    ctx.fillStyle = '#bdb6a8';
+    ctx.strokeStyle = '#242220';
+    ctx.lineWidth = 0.1;
+    ctx.beginPath();
+    ctx.arc(crossCenter.x, crossCenter.y, domeR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Металлическая полусфера купола с градиентом объёма
+    const grad = ctx.createRadialGradient(
+      crossCenter.x - domeR * 0.3,
+      crossCenter.y - domeR * 0.3,
+      0.15,
+      crossCenter.x,
+      crossCenter.y,
+      domeR * 0.9
+    );
+    grad.addColorStop(0, '#f5db7e');
+    grad.addColorStop(0.55, '#c99a36');
+    grad.addColorStop(1, '#785616');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(crossCenter.x, crossCenter.y, domeR * 0.84, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Рёбра купола
+    ctx.strokeStyle = 'rgba(72, 48, 12, 0.45)';
+    ctx.lineWidth = 0.06;
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(crossCenter.x, crossCenter.y);
+      ctx.lineTo(
+        crossCenter.x + Math.cos(a) * domeR * 0.84,
+        crossCenter.y + Math.sin(a) * domeR * 0.84
+      );
+      ctx.stroke();
+    }
+
+    // Золотой навершие-крест в центре
+    ctx.fillStyle = '#fff0b2';
+    ctx.beginPath();
+    ctx.arc(crossCenter.x, crossCenter.y, 0.32, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#4a320a';
+    ctx.lineWidth = 0.07;
+    ctx.stroke();
+  } else if (style === 'basilica_spire') {
+    // Готический восьмигранный шпиль (флешь) с гранями!
+    const r = 1.95;
+    ctx.fillStyle = 'rgba(10, 12, 18, 0.42)';
+    ctx.beginPath();
+    ctx.arc(crossCenter.x + 0.4, crossCenter.y + 0.45, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    for (let i = 0; i < 8; i++) {
+      const a1 = (i / 8) * Math.PI * 2;
+      const a2 = ((i + 1) / 8) * Math.PI * 2;
+      ctx.fillStyle = i < 4 ? '#6e7e94' : '#3a4657';
+      ctx.strokeStyle = '#1e2229';
+      ctx.lineWidth = 0.06;
+      ctx.beginPath();
+      ctx.moveTo(crossCenter.x, crossCenter.y);
+      ctx.lineTo(crossCenter.x + Math.cos(a1) * r, crossCenter.y + Math.sin(a1) * r);
+      ctx.lineTo(crossCenter.x + Math.cos(a2) * r, crossCenter.y + Math.sin(a2) * r);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#f0cf65';
+    ctx.beginPath();
+    ctx.arc(crossCenter.x, crossCenter.y, 0.25, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // `chapel_belltower`: четырёхскатная шатровая башня-колокольня на левом крыле + малый куполок на апсиде
+    const bellCenter = add(crossCenter, scale(fDir, -3.4));
+    const s = 1.65;
+    ctx.save();
+    ctx.translate(bellCenter.x, bellCenter.y);
+    ctx.rotate(fAng);
+    const tris: [number, number, number, number, string][] = [
+      [-s, -s, s, -s, '#588272'],
+      [s, -s, s, s, '#355449'],
+      [s, s, -s, s, '#2b453c'],
+      [-s, s, -s, -s, '#486e60'],
+    ];
+    for (const [x1, y1, x2, y2, col] of tris) {
+      ctx.fillStyle = col;
+      ctx.strokeStyle = '#1c2b26';
+      ctx.lineWidth = 0.07;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#edd068';
+    ctx.beginPath();
+    ctx.arc(0, 0, 0.22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Малая главка над алтарём
+    const apseDome = add(crossCenter, scale(fIn, 3.0));
+    ctx.fillStyle = '#d4a63a';
+    ctx.strokeStyle = '#3b290a';
+    ctx.lineWidth = 0.08;
+    ctx.beginPath();
+    ctx.arc(apseDome.x, apseDome.y, 0.95, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+/** Скатна́я черепичная крыша обычных домов, таверн, особняков (с конической крышей ротонды, если есть!) */
+function drawShingledRoof(ctx: CanvasRenderingContext2D, b: Building, rng: RNG): void {
+  if (b.type === 'castle') {
+    drawCastleBattlementRoof(ctx, b);
+    return;
+  }
+  if (b.type === 'temple') {
+    drawChurchRoof(ctx, b);
+    return;
+  }
+
+  const poly = b.footprint;
+  if (poly.length < 3) return;
+
+  const baseHex = b.roofColor ?? '#9c4838';
+  const fDir = norm(sub(b.frontEdge[1], b.frontEdge[0]));
+  const fAng = angleOf(fDir);
+  const bb = polyBounds(poly);
+  const cx = (bb.minX + bb.maxX) * 0.5;
+  const cy = (bb.minY + bb.maxY) * 0.5;
+  const diag = Math.hypot(bb.w, bb.h) * 0.68;
+
+  ctx.save();
+  tracePoly(ctx, poly);
+  ctx.fillStyle = baseHex;
+  ctx.fill();
+  ctx.clip();
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(fAng);
+
+  ctx.fillStyle = 'rgba(255, 236, 210, 0.16)';
+  ctx.fillRect(-diag, -diag, diag * 2, diag);
+  ctx.fillStyle = 'rgba(18, 12, 16, 0.24)';
+  ctx.fillRect(-diag, 0, diag * 2, diag);
+
+  ctx.strokeStyle = 'rgba(24, 16, 12, 0.34)';
+  ctx.lineWidth = 0.055;
+  const rowStep = 0.34;
+  for (let y = -diag; y <= diag; y += rowStep) {
+    ctx.beginPath();
+    ctx.moveTo(-diag, y);
+    ctx.lineTo(diag, y);
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#aba496';
+  ctx.fillRect(-diag, -0.2, diag * 2, 0.4);
+  ctx.strokeStyle = '#24201c';
+  ctx.lineWidth = 0.06;
+  ctx.strokeRect(-diag, -0.2, diag * 2, 0.4);
+
+  ctx.fillStyle = 'rgba(84, 134, 58, 0.45)';
+  for (let m = 0; m < 4; m++) {
+    const mx = rng.range(-bb.w * 0.32, bb.w * 0.32);
+    const my = rng.range(-bb.h * 0.32, bb.h * 0.32);
+    ctx.beginPath();
+    ctx.arc(mx, my, rng.range(0.24, 0.52), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const chX = rng.range(-bb.w * 0.2, bb.w * 0.2);
+  const chY = rng.range(-bb.h * 0.22, -0.45);
+  ctx.fillStyle = '#8b8378';
+  ctx.strokeStyle = '#211d1a';
+  ctx.lineWidth = 0.07;
+  ctx.fillRect(chX - 0.36, chY - 0.36, 0.72, 0.72);
+  ctx.strokeRect(chX - 0.36, chY - 0.36, 0.72, 0.72);
+  ctx.fillStyle = '#26221e';
+  ctx.fillRect(chX - 0.18, chY - 0.18, 0.36, 0.36);
+
+  ctx.restore();
+  ctx.restore();
+
+  ctx.save();
+  tracePoly(ctx, poly);
+  ctx.strokeStyle = '#1f1914';
+  ctx.lineWidth = 0.16;
+  ctx.lineJoin = 'miter';
+  ctx.stroke();
+
+  // Коническая башенная крыша над ротондой особняка (как в Duskfire Hall!)
+  if (b.rotundaCenter && b.rotundaRadius) {
+    const rc = b.rotundaCenter;
+    const rr = b.rotundaRadius * 1.05;
+    ctx.fillStyle = 'rgba(12, 10, 14, 0.35)';
+    ctx.beginPath();
+    ctx.arc(rc.x + 0.25, rc.y + 0.3, rr, 0, Math.PI * 2);
+    ctx.fill();
+
+    const grad = ctx.createRadialGradient(rc.x - rr * 0.28, rc.y - rr * 0.28, 0.1, rc.x, rc.y, rr);
+    grad.addColorStop(0, '#9e444a');
+    grad.addColorStop(0.6, baseHex);
+    grad.addColorStop(1, '#36161a');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#1f1517';
+    ctx.lineWidth = 0.11;
+    ctx.beginPath();
+    ctx.arc(rc.x, rc.y, rr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Лучи конической кровли
+    ctx.strokeStyle = 'rgba(28, 14, 16, 0.38)';
+    ctx.lineWidth = 0.06;
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(rc.x, rc.y);
+      ctx.lineTo(rc.x + Math.cos(a) * rr, rc.y + Math.sin(a) * rr);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#e6c55c';
+    ctx.beginPath();
+    ctx.arc(rc.x, rc.y, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawInteriorStaircase(ctx: CanvasRenderingContext2D, b: Building, room: Room): void {
+  const isMultiStory =
+    b.type === 'tavern' ||
+    b.type === 'manor' ||
+    b.type === 'castle' ||
+    b.type === 'townhall' ||
+    b.type === 'temple' ||
+    (b.type === 'house' && polyArea(b.footprint) > 46);
+  if (!isMultiStory) return;
+
+  const safe = offsetPoly(room.polygon, 0.35);
+  if (safe.length < 3) return;
+
+  for (const [e1, e2] of polyEdges(safe)) {
+    const l = dist(e1, e2);
+    if (l < 2.2) continue;
+    const dir = norm(sub(e2, e1));
+    const inward = perp(dir);
+    const stairLen = 1.8;
+    const stairW = 0.88;
+    const center = add(add(e1, scale(dir, 1.0)), scale(inward, stairW * 0.55));
+    const checkEnd = add(add(e1, scale(dir, 1.85)), scale(inward, stairW * 0.9));
+    if (!pointInPoly(center, safe) || !pointInPoly(checkEnd, safe)) continue;
+    if (room.props.some((pr) => pr.kind !== 'rug' && dist(pr.pos, center) < 1.25)) continue;
+
+    const isStone = b.type === 'castle' || b.type === 'temple' || b.type === 'townhall';
+    const ang = angleOf(dir);
+
+    ctx.save();
+    ctx.translate(center.x, center.y);
+    ctx.rotate(ang);
+
+    const hl = stairLen * 0.5;
+    const hw = stairW * 0.5;
+    ctx.fillStyle = isStone ? '#9e998f' : '#7a522e';
+    ctx.fillRect(-hl, -hw, stairLen, stairW);
+
+    const steps = 6;
+    const stepW = stairLen / steps;
+    for (let s = 0; s < steps; s++) {
+      const shade = s * 6;
+      ctx.fillStyle = isStone
+        ? `rgb(${146 + shade}, ${142 + shade}, ${134 + shade})`
+        : `rgb(${114 + shade}, ${78 + shade}, ${44 + shade})`;
+      ctx.fillRect(-hl + s * stepW, -hw + 0.05, stepW - 0.03, stairW - 0.1);
+    }
+
+    ctx.strokeStyle = '#24180d';
+    ctx.lineWidth = 0.07;
+    ctx.strokeRect(-hl, -hw, stairLen, stairW);
+
+    ctx.strokeStyle = 'rgba(28, 22, 16, 0.62)';
+    ctx.lineWidth = 0.06;
+    ctx.beginPath();
+    ctx.moveTo(-hl + 0.25, 0);
+    ctx.lineTo(hl - 0.22, 0);
+    ctx.lineTo(hl - 0.42, -0.18);
+    ctx.moveTo(hl - 0.22, 0);
+    ctx.lineTo(hl - 0.42, 0.18);
+    ctx.stroke();
+
+    ctx.restore();
+    return;
+  }
+}
+
+function renderBuildingYard(ctx: CanvasRenderingContext2D, b: Building): void {
+  if (!b.yardPoly || b.yardPoly.length < 3) return;
+  ctx.save();
+  tracePoly(ctx, b.yardPoly);
+
+  if (b.yardKind === 'paddock') {
+    ctx.fillStyle = '#85704c';
+    ctx.fill();
+    ctx.clip();
+    const bb = polyBounds(b.yardPoly);
+    ctx.strokeStyle = 'rgba(218, 192, 98, 0.42)';
+    ctx.lineWidth = 0.08;
+    for (let y = bb.minY + 0.5; y < bb.maxY; y += 0.9) {
+      for (let x = bb.minX + 0.5; x < bb.maxX; x += 1.1) {
+        ctx.beginPath();
+        ctx.moveTo(x - 0.2, y);
+        ctx.lineTo(x + 0.25, y + 0.12);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    ctx.save();
+    ctx.strokeStyle = '#6b4724';
+    ctx.lineWidth = 0.2;
+    tracePoly(ctx, b.yardPoly);
+    ctx.stroke();
+    ctx.fillStyle = '#331e0c';
+    for (const [e1, e2] of polyEdges(b.yardPoly)) {
+      const l = dist(e1, e2);
+      const d = norm(sub(e2, e1));
+      for (let t = 0; t <= l + 0.01; t += 1.25) {
+        const p = add(e1, scale(d, Math.min(t, l)));
+        ctx.fillRect(p.x - 0.14, p.y - 0.14, 0.28, 0.28);
+      }
+    }
+    ctx.restore();
+  } else if (b.yardKind === 'forge_yard') {
+    ctx.fillStyle = '#57534e';
+    ctx.fill();
+    ctx.strokeStyle = '#292725';
+    ctx.lineWidth = 0.24;
+    ctx.stroke();
+    ctx.restore();
+  } else if (b.yardKind === 'patio') {
+    ctx.fillStyle = '#c4bba8';
+    ctx.fill();
+    ctx.strokeStyle = '#473624';
+    ctx.lineWidth = 0.18;
+    ctx.stroke();
+    ctx.restore();
+  } else if (b.yardKind === 'garden') {
+    ctx.fillStyle = '#59883e';
+    ctx.fill();
+    ctx.strokeStyle = '#284a20';
+    ctx.lineWidth = 0.38;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.strokeStyle = '#757068';
+    ctx.lineWidth = 0.12;
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    ctx.restore();
+  }
+}
+
+function renderLandmarkAccents(
+  ctx: CanvasRenderingContext2D,
+  b: Building,
+  shadow: number
+): void {
+  if (b.buttresses && b.buttresses.length > 0) {
+    ctx.save();
+    ctx.fillStyle = '#9e998e';
+    ctx.strokeStyle = '#211f1d';
+    ctx.lineWidth = 0.08;
+    for (const pt of b.buttresses) {
+      ctx.beginPath();
+      ctx.roundRect(pt.x - 0.36, pt.y - 0.36, 0.72, 0.72, 0.08);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  if (b.stepsEdge) {
+    const [a, e] = b.stepsEdge;
+    const len = dist(a, e);
+    const dir = norm(sub(e, a));
+    const ang = angleOf(dir);
+
+    ctx.save();
+    ctx.translate(a.x, a.y);
+    ctx.rotate(ang);
+    for (let s = 0; s < 3; s++) {
+      const yOff = -0.62 + s * 0.21;
+      ctx.fillStyle = s === 0 ? '#c8c2b4' : s === 1 ? '#b8b2a4' : '#a8a294';
+      ctx.fillRect(0, yOff, len, 0.22);
+      ctx.strokeStyle = '#2e2b27';
+      ctx.lineWidth = 0.055;
+      ctx.strokeRect(0, yOff, len, 0.22);
+    }
+    ctx.restore();
+  }
+
+  if (b.type === 'temple') {
+    const fDir = norm(sub(b.frontEdge[1], b.frontEdge[0]));
+    const fIn = perp(fDir);
+    const fMid = mid(b.frontEdge[0], b.frontEdge[1]);
+    const domeCenter = add(fMid, scale(fIn, 8.2));
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(54, 48, 40, 0.24)';
+    ctx.lineWidth = 0.12;
+    ctx.setLineDash([0.35, 0.26]);
+    ctx.beginPath();
+    ctx.arc(domeCenter.x, domeCenter.y, 2.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(domeCenter.x, domeCenter.y, 0.9, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  if (b.stallDividers && b.stallDividers.length > 0) {
+    ctx.save();
+    ctx.strokeStyle = '#6c4928';
+    ctx.lineWidth = 0.2;
+    ctx.lineCap = 'square';
+    for (const [s1, s2] of b.stallDividers) {
+      ctx.beginPath();
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.stroke();
+      ctx.fillStyle = '#331e0c';
+      ctx.beginPath();
+      ctx.arc(s1.x, s1.y, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  if (b.columns && b.columns.length > 0) {
+    for (const col of b.columns) {
+      ctx.save();
+      if (shadow > 0.02) {
+        ctx.fillStyle = `rgba(10, 12, 16, ${0.4 * shadow})`;
+        ctx.beginPath();
+        ctx.arc(col.x + 0.15, col.y + 0.17, 0.32, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#d4cec2';
+      ctx.strokeStyle = '#24221f';
+      ctx.lineWidth = 0.08;
+      ctx.beginPath();
+      ctx.arc(col.x, col.y, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ede7dc';
+      ctx.beginPath();
+      ctx.arc(col.x - 0.05, col.y - 0.05, 0.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  if (b.awningEdge) {
+    const [a, e] = b.awningEdge;
+    const len = dist(a, e);
+    if (len >= 1.4) {
+      const dir = norm(sub(e, a));
+      const ang = angleOf(dir);
+      const depth = 0.82;
+      const col = b.awningColor ?? '#a63b32';
+
+      ctx.save();
+      ctx.translate(a.x, a.y);
+      ctx.rotate(ang);
+
+      if (shadow > 0.02) {
+        ctx.fillStyle = `rgba(10, 12, 16, ${0.34 * shadow})`;
+        ctx.fillRect(0.14, -depth - 0.05, len, depth + 0.1);
+      }
+
+      const stripes = Math.max(4, Math.round(len / 0.42));
+      const sw = len / stripes;
+      for (let i = 0; i < stripes; i++) {
+        ctx.fillStyle = i % 2 === 0 ? col : '#efe6d4';
+        ctx.fillRect(i * sw, -depth - 0.12, sw + 0.01, depth);
+      }
+      ctx.strokeStyle = '#291a0d';
+      ctx.lineWidth = 0.07;
+      ctx.strokeRect(0, -depth - 0.12, len, depth);
+      ctx.restore();
+    }
+  }
+}
+
+function drawSpecialFloorOverlay(
+  ctx: CanvasRenderingContext2D,
+  b: Building,
+  roomCenter: { x: number; y: number }
+): void {
+  if (!b.floorPattern) return;
+
+  const bb = polyBounds(b.footprint);
+  const cx = roomCenter.x;
+  const cy = roomCenter.y;
+  const diag = Math.hypot(bb.w, bb.h) * 0.65;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(b.rotation);
+
+  if (b.floorPattern === 'checker_stone') {
+    const sz = 0.9;
+    for (let y = -diag; y <= diag; y += sz) {
+      const ry = Math.round(y / sz);
+      for (let x = -diag; x <= diag; x += sz) {
+        const rx = Math.round(x / sz);
+        ctx.fillStyle = (rx + ry) % 2 === 0 ? '#dbd5c8' : '#969086';
+        ctx.fillRect(x, y, sz + 0.02, sz + 0.02);
+      }
+    }
+  } else if (b.floorPattern === 'marble_mosaic') {
+    ctx.fillStyle = '#ddd7ca';
+    ctx.fillRect(-diag, -diag, diag * 2, diag * 2);
+    ctx.strokeStyle = 'rgba(116, 108, 92, 0.36)';
+    ctx.lineWidth = 0.06;
+    const sz = 1.0;
+    ctx.beginPath();
+    for (let y = -diag; y <= diag; y += sz) {
+      ctx.moveTo(-diag, y);
+      ctx.lineTo(diag, y);
+    }
+    for (let x = -diag; x <= diag; x += sz) {
+      ctx.moveTo(x, -diag);
+      ctx.lineTo(x, diag);
+    }
+    ctx.stroke();
+  } else if (b.floorPattern === 'straw_dirt') {
+    ctx.fillStyle = '#87704e';
+    ctx.fillRect(-diag, -diag, diag * 2, diag * 2);
+    ctx.strokeStyle = 'rgba(222, 194, 102, 0.45)';
+    ctx.lineWidth = 0.07;
+    for (let y = -diag; y <= diag; y += 0.85) {
+      for (let x = -diag; x <= diag; x += 0.95) {
+        ctx.beginPath();
+        ctx.moveTo(x - 0.2, y);
+        ctx.lineTo(x + 0.22, y + 0.14);
+        ctx.stroke();
+      }
+    }
+  }
+
   ctx.restore();
 }
 
@@ -556,34 +1717,34 @@ function drawHouseWallSegment(
   ctx.rotate(ang);
 
   if (style === 'stone') {
-    ctx.fillStyle = '#494743';
+    ctx.fillStyle = '#474541';
     ctx.fillRect(-thickness * 0.35, -thickness * 0.5, segLen + thickness * 0.7, thickness);
 
     let x = 0;
     while (x < segLen) {
-      const bw = Math.min(rng.range(0.45, 0.85), segLen - x);
+      const bw = Math.min(rng.range(0.48, 0.88), segLen - x);
       if (bw < 0.14) break;
       const shade = rng.int(-18, 22);
-      ctx.fillStyle = `rgb(${150 + shade}, ${146 + shade}, ${138 + shade})`;
+      ctx.fillStyle = `rgb(${156 + shade}, ${152 + shade}, ${144 + shade})`;
       ctx.beginPath();
-      ctx.roundRect(x + 0.03, -thickness * 0.4, bw - 0.06, thickness * 0.8, 0.05);
+      ctx.roundRect(x + 0.03, -thickness * 0.4, bw - 0.06, thickness * 0.8, 0.06);
       ctx.fill();
       x += bw;
     }
 
-    ctx.strokeStyle = '#262422';
-    ctx.lineWidth = 0.055;
+    ctx.strokeStyle = '#1c1a18';
+    ctx.lineWidth = 0.07;
     ctx.strokeRect(0, -thickness * 0.5, segLen, thickness);
   } else {
-    ctx.fillStyle = '#6c4d31';
+    ctx.fillStyle = '#66462b';
     ctx.fillRect(-thickness * 0.3, -thickness * 0.5, segLen + thickness * 0.6, thickness);
-    ctx.fillStyle = '#8b6845';
+    ctx.fillStyle = '#8f6944';
     ctx.fillRect(0, -thickness * 0.32, segLen, thickness * 0.64);
-    ctx.strokeStyle = '#2f1e10';
-    ctx.lineWidth = 0.055;
+    ctx.strokeStyle = '#241509';
+    ctx.lineWidth = 0.07;
     ctx.strokeRect(0, -thickness * 0.5, segLen, thickness);
 
-    ctx.fillStyle = '#4c321b';
+    ctx.fillStyle = '#422914';
     const post = thickness * 1.15;
     ctx.fillRect(-post * 0.5, -post * 0.5, post, post);
     ctx.fillRect(segLen - post * 0.5, -post * 0.5, post, post);
@@ -595,7 +1756,8 @@ function drawHouseWallSegment(
 function drawDoorAndWindowOpenings(
   ctx: CanvasRenderingContext2D,
   floor: Floor,
-  wallT: number
+  wallT: number,
+  isTemple: boolean
 ): void {
   for (const w of floor.windows) {
     const segLen = dist(w.a, w.b);
@@ -605,12 +1767,16 @@ function drawDoorAndWindowOpenings(
     ctx.save();
     ctx.translate(w.a.x, w.a.y);
     ctx.rotate(ang);
-    ctx.fillStyle = '#5c4026';
+    ctx.fillStyle = isTemple ? '#45433f' : '#573a20';
     ctx.fillRect(0, -wallT * 0.56, segLen, wallT * 1.12);
-    ctx.fillStyle = '#9acae6';
+    ctx.fillStyle = isTemple ? '#4e9be6' : '#9ed2f0';
     ctx.fillRect(0.08, -wallT * 0.24, segLen - 0.16, wallT * 0.48);
-    ctx.strokeStyle = '#2d1e10';
-    ctx.lineWidth = 0.04;
+    if (isTemple) {
+      ctx.fillStyle = '#f5ca56';
+      ctx.fillRect(segLen * 0.36, -wallT * 0.24, segLen * 0.28, wallT * 0.48);
+    }
+    ctx.strokeStyle = '#24160a';
+    ctx.lineWidth = 0.05;
     ctx.strokeRect(0, -wallT * 0.56, segLen, wallT * 1.12);
     ctx.restore();
   }
@@ -625,18 +1791,18 @@ function drawDoorAndWindowOpenings(
     ctx.translate(d.a.x, d.a.y);
     ctx.rotate(ang);
 
-    ctx.fillStyle = '#cbb08a';
+    ctx.fillStyle = '#d4ba92';
     ctx.fillRect(0, -thick * 0.52, segLen, thick * 1.04);
 
-    ctx.fillStyle = '#3b2412';
-    ctx.fillRect(-0.08, -thick * 0.58, 0.14, thick * 1.16);
-    ctx.fillRect(segLen - 0.06, -thick * 0.58, 0.14, thick * 1.16);
+    ctx.fillStyle = '#2e1a0b';
+    ctx.fillRect(-0.08, -thick * 0.58, 0.15, thick * 1.16);
+    ctx.fillRect(segLen - 0.07, -thick * 0.58, 0.15, thick * 1.16);
 
-    ctx.fillStyle = d.isEntrance ? '#9c6330' : '#b57b42';
-    ctx.fillRect(0.04, -0.09, segLen - 0.08, 0.18);
-    ctx.strokeStyle = '#3a2210';
-    ctx.lineWidth = 0.04;
-    ctx.strokeRect(0.04, -0.09, segLen - 0.08, 0.18);
+    ctx.fillStyle = d.isEntrance ? '#9c6330' : '#b87d44';
+    ctx.fillRect(0.04, -0.1, segLen - 0.08, 0.2);
+    ctx.strokeStyle = '#29170a';
+    ctx.lineWidth = 0.05;
+    ctx.strokeRect(0.04, -0.1, segLen - 0.08, 0.2);
 
     ctx.restore();
   }
@@ -648,58 +1814,79 @@ export function renderBuildingsAndProps(
   textures: TexturePack
 ): void {
   const shadow = city.config.shadowIntensity;
+  const roofMode = city.config.roofMode;
   const rng = new RNG(city.config.seed ^ 0x77b12f);
+  const richFloors = createHandcraftedFloorPatterns(ctx, city.config.seed);
 
-  // 1. Внешние падающие тени от зданий (для донжона замка тень глубже)
+  const shouldDrawRoof = (b: Building): boolean => {
+    if (roofMode === 'interiors_all') return false;
+    if (roofMode === 'roofs_all') return true;
+    return !b.isLandmark;
+  };
+
+  for (const b of city.buildings) {
+    renderBuildingYard(ctx, b);
+  }
+
   if (shadow > 0.02) {
     for (const b of city.buildings) {
-      const off = b.type === 'castle' ? 0.95 : 0.55;
+      const isMonument =
+        b.type === 'castle' || b.type === 'temple' || b.type === 'townhall' || b.type === 'manor';
+      const off = b.type === 'castle' ? 1.0 : isMonument ? 0.78 : 0.56;
       ctx.save();
-      ctx.fillStyle = `rgba(12, 14, 18, ${(b.type === 'castle' ? 0.44 : 0.35) * shadow})`;
-      ctx.translate(off, off * 1.1);
+      ctx.fillStyle = `rgba(12, 14, 18, ${(isMonument ? 0.44 : 0.36) * shadow})`;
+      ctx.translate(off, off * 1.12);
       tracePoly(ctx, b.footprint);
       ctx.fill();
       ctx.restore();
     }
   }
 
-  // 2. Полы, внутренние мягкие тени и мебель
   for (const b of city.buildings) {
+    if (shouldDrawRoof(b)) continue;
     const floor = b.floors[0];
     if (!floor) continue;
 
+    let drewStairs = false;
     for (const room of floor.rooms) {
       ctx.save();
       tracePoly(ctx, room.polygon);
       ctx.clip();
 
-      const pat = textures.floors[room.floorMaterial];
-      if (pat) {
-        ctx.save();
-        if (b.rotation !== 0) {
-          ctx.translate(room.center.x, room.center.y);
-          ctx.rotate(b.rotation);
-          ctx.translate(-room.center.x, -room.center.y);
-        }
-        ctx.fillStyle = pat;
-        ctx.fill();
-        ctx.restore();
+      if (
+        b.floorPattern &&
+        (room.role === 'sanctuary' || room.role === 'council' || room.role === 'stall_bay')
+      ) {
+        drawSpecialFloorOverlay(ctx, b, room.center);
       } else {
-        ctx.fillStyle = '#c8a272';
-        ctx.fill();
+        const pat = richFloors[room.floorMaterial] ?? textures.floors[room.floorMaterial];
+        if (pat) {
+          ctx.save();
+          if (b.rotation !== 0) {
+            ctx.translate(room.center.x, room.center.y);
+            ctx.rotate(b.rotation);
+            ctx.translate(-room.center.x, -room.center.y);
+          }
+          ctx.fillStyle = pat;
+          ctx.fill();
+          ctx.restore();
+        } else {
+          ctx.fillStyle = '#c89b68';
+          ctx.fill();
+        }
       }
 
       if (shadow > 0.02) {
         tracePoly(ctx, room.polygon);
-        ctx.strokeStyle = `rgba(22, 16, 10, ${0.34 * shadow})`;
-        ctx.lineWidth = 0.7;
+        ctx.strokeStyle = `rgba(20, 14, 8, ${0.42 * shadow})`;
+        ctx.lineWidth = 0.78;
         ctx.stroke();
 
         ctx.save();
-        ctx.translate(0.22, 0.26);
+        ctx.translate(0.24, 0.28);
         tracePoly(ctx, room.polygon);
-        ctx.strokeStyle = `rgba(18, 12, 8, ${0.26 * shadow})`;
-        ctx.lineWidth = 0.52;
+        ctx.strokeStyle = `rgba(16, 10, 6, ${0.28 * shadow})`;
+        ctx.lineWidth = 0.56;
         ctx.stroke();
         ctx.restore();
       }
@@ -708,19 +1895,48 @@ export function renderBuildingsAndProps(
         drawProp(ctx, prop, shadow);
       }
 
+      if (
+        !drewStairs &&
+        (room.role === 'tavern_main' ||
+          room.role === 'hall' ||
+          room.role === 'council' ||
+          room.role === 'throne')
+      ) {
+        drawInteriorStaircase(ctx, b, room);
+        drewStairs = true;
+      }
+
       ctx.restore();
     }
   }
 
-  // 3. Стены, перегородки, угловые опоры (контрфорсы у замка), двери и окна
   for (const b of city.buildings) {
+    if (shouldDrawRoof(b)) {
+      drawShingledRoof(ctx, b, rng.fork(b.footprint.length * 19 + 5));
+      if (b.awningEdge) {
+        renderLandmarkAccents(
+          ctx,
+          {
+            ...b,
+            columns: undefined,
+            stepsEdge: undefined,
+            stallDividers: undefined,
+            buttresses: undefined,
+          },
+          shadow
+        );
+      }
+      continue;
+    }
+
     const floor = b.floors[0];
     if (!floor) continue;
 
     const isCastle = b.type === 'castle';
-    const isMonument = isCastle || b.type === 'townhall' || b.type === 'temple';
-    const outerWallT = isCastle ? 0.72 : isMonument ? 0.52 : 0.44;
-    const innerWallT = isCastle ? 0.34 : 0.24;
+    const isTemple = b.type === 'temple';
+    const isMonument = isCastle || isTemple || b.type === 'townhall' || b.type === 'manor';
+    const outerWallT = isCastle ? 0.76 : isMonument ? 0.58 : 0.46;
+    const innerWallT = isCastle ? 0.36 : 0.26;
 
     for (const seg of floor.innerWalls) {
       drawHouseWallSegment(ctx, seg, innerWallT, isCastle ? 'stone' : 'timber', rng);
@@ -729,14 +1945,13 @@ export function renderBuildingsAndProps(
       drawHouseWallSegment(ctx, seg, outerWallT, b.wallStyle, rng);
     }
 
-    ctx.fillStyle = b.wallStyle === 'stone' ? '#8c8982' : '#4c321b';
-    ctx.strokeStyle = '#252321';
-    ctx.lineWidth = 0.06;
+    ctx.fillStyle = b.wallStyle === 'stone' ? '#8c8982' : '#422914';
+    ctx.strokeStyle = '#1f1c1a';
+    ctx.lineWidth = 0.07;
     for (const pt of b.footprint) {
-      if (isCastle) {
-        // Угловые башенки-контрфорсы донжона
+      if (isCastle || isTemple) {
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, outerWallT * 0.92, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, outerWallT * (isCastle ? 0.92 : 0.7), 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       } else {
@@ -747,10 +1962,10 @@ export function renderBuildingsAndProps(
       }
     }
 
-    drawDoorAndWindowOpenings(ctx, floor, outerWallT);
+    drawDoorAndWindowOpenings(ctx, floor, outerWallT, isTemple);
+    renderLandmarkAccents(ctx, b, shadow);
   }
 
-  // 4. Уличный декор по слоям
   for (const pr of city.streetProps) {
     if (pr.kind !== 'tree' && pr.kind !== 'bush' && pr.kind !== 'hedge' && pr.kind !== 'lamp') {
       drawProp(ctx, pr, shadow);

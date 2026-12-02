@@ -1,7 +1,14 @@
 import './style.css';
 import { generateCity } from './generators/city';
 import { buildPreviewBuffer, exportCityPNG } from './render/renderer';
-import { DEFAULT_CONFIG, type CityConfig, type CityData } from './types';
+import {
+  DEFAULT_CONFIG,
+  DEFAULT_ENABLED_BUILDINGS,
+  DEFAULT_LANDMARK_COUNTS,
+  type CityConfig,
+  type CityData,
+  type RoofMode,
+} from './types';
 import { ControlsPanel, type ChangeKind } from './ui/controls';
 import { Viewport } from './ui/viewport';
 
@@ -12,7 +19,11 @@ const btnFit = document.getElementById('btn-fit') as HTMLButtonElement;
 const btnRegen = document.getElementById('btn-regen') as HTMLButtonElement;
 const btnExport = document.getElementById('btn-export') as HTMLButtonElement;
 
-const config: CityConfig = { ...DEFAULT_CONFIG };
+const config: CityConfig = {
+  ...DEFAULT_CONFIG,
+  enabledBuildings: { ...DEFAULT_ENABLED_BUILDINGS },
+  landmarkCounts: { ...DEFAULT_LANDMARK_COUNTS },
+};
 let city: CityData = generateCity(config);
 let debounceTimer = 0;
 
@@ -24,11 +35,15 @@ function updateHud(): void {
     (acc, b) => acc + (b.floors[0]?.rooms.length ?? 0),
     0
   );
+  const landmarksCount = city.buildings.filter((b) => b.isLandmark).length;
+  const manorsCount = city.buildings.filter((b) => b.type === 'manor').length;
+  const portTag = city.sea ? ` • Порт (${city.sea.piers.length} пирс., ${city.sea.ships.length} суд.)` : '';
+  const citTag = city.citadels.length > 0 ? ` • Замков: ${city.citadels.length}` : '';
   const outW = W * pxPerCell;
   const outH = H * pxPerCell;
-  const heavyWarn = outW * outH > 8192 * 6144 ? ' ⚠ тяжёлый PNG' : '';
+  const heavyWarn = outW * outH > 9600 * 7200 ? ' ⚠ тяжёлый PNG' : '';
   hudInfo.textContent =
-    `Сид ${seed} • ${W}×${H} кл. • Кварталов: ${city.blocks.length} • Домов: ${city.buildings.length} (${totalRooms} комн.) • PNG: ${outW}×${outH}px${heavyWarn}`;
+    `Сид ${seed} • ${W}×${H} кл.${citTag}${portTag} • Домов: ${city.buildings.length} (знаковых: ${landmarksCount}, особн.: ${manorsCount}, комн.: ${totalRooms}) • PNG: ${outW}×${outH}px${heavyWarn}`;
 }
 
 function runRebuild(kind: ChangeKind, refit = false): void {
@@ -51,6 +66,8 @@ function runRebuild(kind: ChangeKind, refit = false): void {
     city.config.shadowIntensity = config.shadowIntensity;
     city.config.cobbleDetail = config.cobbleDetail;
     city.config.showDistricts = config.showDistricts;
+    city.config.showContours = config.showContours;
+    city.config.roofMode = config.roofMode;
   }
 
   const buffer = buildPreviewBuffer(city);
@@ -89,6 +106,8 @@ btnExport.addEventListener('click', async () => {
     city.config.showGrid = config.showGrid;
     city.config.gridOpacity = config.gridOpacity;
     city.config.showDistricts = config.showDistricts;
+    city.config.showContours = config.showContours;
+    city.config.roofMode = config.roofMode;
     await exportCityPNG(city);
   } catch (err) {
     alert(err instanceof Error ? err.message : 'Ошибка экспорта PNG');
@@ -97,6 +116,8 @@ btnExport.addEventListener('click', async () => {
     btnExport.textContent = prevText;
   }
 });
+
+const ROOF_CYCLE: RoofMode[] = ['interiors_all', 'landmarks_open', 'roofs_all'];
 
 window.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
@@ -111,6 +132,15 @@ window.addEventListener('keydown', (e) => {
     runRebuild('grid', false);
   } else if (k === 'd') {
     config.showDistricts = !config.showDistricts;
+    controls.sync();
+    runRebuild('render', false);
+  } else if (k === 'h') {
+    config.showContours = !config.showContours;
+    controls.sync();
+    runRebuild('render', false);
+  } else if (k === 't') {
+    const idx = ROOF_CYCLE.indexOf(config.roofMode);
+    config.roofMode = ROOF_CYCLE[(idx + 1) % ROOF_CYCLE.length];
     controls.sync();
     runRebuild('render', false);
   }

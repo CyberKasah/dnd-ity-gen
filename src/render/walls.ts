@@ -1,9 +1,12 @@
-import { add, angleOf, dist, norm, perp, scale, sub } from '../core/vec';
+import { pointInPoly } from '../core/poly';
+import { add, angleOf, dist, norm, perp, scale, segmentIntersection, sub } from '../core/vec';
 import type {
   Bastion,
   CitadelData,
   CityData,
   Gate,
+  InnerWallData,
+  OuterDefenseData,
   Polygon,
   Tower,
   Vec2,
@@ -11,7 +14,6 @@ import type {
 import { tracePoly } from './terrain';
 import type { TexturePack } from './textures';
 
-/** Рисует зубцы (мерлоны) вдоль внешней стороны каменной стены */
 function drawWallBattlements(
   ctx: CanvasRenderingContext2D,
   outline: Polygon,
@@ -44,38 +46,10 @@ function drawWallBattlements(
     for (let d = 0.8; d < segLen - 0.8; d += pitch) {
       const pt = add(a, scale(dir, d));
 
-      let blocked = false;
-      for (const g of gates) {
-        if (dist(pt, g.pos) < g.width * 0.65) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) continue;
-
-      for (const wg of watergates) {
-        if (dist(pt, wg.pos) < wg.width * 0.62) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) continue;
-
-      for (const t of towers) {
-        if (dist(pt, t.center) < t.radius + 0.5) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) continue;
-
-      for (const bs of bastions) {
-        if (dist(pt, bs.center) < 3.5) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) continue;
+      if (gates.some((g) => dist(pt, g.pos) < g.width * 0.65)) continue;
+      if (watergates.some((wg) => dist(pt, wg.pos) < wg.width * 0.62)) continue;
+      if (towers.some((t) => dist(pt, t.center) < t.radius + 0.5)) continue;
+      if (bastions.some((bs) => dist(pt, bs.center) < 3.5)) continue;
 
       const mPos = add(pt, scale(outward, halfT - merlonD * 0.5));
       ctx.save();
@@ -88,29 +62,30 @@ function drawWallBattlements(
   }
 }
 
-/** Отрисовка деревянного частокола (брёвна вплотную + деревянный помост изнутри) */
-function drawPalisadeWall(
+/**
+ * Чёткая, хорошо читаемая линия деревянного частокола:
+ * - Под брёвнами рисуется плотный земляной вал и тень (чтобы частокол НЕ терялся на траве и был отчётливо виден!)
+ * - Опциональный боевой помост с внутренней стороны
+ */
+function drawPalisadeOutline(
   ctx: CanvasRenderingContext2D,
-  city: CityData
+  outline: Polygon,
+  gaps: { pos: Vec2; width: number }[],
+  towers: Tower[],
+  shadow: number,
+  withWalkway: boolean,
+  logRadius = 0.34,
+  seaWaterPoly: Polygon | null = null
 ): void {
-  const outline = city.wallOutline;
   const n = outline.length;
-  const shadow = city.config.shadowIntensity;
-  const watergates = city.river?.watergates ?? [];
+  if (n < 3) return;
 
-  // Тень частокола
-  if (shadow > 0.02) {
-    ctx.save();
-    ctx.translate(0.65, 0.72);
-    tracePoly(ctx, outline);
-    ctx.strokeStyle = `rgba(10, 12, 14, ${0.38 * shadow})`;
-    ctx.lineWidth = 1.25;
-    ctx.lineJoin = 'round';
-    ctx.stroke();
-    ctx.restore();
-  }
+  const isGapOrSea = (pt: Vec2): boolean => {
+    if (seaWaterPoly && pointInPoly(pt, seaWaterPoly)) return true;
+    if (gaps.some((g) => dist(pt, g.pos) < g.width * 0.56)) return true;
+    return false;
+  };
 
-  // Внутренний деревянный помост для лучников
   for (let i = 0; i < n; i++) {
     const a = outline[i];
     const b = outline[(i + 1) % n];
@@ -121,57 +96,184 @@ function drawPalisadeWall(
     const inward = perp(dir);
     const ang = angleOf(dir);
 
-    // Помост с внутренней стороны
-    const step = 0.6;
-    for (let d = 0.25; d < segLen - 0.25; d += step) {
+    // 1. Земляной вал + тень под частоколом (делает линию сплошной и читаемой!)
+    const bermStep = 0.65;
+    for (let d = 0.25; d < segLen - 0.25; d += bermStep) {
       const pt = add(a, scale(dir, d));
-      if (city.gates.some((g) => dist(pt, g.pos) < g.width * 0.55)) continue;
-      if (watergates.some((wg) => dist(pt, wg.pos) < wg.width * 0.55)) continue;
-      if (city.towers.some((t) => dist(pt, t.center) < t.radius + 0.1)) continue;
+      if (isGapOrSea(pt)) continue;
+      if (towers.some((t) => dist(pt, t.center) < t.radius + 0.05)) continue;
 
-      const deckPt = add(pt, scale(inward, 0.55));
       ctx.save();
-      ctx.translate(deckPt.x, deckPt.y);
+      ctx.translate(pt.x, pt.y);
       ctx.rotate(ang);
-      ctx.fillStyle = '#7e5a34';
-      ctx.fillRect(-step * 0.5, -0.35, step + 0.04, 0.7);
-      ctx.strokeStyle = 'rgba(42, 26, 12, 0.45)';
-      ctx.lineWidth = 0.05;
-      ctx.strokeRect(-step * 0.5, -0.35, step, 0.7);
+      if (shadow > 0.02) {
+        ctx.fillStyle = `rgba(12, 10, 8, ${0.36 * shadow})`;
+        ctx.fillRect(-bermStep * 0.55, -logRadius * 1.4, bermStep * 1.12, logRadius * 3.6);
+      }
+      ctx.fillStyle = '#574630';
+      ctx.fillRect(-bermStep * 0.55, -logRadius * 1.45, bermStep * 1.12, logRadius * 2.9);
       ctx.restore();
     }
 
-    // Ряд вертикальных заострённых брёвен (вид сверху — плотные кружки)
-    const logR = 0.28;
-    const logStep = logR * 1.72;
+    // 2. Внутренний дощатый помост (если включён)
+    if (withWalkway) {
+      const step = 0.6;
+      for (let d = 0.25; d < segLen - 0.25; d += step) {
+        const pt = add(a, scale(dir, d));
+        if (isGapOrSea(pt)) continue;
+        if (towers.some((t) => dist(pt, t.center) < t.radius + 0.1)) continue;
+
+        const deckPt = add(pt, scale(inward, 0.58));
+        ctx.save();
+        ctx.translate(deckPt.x, deckPt.y);
+        ctx.rotate(ang);
+        ctx.fillStyle = '#855f38';
+        ctx.fillRect(-step * 0.5, -0.36, step + 0.04, 0.72);
+        ctx.strokeStyle = 'rgba(38, 22, 10, 0.5)';
+        ctx.lineWidth = 0.055;
+        ctx.strokeRect(-step * 0.5, -0.36, step, 0.72);
+        ctx.restore();
+      }
+    }
+
+    // 3. Сплошной ряд толстых брёвен частокола
+    const logStep = logRadius * 1.62;
     let idx = 0;
     for (let d = 0; d <= segLen; d += logStep) {
       const pt = add(a, scale(dir, Math.min(d, segLen)));
-      if (city.gates.some((g) => dist(pt, g.pos) < g.width * 0.52)) continue;
-      if (watergates.some((wg) => dist(pt, wg.pos) < wg.width * 0.52)) continue;
-      if (city.towers.some((t) => dist(pt, t.center) < t.radius - 0.1)) continue;
+      if (isGapOrSea(pt)) continue;
+      if (towers.some((t) => dist(pt, t.center) < t.radius - 0.1)) continue;
 
       const jitter = ((idx++ % 3) - 1) * 0.04;
       const lp = add(pt, scale(inward, jitter));
 
       ctx.beginPath();
-      ctx.arc(lp.x, lp.y, logR, 0, Math.PI * 2);
-      ctx.fillStyle = idx % 2 === 0 ? '#6e4a28' : '#7d5631';
+      ctx.arc(lp.x, lp.y, logRadius, 0, Math.PI * 2);
+      ctx.fillStyle = idx % 2 === 0 ? '#694322' : '#7d542e';
       ctx.fill();
-      ctx.strokeStyle = '#2c1a0b';
-      ctx.lineWidth = 0.06;
+      ctx.strokeStyle = '#241408';
+      ctx.lineWidth = 0.065;
       ctx.stroke();
 
-      // Светлый срез сердцевины бревна
       ctx.beginPath();
-      ctx.arc(lp.x - 0.03, lp.y - 0.03, logR * 0.52, 0, Math.PI * 2);
-      ctx.fillStyle = '#a88254';
+      ctx.arc(lp.x - 0.03, lp.y - 0.03, logRadius * 0.52, 0, Math.PI * 2);
+      ctx.fillStyle = '#b58d5c';
       ctx.fill();
     }
   }
 }
 
-/** Рисует водные ворота (каменная арка с решёткой над рекой в месте прохода через стену) */
+/** Сплошная внешняя каменная стена (форбург) за рвом с разрывами на ворота, реки и море */
+function drawGappedStoneCurtain(
+  ctx: CanvasRenderingContext2D,
+  outline: Polygon,
+  thickness: number,
+  gaps: { pos: Vec2; width: number }[],
+  towers: Tower[],
+  textures: TexturePack,
+  shadow: number,
+  seaWaterPoly: Polygon | null = null
+): void {
+  const n = outline.length;
+  if (n < 3) return;
+
+  const isSkip = (pt: Vec2): boolean => {
+    if (seaWaterPoly && pointInPoly(pt, seaWaterPoly)) return true;
+    if (gaps.some((g) => dist(pt, g.pos) < g.width * 0.58)) return true;
+    return false;
+  };
+
+  const step = 0.75;
+  for (let i = 0; i < n; i++) {
+    const a = outline[i];
+    const b = outline[(i + 1) % n];
+    const segLen = dist(a, b);
+    if (segLen < 0.6) continue;
+    const dir = norm(sub(b, a));
+    const ang = angleOf(dir);
+
+    for (let d = 0.3; d < segLen - 0.3; d += step) {
+      const pt = add(a, scale(dir, d));
+      if (isSkip(pt)) continue;
+      if (towers.some((t) => dist(pt, t.center) < t.radius - 0.1)) continue;
+
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(ang);
+      if (shadow > 0.02) {
+        ctx.fillStyle = `rgba(10, 12, 16, ${0.38 * shadow})`;
+        ctx.fillRect(-step * 0.55 + 0.35, -thickness * 0.5 + 0.4, step * 1.15, thickness);
+      }
+      ctx.fillStyle = '#262422';
+      ctx.fillRect(-step * 0.56, -thickness * 0.58, step * 1.14, thickness * 1.16);
+      ctx.fillStyle = textures.stoneWall ?? '#8a857c';
+      ctx.fillRect(-step * 0.56, -thickness * 0.46, step * 1.14, thickness * 0.92);
+      ctx.fillStyle = 'rgba(200, 194, 182, 0.52)';
+      ctx.fillRect(-step * 0.56, -thickness * 0.2, step * 1.14, thickness * 0.4);
+      ctx.restore();
+    }
+  }
+}
+
+function drawEarthworkStakes(
+  ctx: CanvasRenderingContext2D,
+  outline: Polygon,
+  gaps: { pos: Vec2; width: number }[],
+  shadow: number,
+  seaWaterPoly: Polygon | null = null
+): void {
+  const n = outline.length;
+  if (n < 3) return;
+
+  for (let i = 0; i < n; i++) {
+    const a = outline[i];
+    const b = outline[(i + 1) % n];
+    const segLen = dist(a, b);
+    if (segLen < 0.6) continue;
+
+    const dir = norm(sub(b, a));
+    const ang = angleOf(dir);
+
+    const step = 0.9;
+    for (let d = 0.35; d < segLen - 0.35; d += step) {
+      const pt = add(a, scale(dir, d));
+      if (seaWaterPoly && pointInPoly(pt, seaWaterPoly)) continue;
+      if (gaps.some((g) => dist(pt, g.pos) < g.width * 0.58)) continue;
+
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(ang);
+
+      if (shadow > 0.02) {
+        ctx.fillStyle = `rgba(18, 16, 12, ${0.3 * shadow})`;
+        ctx.fillRect(-step * 0.55, -0.62, step * 1.12, 1.45);
+      }
+      ctx.fillStyle = '#6b5a40';
+      ctx.fillRect(-step * 0.55, -0.56, step * 1.12, 1.12);
+      ctx.fillStyle = '#8a7858';
+      ctx.fillRect(-step * 0.55, -0.24, step * 1.12, 0.48);
+
+      for (const sx of [-0.26, 0.24]) {
+        ctx.strokeStyle = '#36200d';
+        ctx.lineWidth = 0.15;
+        ctx.beginPath();
+        ctx.moveTo(sx, 0.12);
+        ctx.lineTo(sx, -0.88);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#a88252';
+        ctx.lineWidth = 0.075;
+        ctx.beginPath();
+        ctx.moveTo(sx, -0.45);
+        ctx.lineTo(sx, -0.88);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+  }
+}
+
 function drawWatergate(
   ctx: CanvasRenderingContext2D,
   pos: Vec2,
@@ -187,7 +289,6 @@ function drawWatergate(
   const hw = width * 0.5;
   const ht = wallThickness * 0.52;
 
-  // Опорные каменные/деревянные быки по берегам
   const pierW = 0.95;
   ctx.fillStyle = isPalisade ? '#5c3c1e' : '#7f7b72';
   ctx.strokeStyle = '#252422';
@@ -197,7 +298,6 @@ function drawWatergate(
   ctx.fillRect(hw - pierW * 0.5, -ht * 1.2, pierW, ht * 2.4);
   ctx.strokeRect(hw - pierW * 0.5, -ht * 1.2, pierW, ht * 2.4);
 
-  // Решётка-герса в воде (пунктир / прутья)
   ctx.strokeStyle = '#2a2d32';
   ctx.lineWidth = 0.14;
   ctx.beginPath();
@@ -212,7 +312,6 @@ function drawWatergate(
     ctx.fill();
   }
 
-  // Надводный каменный свод/переход сверху (полупрозрачный, чтобы было видно реку под аркой)
   ctx.fillStyle = isPalisade ? 'rgba(116, 82, 46, 0.68)' : 'rgba(148, 144, 134, 0.72)';
   ctx.fillRect(-hw, -ht * 0.72, width, ht * 1.44);
   ctx.strokeStyle = '#2b2a28';
@@ -236,7 +335,6 @@ function drawGatePassage(
   ctx.fillStyle = '#9f988a';
   ctx.fillRect(-depth * 0.5, -gate.width * 0.5, depth, gate.width);
 
-  // Распахнутые внутрь города створки ворот
   ctx.fillStyle = isPalisade ? '#6c4724' : '#5a3b20';
   ctx.strokeStyle = '#25170b';
   ctx.lineWidth = 0.08;
@@ -246,7 +344,6 @@ function drawGatePassage(
   ctx.fillRect(-depth * 0.45, gate.width * 0.48 - 0.24, leafLen, 0.24);
   ctx.strokeRect(-depth * 0.45, gate.width * 0.48 - 0.24, leafLen, 0.24);
 
-  // Проекция арки / герсы над проездом
   ctx.strokeStyle = 'rgba(42, 38, 34, 0.58)';
   ctx.lineWidth = 0.14;
   ctx.setLineDash([0.35, 0.25]);
@@ -261,57 +358,90 @@ function drawGatePassage(
   ctx.restore();
 }
 
-/** Отрисовка пятиугольного бастиона (бастионная крепость) */
 function drawBastion(
   ctx: CanvasRenderingContext2D,
   bastion: Bastion,
   textures: TexturePack,
-  shadowIntensity: number
+  shadowIntensity: number,
+  isRavelin = false
 ): void {
   if (bastion.polygon.length < 3) return;
 
-  // Глубокая тень бастиона
   if (shadowIntensity > 0.02) {
     ctx.save();
     ctx.translate(1.1, 1.2);
     tracePoly(ctx, bastion.polygon);
-    ctx.fillStyle = `rgba(10, 12, 16, ${0.44 * shadowIntensity})`;
+    ctx.fillStyle = `rgba(10, 12, 16, ${0.46 * shadowIntensity})`;
     ctx.fill();
     ctx.restore();
   }
 
-  // Мощный каменный эскарп (наружное тело бастиона)
   ctx.save();
   tracePoly(ctx, bastion.polygon);
   ctx.fillStyle = textures.stoneWall ?? '#848078';
   ctx.fill();
-  ctx.strokeStyle = '#252422';
-  ctx.lineWidth = 0.16;
+  ctx.strokeStyle = '#201e1b';
+  ctx.lineWidth = 0.2;
   ctx.lineJoin = 'miter';
   ctx.stroke();
 
-  // Внутренняя артиллерийская площадка
   if (bastion.innerPoly.length >= 3) {
     tracePoly(ctx, bastion.innerPoly);
-    ctx.fillStyle = textures.floors.stone_tile ?? '#a6a196';
+    ctx.fillStyle = isRavelin ? '#948d7e' : (textures.floors.stone_tile ?? '#a6a196');
     ctx.fill();
-    ctx.strokeStyle = 'rgba(34, 32, 28, 0.65)';
-    ctx.lineWidth = 0.12;
+    ctx.strokeStyle = 'rgba(30, 28, 24, 0.72)';
+    ctx.lineWidth = 0.14;
     ctx.stroke();
   }
 
-  // Маленькая караульная будка / лестница в центре бастиона
   ctx.translate(bastion.center.x, bastion.center.y);
   ctx.rotate(bastion.angle);
-  ctx.fillStyle = '#5c4026';
-  ctx.fillRect(-0.55, -0.55, 1.1, 1.1);
-  ctx.strokeStyle = '#26170a';
-  ctx.lineWidth = 0.06;
-  ctx.strokeRect(-0.55, -0.55, 1.1, 1.1);
 
-  // Амбразуры (бойницы для орудий) на передних фасах
-  ctx.fillStyle = '#302e2b';
-  ctx.fillRect(1.1, -0.15, 0.7, 0.3);
+  if (isRavelin) {
+    // Массивный равелин Вобана: 4 орудийные площадки (2 на каждом фасе), каменный редут-каземат, зубчатый бруствер!
+    for (const sy of [-1, 1]) {
+      for (const offset of [0.2, 2.2]) {
+        ctx.save();
+        ctx.translate(offset - 0.3, sy * (2.6 - offset * 0.55));
+        ctx.rotate(sy * 0.48);
+        // Деревянный настил орудия
+        ctx.fillStyle = '#7a522d';
+        ctx.strokeStyle = '#26160a';
+        ctx.lineWidth = 0.065;
+        ctx.fillRect(-0.85, -0.48, 1.7, 0.96);
+        ctx.strokeRect(-0.85, -0.48, 1.7, 0.96);
+        // Пушка на лафете
+        ctx.fillStyle = '#2b2e33';
+        ctx.fillRect(-0.15, -0.15, 1.25, 0.3);
+        ctx.fillStyle = '#5c626e';
+        ctx.fillRect(-0.05, -0.07, 0.85, 0.12);
+        ctx.restore();
+      }
+    }
+
+    // Внутренний каменный караульный редут/пороховой погреб в центре равелина
+    ctx.fillStyle = '#736d64';
+    ctx.strokeStyle = '#22201d';
+    ctx.lineWidth = 0.1;
+    ctx.fillRect(-1.85, -1.15, 2.0, 2.3);
+    ctx.strokeRect(-1.85, -1.15, 2.0, 2.3);
+    ctx.fillStyle = '#573c22';
+    ctx.fillRect(-1.45, -0.75, 1.2, 1.5);
+    ctx.strokeRect(-1.45, -0.75, 1.2, 1.5);
+
+    // Орудийная амбразура на острие равелина
+    ctx.fillStyle = '#262422';
+    ctx.fillRect(3.4, -0.24, 1.2, 0.48);
+  } else {
+    ctx.fillStyle = '#5c4026';
+    ctx.fillRect(-0.5, -0.5, 1.0, 1.0);
+    ctx.strokeStyle = '#26170a';
+    ctx.lineWidth = 0.06;
+    ctx.strokeRect(-0.5, -0.5, 1.0, 1.0);
+
+    ctx.fillStyle = '#302e2b';
+    ctx.fillRect(1.0, -0.15, 0.68, 0.3);
+  }
   ctx.restore();
 }
 
@@ -320,16 +450,19 @@ function drawTower(
   tower: Tower,
   textures: TexturePack,
   shadowIntensity: number,
-  isPalisade: boolean
+  isWood: boolean
 ): void {
   const { center, radius, shape, angle } = tower;
 
   if (shadowIntensity > 0.02) {
     ctx.save();
-    ctx.translate(center.x + (isPalisade ? 0.7 : 1.05), center.y + (isPalisade ? 0.78 : 1.15));
+    ctx.translate(
+      center.x + (isWood ? 0.65 : 1.0),
+      center.y + (isWood ? 0.72 : 1.1)
+    );
     ctx.rotate(angle);
     ctx.fillStyle = `rgba(10, 12, 16, ${0.42 * shadowIntensity})`;
-    if (shape === 'round' && !isPalisade) {
+    if (shape === 'round' && !isWood) {
       ctx.beginPath();
       ctx.arc(0, 0, radius * 1.03, 0, Math.PI * 2);
       ctx.fill();
@@ -343,8 +476,7 @@ function drawTower(
   ctx.translate(center.x, center.y);
   ctx.rotate(angle);
 
-  if (isPalisade) {
-    // Деревянная сторожевая башня-сруб
+  if (isWood) {
     ctx.fillStyle = '#6b4928';
     ctx.strokeStyle = '#2a190a';
     ctx.lineWidth = 0.12;
@@ -358,28 +490,25 @@ function drawTower(
     ctx.lineWidth = 0.09;
     ctx.strokeRect(-inner, -inner, inner * 2, inner * 2);
 
-    // 4 угловых бревна
     ctx.fillStyle = '#472c14';
     for (const sx of [-1, 1]) {
       for (const sy of [-1, 1]) {
         ctx.beginPath();
-        ctx.arc(sx * (radius - 0.16), sy * (radius - 0.16), 0.28, 0, Math.PI * 2);
+        ctx.arc(sx * (radius - 0.15), sy * (radius - 0.15), 0.25, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
     }
 
-    // Приставная лестница
     ctx.fillStyle = '#4e351e';
-    ctx.fillRect(-0.42, -0.55, 0.84, 1.1);
+    ctx.fillRect(-0.38, -0.48, 0.76, 0.96);
     ctx.strokeStyle = '#26170a';
     ctx.lineWidth = 0.06;
-    ctx.strokeRect(-0.42, -0.55, 0.84, 1.1);
+    ctx.strokeRect(-0.38, -0.48, 0.76, 0.96);
     ctx.restore();
     return;
   }
 
-  // Каменная башня (круглая или квадратная)
   ctx.fillStyle = textures.stoneWall ?? '#8a867e';
   ctx.strokeStyle = '#252422';
   ctx.lineWidth = 0.14;
@@ -400,14 +529,14 @@ function drawTower(
     ctx.stroke();
 
     ctx.fillStyle = '#4e351e';
-    ctx.fillRect(-0.52, -0.52, 1.04, 1.04);
+    ctx.fillRect(-0.48, -0.48, 0.96, 0.96);
     ctx.strokeStyle = '#26170a';
     ctx.lineWidth = 0.06;
-    ctx.strokeRect(-0.52, -0.52, 1.04, 1.04);
-    for (let s = -0.32; s <= 0.32; s += 0.22) {
+    ctx.strokeRect(-0.48, -0.48, 0.96, 0.96);
+    for (let s = -0.3; s <= 0.3; s += 0.2) {
       ctx.beginPath();
-      ctx.moveTo(-0.52, s);
-      ctx.lineTo(0.52, s);
+      ctx.moveTo(-0.48, s);
+      ctx.lineTo(0.48, s);
       ctx.stroke();
     }
 
@@ -419,8 +548,8 @@ function drawTower(
       const a = (i / merlons) * Math.PI * 2;
       ctx.save();
       ctx.rotate(a);
-      ctx.fillRect(radius - 0.42, -0.34, 0.42, 0.68);
-      ctx.strokeRect(radius - 0.42, -0.34, 0.42, 0.68);
+      ctx.fillRect(radius - 0.4, -0.32, 0.4, 0.64);
+      ctx.strokeRect(radius - 0.4, -0.32, 0.4, 0.64);
       ctx.restore();
     }
   } else {
@@ -435,18 +564,18 @@ function drawTower(
     ctx.strokeRect(-inner, -inner, inner * 2, inner * 2);
 
     ctx.fillStyle = '#4e351e';
-    ctx.fillRect(-0.48, -0.62, 0.96, 1.24);
+    ctx.fillRect(-0.46, -0.58, 0.92, 1.16);
     ctx.strokeStyle = '#26170a';
     ctx.lineWidth = 0.06;
-    ctx.strokeRect(-0.48, -0.62, 0.96, 1.24);
-    for (let s = -0.38; s <= 0.38; s += 0.25) {
+    ctx.strokeRect(-0.46, -0.58, 0.92, 1.16);
+    for (let s = -0.36; s <= 0.36; s += 0.24) {
       ctx.beginPath();
-      ctx.moveTo(-0.48, s);
-      ctx.lineTo(0.48, s);
+      ctx.moveTo(-0.46, s);
+      ctx.lineTo(0.46, s);
       ctx.stroke();
     }
 
-    const mw = 0.58;
+    const mw = 0.54;
     const positions: [number, number][] = [
       [-radius, -radius],
       [radius - mw, -radius],
@@ -469,49 +598,187 @@ function drawTower(
   ctx.restore();
 }
 
-/** Отрисовка внутренней каменной стены цитадели с башнями и воротами */
-function renderCitadelWalls(
+function renderStoneCurtain(
   ctx: CanvasRenderingContext2D,
-  citadel: CitadelData,
+  outline: Polygon,
+  t: number,
   textures: TexturePack,
   shadow: number
 ): void {
-  const t = 1.6;
-
   if (shadow > 0.02) {
     ctx.save();
-    ctx.translate(0.85, 0.95);
-    tracePoly(ctx, citadel.wallOutline);
-    ctx.strokeStyle = `rgba(10, 12, 16, ${0.42 * shadow})`;
+    ctx.translate(0.9, 1.0);
+    tracePoly(ctx, outline);
+    ctx.strokeStyle = `rgba(10, 12, 16, ${0.4 * shadow})`;
     ctx.lineWidth = t * 1.05;
     ctx.lineJoin = 'miter';
     ctx.stroke();
     ctx.restore();
   }
 
-  tracePoly(ctx, citadel.wallOutline);
-  ctx.strokeStyle = '#262523';
-  ctx.lineWidth = t + 0.2;
+  tracePoly(ctx, outline);
+  ctx.strokeStyle = '#282725';
+  ctx.lineWidth = t + 0.22;
   ctx.lineJoin = 'miter';
   ctx.stroke();
 
-  tracePoly(ctx, citadel.wallOutline);
+  tracePoly(ctx, outline);
   ctx.strokeStyle = textures.stoneWall ?? '#848078';
   ctx.lineWidth = t;
   ctx.lineJoin = 'miter';
   ctx.stroke();
 
-  tracePoly(ctx, citadel.wallOutline);
-  ctx.strokeStyle = 'rgba(192, 186, 174, 0.55)';
-  ctx.lineWidth = Math.max(0.4, t * 0.45);
+  tracePoly(ctx, outline);
+  ctx.strokeStyle = 'rgba(188, 182, 170, 0.52)';
+  ctx.lineWidth = Math.max(0.42, t * 0.46);
   ctx.lineJoin = 'miter';
   ctx.stroke();
+}
 
+function renderCitadelWalls(
+  ctx: CanvasRenderingContext2D,
+  citadel: CitadelData,
+  textures: TexturePack,
+  shadow: number
+): void {
+  const t = citadel.isPrimary ? 1.65 : 1.4;
+  renderStoneCurtain(ctx, citadel.wallOutline, t, textures, shadow);
   drawWallBattlements(ctx, citadel.wallOutline, t, [citadel.gate], citadel.towers, [], []);
   drawGatePassage(ctx, citadel.gate, t, false);
-
   for (const tower of citadel.towers) {
     drawTower(ctx, tower, textures, shadow, false);
+  }
+}
+
+/** Отрисовка второго (внутреннего) пояса стен: дерево (частокол), камень или бастионы */
+function renderInnerWallRing(
+  ctx: CanvasRenderingContext2D,
+  innerWall: InnerWallData,
+  city: CityData,
+  textures: TexturePack,
+  shadow: number
+): void {
+  const t = innerWall.thickness;
+  const isPalisade = innerWall.wallType === 'palisade';
+
+  const innerWatergates: { pos: Vec2; angle: number; width: number }[] = [];
+  if (city.river) {
+    const n = innerWall.outline.length;
+    for (const br of city.river.branches) {
+      for (let e = 0; e < n; e++) {
+        const wA = innerWall.outline[e];
+        const wB = innerWall.outline[(e + 1) % n];
+        for (let i = 0; i < br.centerline.length - 1; i++) {
+          const hit = segmentIntersection(br.centerline[i], br.centerline[i + 1], wA, wB);
+          if (hit && !innerWatergates.some((wg) => dist(wg.pos, hit) < 4.5)) {
+            innerWatergates.push({
+              pos: hit,
+              angle: angleOf(sub(wB, wA)),
+              width: (br.widths[i] ?? city.config.riverWidth) + 1.0,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  if (isPalisade) {
+    const gaps = [
+      ...innerWall.gates.map((g) => ({ pos: g.pos, width: g.width })),
+      ...innerWatergates.map((wg) => ({ pos: wg.pos, width: wg.width })),
+    ];
+    drawPalisadeOutline(ctx, innerWall.outline, gaps, innerWall.towers, shadow, true, 0.3);
+  } else {
+    renderStoneCurtain(ctx, innerWall.outline, t, textures, shadow);
+    drawWallBattlements(
+      ctx,
+      innerWall.outline,
+      t,
+      innerWall.gates,
+      innerWall.towers,
+      innerWall.bastions,
+      innerWatergates
+    );
+  }
+
+  for (const wg of innerWatergates) {
+    drawWatergate(ctx, wg.pos, wg.angle, wg.width, t, isPalisade);
+  }
+  for (const g of innerWall.gates) {
+    drawGatePassage(ctx, g, t, isPalisade);
+  }
+  for (const bs of innerWall.bastions) {
+    drawBastion(ctx, bs, textures, shadow, false);
+  }
+  for (const tw of innerWall.towers) {
+    drawTower(ctx, tw, textures, shadow, isPalisade);
+  }
+}
+
+/** Отрисовка передовой линии защиты за рвом (частокол, внешняя каменная стена, вал с кольями или равелины Вобана) */
+function renderOuterDefenseLine(
+  ctx: CanvasRenderingContext2D,
+  outerDefense: OuterDefenseData,
+  city: CityData,
+  textures: TexturePack,
+  shadow: number
+): void {
+  const gaps: { pos: Vec2; width: number }[] = [...outerDefense.gateGaps];
+  if (city.river && outerDefense.palisadeOutline.length >= 3) {
+    const n = outerDefense.palisadeOutline.length;
+    for (const br of city.river.branches) {
+      for (let e = 0; e < n; e++) {
+        const wA = outerDefense.palisadeOutline[e];
+        const wB = outerDefense.palisadeOutline[(e + 1) % n];
+        for (let i = 0; i < br.centerline.length - 1; i++) {
+          const hit = segmentIntersection(br.centerline[i], br.centerline[i + 1], wA, wB);
+          if (hit) {
+            gaps.push({ pos: hit, width: (br.widths[i] ?? city.config.riverWidth) + 2.6 });
+          }
+        }
+      }
+    }
+  }
+
+  const seaPoly = city.sea?.waterPoly ?? null;
+  const towersAreWood = outerDefense.towerShape === 'wood';
+
+  if (outerDefense.type === 'outer_palisade') {
+    drawPalisadeOutline(
+      ctx,
+      outerDefense.palisadeOutline,
+      gaps,
+      outerDefense.watchtowers,
+      shadow,
+      false,
+      0.32,
+      seaPoly
+    );
+    for (const wt of outerDefense.watchtowers) {
+      if (seaPoly && pointInPoly(wt.center, seaPoly)) continue;
+      drawTower(ctx, wt, textures, shadow, towersAreWood);
+    }
+  } else if (outerDefense.type === 'outer_stone') {
+    drawGappedStoneCurtain(
+      ctx,
+      outerDefense.palisadeOutline,
+      1.35,
+      gaps,
+      outerDefense.watchtowers,
+      textures,
+      shadow,
+      seaPoly
+    );
+    for (const wt of outerDefense.watchtowers) {
+      if (seaPoly && pointInPoly(wt.center, seaPoly)) continue;
+      drawTower(ctx, wt, textures, shadow, towersAreWood);
+    }
+  } else if (outerDefense.type === 'earthwork_stakes') {
+    drawEarthworkStakes(ctx, outerDefense.palisadeOutline, gaps, shadow, seaPoly);
+  } else if (outerDefense.type === 'ravelins') {
+    for (const rav of outerDefense.ravelins) {
+      drawBastion(ctx, rav, textures, shadow, true);
+    }
   }
 }
 
@@ -523,16 +790,44 @@ export function renderCityWalls(
   const wallType = city.config.hasWalls ? city.config.wallType : 'none';
   const shadow = city.config.shadowIntensity;
 
-  // Сначала рисуем внутреннюю стену цитадели (если есть)
-  if (city.citadel) {
-    renderCitadelWalls(ctx, city.citadel, textures, shadow);
+  // 1. Все замки / цитадели (0, 1 или 2!)
+  for (const cit of city.citadels) {
+    renderCitadelWalls(ctx, cit, textures, shadow);
+  }
+
+  // 2. Внутренний пояс стен
+  if (city.innerWall) {
+    renderInnerWallRing(ctx, city.innerWall, city, textures, shadow);
+  }
+
+  // 3. Маячные башни гавани (если портовый город)
+  if (city.sea && city.sea.harborBeacons.length > 0) {
+    for (const beacon of city.sea.harborBeacons) {
+      drawTower(ctx, beacon, textures, shadow, false);
+      // Тёплый сигнальный огонь маяка
+      const glow = ctx.createRadialGradient(
+        beacon.center.x,
+        beacon.center.y,
+        0.1,
+        beacon.center.x,
+        beacon.center.y,
+        3.2
+      );
+      glow.addColorStop(0, 'rgba(255, 224, 122, 0.85)');
+      glow.addColorStop(0.5, 'rgba(245, 166, 52, 0.28)');
+      glow.addColorStop(1, 'rgba(245, 150, 32, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(beacon.center.x, beacon.center.y, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   if (wallType === 'none' || city.wallOutline.length < 3) return;
 
   const isPalisade = wallType === 'palisade';
   const t = isPalisade
-    ? Math.min(1.1, city.config.wallThickness * 0.55)
+    ? Math.min(1.15, city.config.wallThickness * 0.55)
     : wallType === 'bastion'
       ? Math.max(2.4, city.config.wallThickness * 1.15)
       : city.config.wallThickness;
@@ -540,42 +835,13 @@ export function renderCityWalls(
   const watergates = city.river?.watergates ?? [];
 
   if (isPalisade) {
-    drawPalisadeWall(ctx, city);
+    const gaps = [
+      ...city.gates.map((g) => ({ pos: g.pos, width: g.width })),
+      ...watergates.map((wg) => ({ pos: wg.pos, width: wg.width })),
+    ];
+    drawPalisadeOutline(ctx, city.wallOutline, gaps, city.towers, shadow, true, 0.34);
   } else {
-    // 1. Падающая тень каменной стены
-    if (shadow > 0.02) {
-      ctx.save();
-      ctx.translate(0.95, 1.05);
-      tracePoly(ctx, city.wallOutline);
-      ctx.strokeStyle = `rgba(10, 12, 16, ${0.4 * shadow})`;
-      ctx.lineWidth = t * 1.05;
-      ctx.lineJoin = 'miter';
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 2. Тёмный контур
-    tracePoly(ctx, city.wallOutline);
-    ctx.strokeStyle = '#292826';
-    ctx.lineWidth = t + 0.22;
-    ctx.lineJoin = 'miter';
-    ctx.stroke();
-
-    // 3. Тело стены
-    tracePoly(ctx, city.wallOutline);
-    ctx.strokeStyle = textures.stoneWall ?? '#848078';
-    ctx.lineWidth = t;
-    ctx.lineJoin = 'miter';
-    ctx.stroke();
-
-    // 4. Боевой ход поверху стены
-    tracePoly(ctx, city.wallOutline);
-    ctx.strokeStyle = 'rgba(186, 180, 168, 0.52)';
-    ctx.lineWidth = Math.max(0.45, t * 0.48);
-    ctx.lineJoin = 'miter';
-    ctx.stroke();
-
-    // 5. Зубцы вдоль внешней кромки
+    renderStoneCurtain(ctx, city.wallOutline, t, textures, shadow);
     drawWallBattlements(
       ctx,
       city.wallOutline,
@@ -587,23 +853,21 @@ export function renderCityWalls(
     );
   }
 
-  // 6. Водные ворота в местах пересечения стены с рекой
   for (const wg of watergates) {
     drawWatergate(ctx, wg.pos, wg.angle, wg.width, t, isPalisade);
   }
-
-  // 7. Проёмы ворот
   for (const gate of city.gates) {
     drawGatePassage(ctx, gate, t, isPalisade);
   }
 
-  // 8. Пятиугольные бастионы (если выбран режим бастионной крепости)
   for (const bs of city.bastions) {
-    drawBastion(ctx, bs, textures, shadow);
+    drawBastion(ctx, bs, textures, shadow, false);
   }
-
-  // 9. Башни (каменные или деревянные срубы для частокола)
   for (const tower of city.towers) {
     drawTower(ctx, tower, textures, shadow, isPalisade);
+  }
+
+  if (city.outerDefense) {
+    renderOuterDefenseLine(ctx, city.outerDefense, city, textures, shadow);
   }
 }

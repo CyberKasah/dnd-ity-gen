@@ -1,9 +1,15 @@
 import {
   DEFAULT_CONFIG,
   DEFAULT_ENABLED_BUILDINGS,
+  DEFAULT_LANDMARK_COUNTS,
   type BuildingType,
   type CityConfig,
   type CityScale,
+  type InnerWallType,
+  type LandmarkBuildingType,
+  type MoatType,
+  type RiverMode,
+  type SeaSide,
   type WallType,
 } from '../types';
 
@@ -19,19 +25,28 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
     cityShape: 'organic',
     layout: 'chaotic',
     buildingMode: 'chaotic',
-    gridWidth: 90,
-    gridHeight: 60,
-    pxPerCell: 70,
+    gridWidth: 145,
+    gridHeight: 98,
+    pxPerCell: 64,
     wallType: 'palisade',
     hasWalls: true,
+    innerWallType: 'none',
+    hasInnerWall: false,
+    outerDefense: 'none',
+    seaSide: 'none',
+    riverMode: 'none',
     moatType: 'dry',
-    wallMargin: 9,
+    hasRingRoad: false,
+    wallMargin: 15,
     hasCitadel: false,
+    citadelCount: 0,
     plazaCount: 1,
     gateCount: 2,
-    towerCount: 4,
-    streetDensity: 0.42,
-    alleyDensity: 0.22,
+    towerCount: 5,
+    riverSplits: 0,
+    riverTributaries: 0,
+    streetDensity: 0.45,
+    alleyDensity: 0.25,
     hasFields: true,
     fieldDensity: 0.86,
   },
@@ -40,19 +55,28 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
     cityShape: 'oval',
     layout: 'organic',
     buildingMode: 'frontage',
-    gridWidth: 115,
-    gridHeight: 72,
-    pxPerCell: 64,
+    gridWidth: 180,
+    gridHeight: 122,
+    pxPerCell: 56,
     wallType: 'stone',
     hasWalls: true,
+    innerWallType: 'none',
+    hasInnerWall: false,
+    outerDefense: 'none',
+    seaSide: 'none',
+    riverMode: 'through',
     moatType: 'none',
-    wallMargin: 9.5,
-    hasCitadel: false,
+    hasRingRoad: false,
+    wallMargin: 16,
+    hasCitadel: true,
+    citadelCount: 1,
     plazaCount: 1,
     gateCount: 3,
     towerCount: 8,
-    streetDensity: 0.55,
-    alleyDensity: 0.35,
+    riverSplits: 0,
+    riverTributaries: 1,
+    streetDensity: 0.5,
+    alleyDensity: 0.3,
     hasFields: true,
     fieldDensity: 0.8,
   },
@@ -61,19 +85,28 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
     cityShape: 'organic',
     layout: 'organic',
     buildingMode: 'frontage',
-    gridWidth: 145,
-    gridHeight: 90,
-    pxPerCell: 64,
+    gridWidth: 215,
+    gridHeight: 145,
+    pxPerCell: 48,
     wallType: 'stone',
     hasWalls: true,
+    innerWallType: 'none',
+    hasInnerWall: false,
+    outerDefense: 'none',
+    seaSide: 'none',
+    riverMode: 'through',
     moatType: 'water',
-    wallMargin: 11,
+    hasRingRoad: false,
+    wallMargin: 19,
     hasCitadel: true,
+    citadelCount: 1,
     plazaCount: 2,
     gateCount: 4,
     towerCount: 10,
-    streetDensity: 0.58,
-    alleyDensity: 0.38,
+    riverSplits: 1,
+    riverTributaries: 1,
+    streetDensity: 0.55,
+    alleyDensity: 0.35,
     hasFields: true,
     fieldDensity: 0.78,
   },
@@ -82,42 +115,56 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
     cityShape: 'octagon',
     layout: 'radial',
     buildingMode: 'dense_row',
-    gridWidth: 175,
-    gridHeight: 105,
-    pxPerCell: 48,
+    gridWidth: 265,
+    gridHeight: 175,
+    pxPerCell: 36,
     wallType: 'bastion',
     hasWalls: true,
+    innerWallType: 'stone',
+    hasInnerWall: true,
+    outerDefense: 'ravelins',
+    seaSide: 'south',
+    pierCount: 5,
+    riverMode: 'through',
     moatType: 'water',
-    wallMargin: 12,
+    hasRingRoad: false,
+    wallMargin: 22,
     hasCitadel: true,
+    citadelCount: 2,
     plazaCount: 3,
     gateCount: 4,
     towerCount: 14,
-    streetDensity: 0.72,
-    alleyDensity: 0.55,
+    riverSplits: 2,
+    riverTributaries: 2,
+    streetDensity: 0.6,
+    alleyDensity: 0.4,
     hasFields: true,
     fieldDensity: 0.75,
   },
 };
 
 const FORM_PRESETS: { label: string; patch: Partial<CityConfig> }[] = [
-  { label: 'TTS 2:1', patch: { gridWidth: 145, gridHeight: 75, pxPerCell: 56 } },
-  { label: 'Длинный', patch: { gridWidth: 170, gridHeight: 75, pxPerCell: 48 } },
-  { label: 'Квадрат', patch: { gridWidth: 115, gridHeight: 115, pxPerCell: 56 } },
+  { label: 'Средний 180×122', patch: { gridWidth: 180, gridHeight: 122, pxPerCell: 56 } },
+  { label: 'Большой 215×145', patch: { gridWidth: 215, gridHeight: 145, pxPerCell: 48 } },
+  { label: 'Огромный 265×175', patch: { gridWidth: 265, gridHeight: 175, pxPerCell: 36 } },
+  { label: 'Порт 225×155', patch: { gridWidth: 225, gridHeight: 155, pxPerCell: 48, seaSide: 'south', pierCount: 4, riverMode: 'through', moatType: 'water' } },
 ];
 
-const BUILDING_LABELS: { key: BuildingType; label: string }[] = [
+const BACKGROUND_BUILDING_LABELS: { key: BuildingType; label: string }[] = [
   { key: 'house', label: 'Жилые дома' },
-  { key: 'tavern', label: 'Таверны' },
   { key: 'shop', label: 'Лавки / магазины' },
-  { key: 'smithy', label: 'Кузницы' },
-  { key: 'stables', label: 'Конюшни' },
-  { key: 'townhall', label: 'Ратуша' },
-  { key: 'temple', label: 'Храмы' },
-  { key: 'barracks', label: 'Казармы' },
   { key: 'warehouse', label: 'Склады' },
+  { key: 'castle', label: 'Замки / Цитадели' },
+];
+
+const LANDMARK_COUNTER_LABELS: { key: LandmarkBuildingType; label: string }[] = [
+  { key: 'townhall', label: 'Ратуша' },
+  { key: 'temple', label: 'Храмы / Собор' },
+  { key: 'tavern', label: 'Таверны' },
+  { key: 'stables', label: 'Конюшни' },
+  { key: 'smithy', label: 'Кузницы' },
+  { key: 'barracks', label: 'Казармы' },
   { key: 'manor', label: 'Особняки' },
-  { key: 'castle', label: 'Замок / Цитадель' },
 ];
 
 export class ControlsPanel {
@@ -129,10 +176,13 @@ export class ControlsPanel {
   constructor(root: HTMLElement, config: CityConfig, cb: ControlsCallbacks) {
     this.root = root;
     this.config = config;
-    // Отвязываем вложенный объект enabledBuildings от DEFAULT_CONFIG
     this.config.enabledBuildings = {
       ...DEFAULT_ENABLED_BUILDINGS,
       ...this.config.enabledBuildings,
+    };
+    this.config.landmarkCounts = {
+      ...DEFAULT_LANDMARK_COUNTS,
+      ...this.config.landmarkCounts,
     };
     this.cb = cb;
     this.build();
@@ -146,8 +196,8 @@ export class ControlsPanel {
     this.root.innerHTML = '';
     this.updaters = [];
 
-    // --- 1. Масштаб, форма, планировка и сид ---
-    const gMap = this.makeGroup('Масштаб, форма и планировка', true);
+    // --- 1. Масштаб, форма, алгоритм улиц и рельеф ---
+    const gMap = this.makeGroup('Масштаб, форма и алгоритм улиц', true);
     this.addScaleSelect(gMap);
     this.addSelect(
       gMap,
@@ -166,27 +216,33 @@ export class ControlsPanel {
     );
     this.addSelect(
       gMap,
-      'Планировка улиц',
+      'Алгоритм уличной сети (осевой)',
       'layout',
       [
-        { value: 'chaotic', label: 'Хаотичная (средневековый лабиринт)' },
-        { value: 'organic', label: 'Органическая (Т-кварталы)' },
-        { value: 'radial', label: 'Радиально-кольцевая' },
-        { value: 'linear', label: 'Линейная (вдоль тракта)' },
-        { value: 'grid', label: 'Регулярная (сетка)' },
+        { value: 'organic', label: 'Органическая (главные оси + Т-ветви)' },
+        { value: 'radial', label: 'Радиально-кольцевая (лучи + круги)' },
+        { value: 'linear', label: 'Линейная (ось + перпендикуляры)' },
+        { value: 'chaotic', label: 'Хаотичная (кривые улочки + тупики)' },
+        { value: 'grid', label: 'Регулярная (строгая сетка)' },
+        { value: 'voronoi', label: 'Диаграммы Вороного (кварталы)' },
+        { value: 'desire_paths', label: 'Протоптанные тропы (A* + рельеф)' },
       ],
       'geometry'
     );
+    this.addCheckbox(gMap, 'Кольцевая дорога вдоль стен', 'hasRingRoad', 'geometry');
+    this.addRange(gMap, 'Высота холмов (влияет на A*)', 'hillStrength', 0, 1, 0.05, 'geometry');
+    this.addCheckbox(gMap, 'Показать изолинии рельефа (H)', 'showContours', 'render');
     this.addPresets(gMap);
     this.addSeedRow(gMap);
-    this.addRange(gMap, 'Ширина (клеток)', 'gridWidth', 60, 200, 5, 'geometry', true);
-    this.addRange(gMap, 'Высота (клеток)', 'gridHeight', 45, 160, 5, 'geometry', true);
+    this.addRange(gMap, 'Ширина (клеток)', 'gridWidth', 90, 280, 5, 'geometry', true);
+    this.addRange(gMap, 'Высота (клеток)', 'gridHeight', 60, 200, 5, 'geometry', true);
     this.addSelect(
       gMap,
       'Масштаб PNG (px/клетка)',
       'pxPerCell',
       [
-        { value: '48', label: '48 px (для огромных карт)' },
+        { value: '36', label: '36 px (для гигантских 220–280 кл.)' },
+        { value: '48', label: '48 px (для больших 170–220 кл.)' },
         { value: '56', label: '56 px (оптимум 135–175 кл.)' },
         { value: '64', label: '64 px (стандарт TTS)' },
         { value: '70', label: '70 px (детальный)' },
@@ -197,51 +253,44 @@ export class ControlsPanel {
     );
     this.addConfigActions(gMap);
 
-    // --- 2. Застройка и выбор зданий ---
-    const gLots = this.makeGroup('Застройка и выбор зданий', true);
+    // --- 2. Порт, море, гладкие реки (острова, притоки) и поля ---
+    const gEnv = this.makeGroup('Порт / море, реки и поля', true);
+    this.addSeaSideSelect(gEnv);
+    this.addRange(gEnv, 'Количество пирсов в гавани', 'pierCount', 1, 6, 1, 'geometry');
+    this.addRiverModeSelect(gEnv);
+    this.addRange(gEnv, 'Ширина русла реки', 'riverWidth', 2.8, 10.2, 0.2, 'geometry');
+    this.addRange(gEnv, 'Островов / проток (0–6)', 'riverSplits', 0, 6, 1, 'geometry');
+    this.addRange(gEnv, 'Количество притоков (0–5)', 'riverTributaries', 0, 5, 1, 'geometry');
+    this.addRange(gEnv, 'Количество изгибов', 'riverBends', 1, 6, 1, 'geometry');
+    this.addRange(gEnv, 'Сила изгибов (меандры)', 'riverCurviness', 0.05, 1.0, 0.05, 'geometry');
+    this.addRange(gEnv, 'Поворот реки (0 = авто)', 'riverAngle', -90, 90, 5, 'geometry');
+    this.addRange(gEnv, 'Макс. количество мостов', 'maxBridges', 0, 8, 1, 'geometry');
+    this.addCheckbox(gEnv, 'Поля и сады за стенами', 'hasFields', 'geometry');
+    this.addRange(gEnv, 'Плотность полей', 'fieldDensity', 0, 1, 0.05, 'geometry');
+
+    // --- 3. Замки (0–2, 6 форм) и многослойные укрепления ---
+    const gWall = this.makeGroup('Замки, стены (внутр./внеш.) и ров', true);
+    this.addCitadelCountSelect(gWall);
     this.addSelect(
-      gLots,
-      'Тип застройки кварталов',
-      'buildingMode',
+      gWall,
+      'Форма замков / цитаделей',
+      'citadelShape',
       [
-        { value: 'frontage', label: 'Фасадная вдоль улиц (с дворами)' },
-        { value: 'chaotic', label: 'Хаотичная (разные углы и проулки)' },
-        { value: 'dense_row', label: 'Плотная рядная (вплотную)' },
+        { value: 'mix', label: 'Микс (случайная форма)' },
+        { value: 'elongated', label: 'Вытянутый (горный / речной)' },
+        { value: 'l_shape', label: 'Г-образный (два крыла + двор)' },
+        { value: 'pentagon', label: 'Пятиугольная крепость' },
+        { value: 'hexagon', label: 'Шестиугольная цитадель' },
+        { value: 'organic', label: 'Органический холмовой детинец' },
+        { value: 'rectangle', label: 'Классический прямоугольник' },
       ],
       'geometry'
     );
-    this.addBuildingPicker(gLots);
-    this.addRange(gLots, 'Плотность застройки', 'buildingDensity', 0.35, 1, 0.05, 'geometry');
-    this.addRange(gLots, 'Мин. размер дома', 'minHouseSize', 4.5, 9, 0.5, 'geometry');
-    this.addRange(gLots, 'Макс. размер дома', 'maxHouseSize', 8.0, 14.5, 0.5, 'geometry');
-    this.addRange(gLots, 'Зазор между домами', 'buildingGap', 0.3, 2.2, 0.05, 'geometry');
-    this.addRange(gLots, 'Повёрнутые дома вдоль улиц', 'rotatedHouseRatio', 0, 1, 0.05, 'geometry');
-    this.addRange(gLots, 'Шанс Г-образных домов', 'lShapeChance', 0, 0.75, 0.05, 'geometry');
-    this.addCheckbox(gLots, 'Заборы внутренних дворов', 'courtyardFences', 'geometry');
-
-    // --- 3. Укрепления, ров и цитадель ---
-    const gWall = this.makeGroup('Укрепления, ров и цитадель', true);
+    this.addRange(gWall, 'Размер замков', 'citadelScale', 0.7, 1.35, 0.05, 'geometry');
     this.addWallTypeSelect(gWall);
     this.addSelect(
       gWall,
-      'Крепостной ров',
-      'moatType',
-      [
-        { value: 'none', label: 'Без рва' },
-        { value: 'water', label: 'Ров с водой + мосты' },
-        { value: 'dry', label: 'Сухой земляной ров с кольями' },
-      ],
-      'geometry'
-    );
-    this.addRange(gWall, 'Ширина рва', 'moatWidth', 2.0, 6.2, 0.2, 'geometry');
-    this.addRange(gWall, 'Отступ стен от края карты', 'wallMargin', 4, 20, 0.5, 'geometry');
-    this.addRange(gWall, 'Толщина стены', 'wallThickness', 1.4, 3.4, 0.2, 'geometry');
-    this.addRange(gWall, 'Неровность контура', 'wallJitter', 0, 1, 0.05, 'geometry');
-    this.addRange(gWall, 'Количество ворот', 'gateCount', 2, 4, 1, 'geometry');
-    this.addRange(gWall, 'Башен / бастионов', 'towerCount', 0, 18, 1, 'geometry');
-    this.addSelect(
-      gWall,
-      'Форма башен',
+      'Башни основной стены',
       'towerShape',
       [
         { value: 'mix', label: 'Микс (круглые на углах)' },
@@ -250,34 +299,100 @@ export class ControlsPanel {
       ],
       'geometry'
     );
-    this.addRange(gWall, 'Размер башен', 'towerRadius', 1.7, 3.4, 0.1, 'geometry');
-    this.addCheckbox(gWall, 'Внутренняя цитадель (замок)', 'hasCitadel', 'geometry');
-    this.addRange(gWall, 'Размер цитадели', 'citadelScale', 0.65, 1.35, 0.05, 'geometry');
-
-    // --- 4. Река, русла, мосты и поля ---
-    const gEnv = this.makeGroup('Река, русла, мосты и поля', true);
+    this.addInnerWallTypeSelect(gWall);
     this.addSelect(
-      gEnv,
-      'Река и русла',
-      'riverMode',
+      gWall,
+      'Башни внутренней стены',
+      'innerWallTowerShape',
       [
-        { value: 'island', label: 'Раздвоение на 2 русла + остров' },
-        { value: 'confluence', label: 'Слияние двух рек (приток)' },
-        { value: 'meander', label: 'Извилистое русло (меандры + косы)' },
-        { value: 'edge', label: 'Вдоль окраины города' },
-        { value: 'none', label: 'Без реки' },
+        { value: 'mix', label: 'Микс (круглые на углах)' },
+        { value: 'round', label: 'Только круглые' },
+        { value: 'square', label: 'Только квадратные' },
       ],
       'geometry'
     );
-    this.addRange(gEnv, 'Ширина русла', 'riverWidth', 3.0, 9.5, 0.2, 'geometry');
-    this.addRange(gEnv, 'Извилистость реки', 'riverCurviness', 0.1, 1.0, 0.05, 'geometry');
-    this.addRange(gEnv, 'Макс. количество мостов', 'maxBridges', 1, 8, 1, 'geometry');
-    this.addCheckbox(gEnv, 'Поля и сады за стенами', 'hasFields', 'geometry');
-    this.addRange(gEnv, 'Плотность полей', 'fieldDensity', 0, 1, 0.05, 'geometry');
+    this.addMoatTypeSelect(gWall);
+    this.addRange(gWall, 'Ширина рва', 'moatWidth', 2.2, 7.0, 0.2, 'geometry');
+    this.addRange(gWall, 'Плавность берегов рва', 'moatSmoothness', 0.5, 1, 0.05, 'geometry');
+    this.addSelect(
+      gWall,
+      'Передовая защита ЗА рвом',
+      'outerDefense',
+      [
+        { value: 'none', label: 'Нет (только ров и слободы)' },
+        { value: 'outer_palisade', label: 'Внешний частокол на валу' },
+        { value: 'outer_stone', label: 'Внешняя каменная стена (форбург)' },
+        { value: 'earthwork_stakes', label: 'Земляной вал с кольями / надолбами' },
+        { value: 'ravelins', label: 'Равелины Вобана (внутри рва + пушки)' },
+      ],
+      'geometry'
+    );
+    this.addSelect(
+      gWall,
+      'Башни внешней линии за рвом',
+      'outerDefenseTowerShape',
+      [
+        { value: 'wood', label: 'Деревянные сторожевые вышки' },
+        { value: 'round', label: 'Круглые каменные башни' },
+        { value: 'square', label: 'Квадратные каменные башни' },
+        { value: 'none', label: 'Без башен' },
+      ],
+      'geometry'
+    );
+    this.addRange(gWall, 'Отступ стен от края (под слободы)', 'wallMargin', 8, 28, 0.5, 'geometry');
+    this.addRange(gWall, 'Толщина основной стены', 'wallThickness', 1.4, 3.6, 0.2, 'geometry');
+    this.addRange(gWall, 'Неровность контура', 'wallJitter', 0, 1, 0.05, 'geometry');
+    this.addRange(gWall, 'Количество ворот', 'gateCount', 2, 4, 1, 'geometry');
+    this.addRange(gWall, 'Башен / бастионов', 'towerCount', 0, 18, 1, 'geometry');
+    this.addRange(gWall, 'Размер башен', 'towerRadius', 1.8, 3.6, 0.1, 'geometry');
+
+    // --- 4. Знаковые здания (счётчики, масштаб, особняк) и крыши ---
+    const gLots = this.makeGroup('Знаковые здания, особняки и крыши', true);
+    this.addSelect(
+      gLots,
+      'Отображение крыш / интерьеров (T)',
+      'roofMode',
+      [
+        { value: 'interiors_all', label: 'Открытые интерьеры всех зданий' },
+        { value: 'landmarks_open', label: 'Знаковые открыты, дома под крышами' },
+        { value: 'roofs_all', label: 'Все под крышами (замки/храмы уникальны)' },
+      ],
+      'render'
+    );
+    this.addSelect(
+      gLots,
+      'Где строить особняки знати',
+      'manorPlacement',
+      [
+        { value: 'inside', label: 'Только внутри городских стен' },
+        { value: 'outside', label: 'Снаружи за стенами (усадьба с аллеей)' },
+        { value: 'both', label: 'И внутри, и за стенами' },
+      ],
+      'geometry'
+    );
+    this.addRange(gLots, 'Масштаб знаковых зданий', 'landmarkScale', 0.72, 1.4, 0.05, 'geometry');
+    this.addLandmarkCounters(gLots);
+    this.addBackgroundBuildingPicker(gLots);
+    this.addSelect(
+      gLots,
+      'Тип фоновой застройки',
+      'buildingMode',
+      [
+        { value: 'frontage', label: 'Фасадная (бургажи вдоль улиц)' },
+        { value: 'chaotic', label: 'Хаотичная (разные углы и проулки)' },
+        { value: 'dense_row', label: 'Плотная рядная (вплотную)' },
+      ],
+      'geometry'
+    );
+    this.addRange(gLots, 'Плотность застройки', 'buildingDensity', 0.35, 1, 0.05, 'geometry');
+    this.addRange(gLots, 'Мин. размер дома', 'minHouseSize', 4.5, 9.5, 0.5, 'geometry');
+    this.addRange(gLots, 'Макс. размер дома', 'maxHouseSize', 8.5, 14.5, 0.5, 'geometry');
+    this.addRange(gLots, 'Зазор между домами', 'buildingGap', 0.3, 2.2, 0.05, 'geometry');
+    this.addRange(gLots, 'Шанс Г-образных домов', 'lShapeChance', 0, 0.75, 0.05, 'geometry');
+    this.addCheckbox(gLots, 'Заборы внутренних дворов', 'courtyardFences', 'geometry');
 
     // --- 5. Улицы и площади ---
     const gRoads = this.makeGroup('Улицы, переулки и площади', false);
-    this.addCheckbox(gRoads, 'Кольцевая дорога вдоль стен', 'hasRingRoad', 'geometry');
     this.addRange(gRoads, 'Ширина главных трактов', 'mainRoadWidth', 2.2, 5.0, 0.2, 'geometry');
     this.addRange(gRoads, 'Ширина обычных улиц', 'streetWidth', 1.4, 3.4, 0.1, 'geometry');
     this.addRange(gRoads, 'Ширина переулков', 'alleyWidth', 1.0, 2.2, 0.1, 'geometry');
@@ -300,20 +415,20 @@ export class ControlsPanel {
     this.addRange(gRoads, 'Размер площадей', 'plazaScale', 0.6, 1.35, 0.05, 'geometry');
     this.addRange(gRoads, 'Скругление площадей', 'roadSmoothing', 0, 1, 0.05, 'geometry');
 
-    // --- 6. Интерьеры, мебель и зелень ---
-    const gInt = this.makeGroup('Комнаты, мебель и зелень', false);
+    // --- 6. Интерьеры, мебель и живая среда ---
+    const gInt = this.makeGroup('Комнаты, мебель и живая среда', false);
     this.addRange(gInt, 'Дробление на комнаты', 'roomSplitDetail', 0, 1, 0.05, 'geometry');
     this.addRange(gInt, 'Доп. кольцевые двери', 'extraDoorChance', 0, 1, 0.05, 'geometry');
     this.addRange(gInt, 'Плотность мебели внутри', 'furnitureDensity', 0, 1, 0.05, 'geometry');
     this.addRange(gInt, 'Уличный декор и фонари', 'streetPropsDensity', 0, 1, 0.05, 'geometry');
-    this.addRange(gInt, 'Зелень (деревья, кусты, сады)', 'greeneryDensity', 0, 1, 0.05, 'geometry');
+    this.addRange(gInt, 'Зелень (деревья, кусты, огороды)', 'greeneryDensity', 0, 1, 0.05, 'geometry');
 
     // --- 7. Визуал, районы и сетка TTS ---
     const gVis = this.makeGroup('Визуал, районы и сетка D&D', true);
-    this.addCheckbox(gVis, 'Показать районы и коды локаций', 'showDistricts', 'render');
+    this.addCheckbox(gVis, 'Показать районы и коды локаций (D)', 'showDistricts', 'render');
     this.addRange(gVis, 'Интенсивность теней', 'shadowIntensity', 0, 1, 0.05, 'render');
     this.addRange(gVis, 'Детализация брусчатки', 'cobbleDetail', 0, 1, 0.05, 'render');
-    this.addCheckbox(gVis, 'Показывать сетку 5×5 фт', 'showGrid', 'grid');
+    this.addCheckbox(gVis, 'Показывать сетку 5×5 фт (G)', 'showGrid', 'grid');
     this.addRange(gVis, 'Прозрачность сетки', 'gridOpacity', 0.05, 0.55, 0.02, 'grid');
   }
 
@@ -332,55 +447,333 @@ export class ControlsPanel {
     return body;
   }
 
-  private addBuildingPicker(parent: HTMLElement): void {
+  private addCitadelCountSelect(parent: HTMLElement): void {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row';
+    const lbl = document.createElement('div');
+    lbl.className = 'ctrl-label';
+    lbl.innerHTML = '<span>Количество замков (цитаделей)</span>';
+
+    const select = document.createElement('select');
+    const opts = [
+      { value: '0', label: '0 — Без замка' },
+      { value: '1', label: '1 — Главный замок / Цитадель' },
+      { value: '2', label: '2 — Главный замок + малый форт на другом краю' },
+    ];
+    for (const o of opts) {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      opt.textContent = o.label;
+      select.appendChild(opt);
+    }
+
+    const syncVal = () => {
+      select.value = String(this.config.citadelCount);
+    };
+    syncVal();
+    this.updaters.push(syncVal);
+
+    select.addEventListener('change', () => {
+      const n = parseInt(select.value, 10);
+      this.config.citadelCount = n;
+      this.config.hasCitadel = n > 0;
+      this.config.enabledBuildings.castle = n > 0;
+      this.sync();
+      this.cb.onChange('geometry', false);
+    });
+
+    row.append(lbl, select);
+    parent.appendChild(row);
+  }
+
+  private addInnerWallTypeSelect(parent: HTMLElement): void {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row';
+    const lbl = document.createElement('div');
+    lbl.className = 'ctrl-label';
+    lbl.innerHTML = '<span>Внутренний пояс стен</span>';
+
+    const select = document.createElement('select');
+    const opts: { value: InnerWallType; label: string }[] = [
+      { value: 'none', label: 'Нет внутренней стены' },
+      { value: 'palisade', label: 'Деревянный частокол' },
+      { value: 'stone', label: 'Каменная внутренняя стена' },
+      { value: 'bastion', label: 'Бастионная внутренняя стена' },
+    ];
+    for (const o of opts) {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      opt.textContent = o.label;
+      select.appendChild(opt);
+    }
+
+    const syncVal = () => {
+      select.value = this.config.innerWallType;
+    };
+    syncVal();
+    this.updaters.push(syncVal);
+
+    select.addEventListener('change', () => {
+      const iw = select.value as InnerWallType;
+      this.config.innerWallType = iw;
+      this.config.hasInnerWall = iw !== 'none';
+      this.sync();
+      this.cb.onChange('geometry', false);
+    });
+
+    row.append(lbl, select);
+    parent.appendChild(row);
+  }
+
+  private addSeaSideSelect(parent: HTMLElement): void {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row';
+    const lbl = document.createElement('div');
+    lbl.className = 'ctrl-label';
+    lbl.innerHTML = '<span>Море и портовая гавань (пирсы + корабли)</span>';
+
+    const select = document.createElement('select');
+    const opts: { value: SeaSide; label: string }[] = [
+      { value: 'none', label: 'Сухопутный город (без моря)' },
+      { value: 'south', label: 'Порт на юге (море внизу карты)' },
+      { value: 'north', label: 'Порт на севере (море сверху)' },
+      { value: 'east', label: 'Порт на востоке (море справа)' },
+      { value: 'west', label: 'Порт на западе (море слева)' },
+    ];
+    for (const o of opts) {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      opt.textContent = o.label;
+      select.appendChild(opt);
+    }
+
+    const syncVal = () => {
+      select.value = this.config.seaSide;
+    };
+    syncVal();
+    this.updaters.push(syncVal);
+
+    select.addEventListener('change', () => {
+      const ss = select.value as SeaSide;
+      this.config.seaSide = ss;
+      if (ss !== 'none' && this.config.moatType === 'dry') {
+        this.config.moatType = 'water';
+      } else if (ss === 'none' && this.config.riverMode === 'none' && this.config.moatType === 'water') {
+        this.config.moatType = 'dry';
+      }
+      this.sync();
+      this.cb.onChange('geometry', false);
+    });
+
+    row.append(lbl, select);
+    parent.appendChild(row);
+  }
+
+  private addMoatTypeSelect(parent: HTMLElement): void {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row';
+    const lbl = document.createElement('div');
+    lbl.className = 'ctrl-label';
+    lbl.innerHTML = '<span>Крепостной ров (связан с водой)</span>';
+
+    const select = document.createElement('select');
+    const opts: { value: MoatType; label: string }[] = [
+      { value: 'none', label: 'Без рва' },
+      { value: 'water', label: 'Водный ров (сливается с рекой / морем)' },
+      { value: 'dry', label: 'Сухой ров с кольями (без реки и моря)' },
+    ];
+    for (const o of opts) {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      opt.textContent = o.label;
+      select.appendChild(opt);
+    }
+
+    const syncVal = () => {
+      select.value = this.config.moatType;
+    };
+    syncVal();
+    this.updaters.push(syncVal);
+
+    select.addEventListener('change', () => {
+      const mt = select.value as MoatType;
+      this.config.moatType = mt;
+      if (mt === 'water' && this.config.riverMode === 'none' && this.config.seaSide === 'none') {
+        this.config.riverMode = 'edge';
+      } else if (mt === 'dry') {
+        this.config.riverMode = 'none';
+        this.config.seaSide = 'none';
+      }
+      this.sync();
+      this.cb.onChange('geometry', false);
+    });
+
+    row.append(lbl, select);
+    parent.appendChild(row);
+  }
+
+  private addRiverModeSelect(parent: HTMLElement): void {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row';
+    const lbl = document.createElement('div');
+    lbl.className = 'ctrl-label';
+    lbl.innerHTML = '<span>Положение реки</span>';
+
+    const select = document.createElement('select');
+    const opts: { value: RiverMode; label: string }[] = [
+      { value: 'through', label: 'Через город (набережные + мосты)' },
+      { value: 'edge', label: 'Вдоль города (ров уходит в реку)' },
+      { value: 'none', label: 'Без реки' },
+    ];
+    for (const o of opts) {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      opt.textContent = o.label;
+      select.appendChild(opt);
+    }
+
+    const syncVal = () => {
+      select.value = this.config.riverMode;
+    };
+    syncVal();
+    this.updaters.push(syncVal);
+
+    select.addEventListener('change', () => {
+      const rm = select.value as RiverMode;
+      this.config.riverMode = rm;
+      if (rm === 'none' && this.config.seaSide === 'none' && this.config.moatType === 'water') {
+        this.config.moatType = 'dry';
+      } else if (rm !== 'none' && this.config.moatType === 'dry') {
+        this.config.moatType = 'water';
+      }
+      this.sync();
+      this.cb.onChange('geometry', false);
+    });
+
+    row.append(lbl, select);
+    parent.appendChild(row);
+  }
+
+  private addLandmarkCounters(parent: HTMLElement): void {
     const wrap = document.createElement('div');
     wrap.className = 'ctrl-row';
 
     const header = document.createElement('div');
     header.className = 'ctrl-label';
-    header.innerHTML = '<span>Какие здания строить</span>';
+    header.innerHTML = '<span>Кол-во знаковых зданий (0–6 шт.)</span>';
 
     const quick = document.createElement('div');
     quick.className = 'preset-row';
 
-    const btnAll = document.createElement('button');
-    btnAll.textContent = 'Все';
-    btnAll.addEventListener('click', () => {
-      for (const b of BUILDING_LABELS) this.config.enabledBuildings[b.key] = true;
-      this.config.hasCitadel = true;
-      this.sync();
-      this.cb.onChange('geometry', false);
-    });
-
-    const btnHousesOnly = document.createElement('button');
-    btnHousesOnly.textContent = 'Только дома';
-    btnHousesOnly.addEventListener('click', () => {
-      for (const b of BUILDING_LABELS) {
-        this.config.enabledBuildings[b.key] = b.key === 'house';
+    const btnStd = document.createElement('button');
+    btnStd.textContent = 'Стандарт';
+    btnStd.addEventListener('click', () => {
+      Object.assign(this.config.landmarkCounts, DEFAULT_LANDMARK_COUNTS);
+      for (const item of LANDMARK_COUNTER_LABELS) {
+        this.config.enabledBuildings[item.key] = this.config.landmarkCounts[item.key] > 0;
       }
-      this.config.hasCitadel = false;
       this.sync();
       this.cb.onChange('geometry', false);
     });
 
-    const btnTrade = document.createElement('button');
-    btnTrade.textContent = 'Торговый';
-    btnTrade.addEventListener('click', () => {
-      const set = new Set<BuildingType>(['house', 'shop', 'tavern', 'warehouse', 'stables', 'townhall']);
-      for (const b of BUILDING_LABELS) {
-        this.config.enabledBuildings[b.key] = set.has(b.key);
+    const btnRich = document.createElement('button');
+    btnRich.textContent = 'Столица';
+    btnRich.addEventListener('click', () => {
+      Object.assign(this.config.landmarkCounts, {
+        townhall: 1,
+        temple: 2,
+        tavern: 3,
+        stables: 2,
+        smithy: 2,
+        barracks: 2,
+        manor: 3,
+      });
+      for (const item of LANDMARK_COUNTER_LABELS) {
+        this.config.enabledBuildings[item.key] = true;
       }
-      this.config.hasCitadel = false;
       this.sync();
       this.cb.onChange('geometry', false);
     });
 
-    quick.append(btnAll, btnHousesOnly, btnTrade);
+    const btnZero = document.createElement('button');
+    btnZero.textContent = 'Обнулить';
+    btnZero.addEventListener('click', () => {
+      for (const item of LANDMARK_COUNTER_LABELS) {
+        this.config.landmarkCounts[item.key] = 0;
+        this.config.enabledBuildings[item.key] = false;
+      }
+      this.sync();
+      this.cb.onChange('geometry', false);
+    });
+
+    quick.append(btnStd, btnRich, btnZero);
+
+    const list = document.createElement('div');
+    list.className = 'counter-list';
+
+    for (const item of LANDMARK_COUNTER_LABELS) {
+      const row = document.createElement('div');
+      row.className = 'counter-row';
+
+      const name = document.createElement('span');
+      name.textContent = item.label;
+
+      const stepper = document.createElement('div');
+      stepper.className = 'stepper';
+
+      const btnMinus = document.createElement('button');
+      btnMinus.textContent = '−';
+
+      const valSpan = document.createElement('strong');
+
+      const btnPlus = document.createElement('button');
+      btnPlus.textContent = '+';
+
+      const syncRow = () => {
+        const v = this.config.landmarkCounts[item.key] ?? 0;
+        valSpan.textContent = String(v);
+        row.classList.toggle('dim', v === 0);
+      };
+      syncRow();
+      this.updaters.push(syncRow);
+
+      btnMinus.addEventListener('click', () => {
+        const next = Math.max(0, (this.config.landmarkCounts[item.key] ?? 0) - 1);
+        this.config.landmarkCounts[item.key] = next;
+        this.config.enabledBuildings[item.key] = next > 0;
+        syncRow();
+        this.cb.onChange('geometry', false);
+      });
+
+      btnPlus.addEventListener('click', () => {
+        const next = Math.min(6, (this.config.landmarkCounts[item.key] ?? 0) + 1);
+        this.config.landmarkCounts[item.key] = next;
+        this.config.enabledBuildings[item.key] = next > 0;
+        syncRow();
+        this.cb.onChange('geometry', false);
+      });
+
+      stepper.append(btnMinus, valSpan, btnPlus);
+      row.append(name, stepper);
+      list.appendChild(row);
+    }
+
+    wrap.append(header, quick, list);
+    parent.appendChild(wrap);
+  }
+
+  private addBackgroundBuildingPicker(parent: HTMLElement): void {
+    const wrap = document.createElement('div');
+    wrap.className = 'ctrl-row';
+
+    const header = document.createElement('div');
+    header.className = 'ctrl-label';
+    header.innerHTML = '<span>Фоновая застройка и замки</span>';
 
     const grid = document.createElement('div');
     grid.className = 'building-grid';
 
-    for (const item of BUILDING_LABELS) {
+    for (const item of BACKGROUND_BUILDING_LABELS) {
       const chip = document.createElement('label');
       chip.className = 'building-chip';
 
@@ -400,6 +793,7 @@ export class ControlsPanel {
         this.config.enabledBuildings[item.key] = cb.checked;
         if (item.key === 'castle') {
           this.config.hasCitadel = cb.checked;
+          this.config.citadelCount = cb.checked ? Math.max(1, this.config.citadelCount) : 0;
           this.sync();
         }
         this.cb.onChange('geometry', false);
@@ -409,7 +803,7 @@ export class ControlsPanel {
       grid.appendChild(chip);
     }
 
-    wrap.append(header, quick, grid);
+    wrap.append(header, grid);
     parent.appendChild(wrap);
   }
 
@@ -422,10 +816,10 @@ export class ControlsPanel {
 
     const select = document.createElement('select');
     const opts: { value: CityScale; label: string }[] = [
-      { value: 'village', label: 'Деревня / Острог (90×60)' },
-      { value: 'small', label: 'Малый город (115×72)' },
-      { value: 'large', label: 'Большой город (145×90)' },
-      { value: 'huge', label: 'Огромная крепость (175×105)' },
+      { value: 'village', label: 'Деревня / Острог (145×98)' },
+      { value: 'small', label: 'Малый город (180×122)' },
+      { value: 'large', label: 'Большой город (215×145)' },
+      { value: 'huge', label: 'Огромный порт-крепость (265×175)' },
     ];
     for (const o of opts) {
       const opt = document.createElement('option');
@@ -443,6 +837,7 @@ export class ControlsPanel {
     select.addEventListener('change', () => {
       const sc = select.value as CityScale;
       Object.assign(this.config, SCALE_PROFILES[sc]);
+      this.config.enabledBuildings.castle = this.config.citadelCount > 0;
       this.sync();
       this.cb.onChange('geometry', true);
     });
@@ -456,7 +851,7 @@ export class ControlsPanel {
     row.className = 'ctrl-row';
     const lbl = document.createElement('div');
     lbl.className = 'ctrl-label';
-    lbl.innerHTML = '<span>Тип городских стен</span>';
+    lbl.innerHTML = '<span>Тип основных стен</span>';
 
     const select = document.createElement('select');
     const opts: { value: WallType; label: string }[] = [
@@ -618,10 +1013,6 @@ export class ControlsPanel {
 
     input.addEventListener('change', () => {
       (this.config as unknown as Record<string, boolean>)[key] = input.checked;
-      if (key === 'hasCitadel') {
-        this.config.enabledBuildings.castle = input.checked;
-        this.sync();
-      }
       this.cb.onChange(kind, false);
     });
 
@@ -679,6 +1070,7 @@ export class ControlsPanel {
       Object.assign(this.config, DEFAULT_CONFIG, {
         seed: keepSeed,
         enabledBuildings: { ...DEFAULT_ENABLED_BUILDINGS },
+        landmarkCounts: { ...DEFAULT_LANDMARK_COUNTS },
       });
       this.sync();
       this.cb.onChange('geometry', true);
@@ -714,8 +1106,14 @@ export class ControlsPanel {
               ...DEFAULT_ENABLED_BUILDINGS,
               ...(parsed.enabledBuildings ?? {}),
             },
+            landmarkCounts: {
+              ...DEFAULT_LANDMARK_COUNTS,
+              ...(parsed.landmarkCounts ?? {}),
+            },
           });
           this.config.hasWalls = this.config.wallType !== 'none';
+          this.config.hasInnerWall = this.config.innerWallType !== 'none';
+          this.config.hasCitadel = this.config.citadelCount > 0;
           this.sync();
           this.cb.onChange('geometry', true);
         } catch {

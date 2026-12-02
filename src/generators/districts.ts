@@ -58,7 +58,6 @@ export function generateDistricts(
 
   const districts: District[] = [];
   const usedCodes = new Set<string>();
-  const minSep = Math.min(b.w, b.h) * 0.28;
 
   const pushDistrict = (type: DistrictType, preferred: Vec2) => {
     const pool = TEMPLATES[type];
@@ -68,31 +67,16 @@ export function generateDistricts(
       code = `${code}${districts.length + 1}`;
     }
     usedCodes.add(code);
-
-    // Разводим центры районов, чтобы подписи не наползали друг на друга
-    let pos = { ...preferred };
-    for (let iter = 0; iter < 12; iter++) {
-      let moved = false;
-      for (const other of districts) {
-        const d = dist(pos, other.center);
-        if (d < minSep) {
-          const dx = d > 0.1 ? (pos.x - other.center.x) / d : 1;
-          const dy = d > 0.1 ? (pos.y - other.center.y) / d : 0;
-          pos.x = clamp(pos.x + dx * (minSep - d + 2), b.minX + b.w * 0.16, b.maxX - b.w * 0.16);
-          pos.y = clamp(pos.y + dy * (minSep - d + 2), b.minY + b.h * 0.18, b.maxY - b.h * 0.18);
-          moved = true;
-        }
-      }
-      if (!moved) break;
-    }
-
     districts.push({
       id: `dist_${districts.length}`,
       code,
       name: tpl.name,
       type: tpl.type,
       wealth: tpl.wealth,
-      center: pos,
+      center: {
+        x: clamp(preferred.x, b.minX + b.w * 0.18, b.maxX - b.w * 0.18),
+        y: clamp(preferred.y, b.minY + b.h * 0.18, b.maxY - b.h * 0.18),
+      },
       color: tpl.color,
     });
   };
@@ -120,11 +104,54 @@ export function generateDistricts(
     } else {
       const a = startAngle + (i / typesOrder.length) * Math.PI * 2;
       center = {
-        x: cx + Math.cos(a) * b.w * 0.33,
-        y: cy + Math.sin(a) * b.h * 0.33,
+        x: cx + Math.cos(a) * b.w * 0.34,
+        y: cy + Math.sin(a) * b.h * 0.34,
       };
     }
     pushDistrict(t, center);
+  }
+
+  // Жёсткое расталкивание центров районов, чтобы широкие плашки названий НИКОГДА не перекрывались
+  const minDx = Math.max(26, b.w * 0.25);
+  const minDy = Math.max(10, b.h * 0.16);
+  const padX = b.w * 0.16;
+  const padY = b.h * 0.15;
+
+  for (let iter = 0; iter < 30; iter++) {
+    let anyPush = false;
+    for (let i = 0; i < districts.length; i++) {
+      for (let j = i + 1; j < districts.length; j++) {
+        const a = districts[i].center;
+        const c = districts[j].center;
+        const dx = c.x - a.x;
+        const dy = c.y - a.y;
+        const absX = Math.abs(dx);
+        const absY = Math.abs(dy);
+
+        if (absX < minDx && absY < minDy) {
+          anyPush = true;
+          const penX = minDx - absX;
+          const penY = minDy - absY;
+          // Разводим вдоль той оси, где меньше перекрытие (быстрее расходится по вертикали!)
+          if (penY * 1.4 <= penX) {
+            const sy = dy >= 0 ? 1 : -1;
+            const shift = penY * 0.55 + 0.5;
+            a.y -= sy * shift;
+            c.y += sy * shift;
+          } else {
+            const sx = dx >= 0 ? 1 : -1;
+            const shift = penX * 0.55 + 0.5;
+            a.x -= sx * shift;
+            c.x += sx * shift;
+          }
+          a.x = clamp(a.x, b.minX + padX, b.maxX - padX);
+          a.y = clamp(a.y, b.minY + padY, b.maxY - padY);
+          c.x = clamp(c.x, b.minX + padX, b.maxX - padX);
+          c.y = clamp(c.y, b.minY + padY, b.maxY - padY);
+        }
+      }
+    }
+    if (!anyPush) break;
   }
 
   return districts;

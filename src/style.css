@@ -34,8 +34,8 @@ body,
 }
 
 #sidebar {
-  width: 345px;
-  min-width: 345px;
+  width: 350px;
+  min-width: 350px;
   height: 100%;
   background: var(--panel);
   border-right: 1px solid var(--border);
@@ -167,8 +167,53 @@ select {
 
 .preset-row {
   display: flex;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
+}
+
+.counter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.counter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.counter-row.dim {
+  opacity: 0.55;
+}
+
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stepper button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  line-height: 1;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.stepper strong {
+  min-width: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 
 .building-grid {
@@ -207,8 +252,8 @@ button {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 5px;
-  padding: 6px 9px;
-  font-size: 12px;
+  padding: 6px 8px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.12s ease;
