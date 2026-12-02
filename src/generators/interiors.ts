@@ -36,6 +36,7 @@ import type {
   LocationCategory,
   LocationMeta,
   Polygon,
+  ResidentialTier,
   Room,
   RoomRole,
   Segment,
@@ -65,10 +66,19 @@ const TITLES: Record<BuildingType, string[]> = {
   smithy: ['Кузница', 'Оружейная мастерская', 'Подковный двор'],
   stables: ['Конюшни', 'Почтовый двор', 'Конный ряд'],
   barracks: ['Казармы стражи', 'Караульный дом'],
-  warehouse: ['Склад гильдии', 'Амбар', 'Товарный пакгауз'],
+  warehouse: ['Портовый склад', 'Склад гильдии', 'Амбар', 'Товарный пакгауз'],
   manor: ['Поместье знати', 'Усадьба патриция', 'Особняк советника', 'Вилла лорда'],
   house: ['Жилой дом'],
 };
+
+function houseTitleByTier(tier: ResidentialTier, districtType: District['type'], rng: RNG): string {
+  if (tier === 'slum') return rng.pick(['Лачуга бедняка', 'Тесная изба', 'Хижина', 'Бедный дом']);
+  if (tier === 'noble') return rng.pick(['Дом дворянина', 'Богатый дом', 'Городская усадьба']);
+  if (tier === 'merchant') return rng.pick(['Дом купца', 'Зажиточный дом', 'Дом гильдейца']);
+  if (districtType === 'craft') return rng.pick(['Дом ремесленника', 'Мастерская с жильём', 'Дом мастера']);
+  if (districtType === 'harbor') return rng.pick(['Дом моряка', 'Дом лоцмана', 'Дом плотника']);
+  return rng.pick(['Дом горожанина', 'Жилой дом', 'Семейный дом']);
+}
 
 function bspSplit(
   box: RectBox,
@@ -76,12 +86,13 @@ function bspSplit(
   maxRoomDim: number,
   keepMainHall: boolean,
   depth: number,
+  maxDepth: number,
   rng: RNG,
   out: RectBox[]
 ): void {
   const canX = box.w >= minRoomDim * 2;
   const canY = box.h >= minRoomDim * 2;
-  if (!canX && !canY) {
+  if ((!canX && !canY) || depth >= maxDepth) {
     out.push(box);
     return;
   }
@@ -89,7 +100,7 @@ function bspSplit(
   if (keepMainHall && depth === 0) {
     const splitX = box.w >= box.h;
     if (splitX && canX) {
-      const hallW = Math.round(box.w * rng.range(0.58, 0.72) * 2) / 2;
+      const hallW = Math.round(box.w * rng.range(0.55, 0.68) * 2) / 2;
       const sideW = box.w - hallW;
       if (sideW >= minRoomDim) {
         out.push({ x: box.x, y: box.y, w: hallW, h: box.h });
@@ -99,13 +110,14 @@ function bspSplit(
           maxRoomDim,
           false,
           depth + 1,
+          maxDepth,
           rng,
           out
         );
         return;
       }
     } else if (!splitX && canY) {
-      const hallH = Math.round(box.h * rng.range(0.58, 0.72) * 2) / 2;
+      const hallH = Math.round(box.h * rng.range(0.55, 0.68) * 2) / 2;
       const sideH = box.h - hallH;
       if (sideH >= minRoomDim) {
         out.push({ x: box.x, y: box.y, w: box.w, h: hallH });
@@ -115,6 +127,7 @@ function bspSplit(
           maxRoomDim,
           false,
           depth + 1,
+          maxDepth,
           rng,
           out
         );
@@ -124,7 +137,7 @@ function bspSplit(
   }
 
   const mustSplit = box.w > maxRoomDim || box.h > maxRoomDim;
-  if (!mustSplit && depth >= 2 && rng.chance(0.45)) {
+  if (!mustSplit && depth >= 2 && rng.chance(0.4)) {
     out.push(box);
     return;
   }
@@ -148,6 +161,7 @@ function bspSplit(
       maxRoomDim,
       false,
       depth + 1,
+      maxDepth,
       rng,
       out
     );
@@ -157,6 +171,7 @@ function bspSplit(
       maxRoomDim,
       false,
       depth + 1,
+      maxDepth,
       rng,
       out
     );
@@ -168,6 +183,7 @@ function bspSplit(
       maxRoomDim,
       false,
       depth + 1,
+      maxDepth,
       rng,
       out
     );
@@ -177,6 +193,7 @@ function bspSplit(
       maxRoomDim,
       false,
       depth + 1,
+      maxDepth,
       rng,
       out
     );
@@ -218,63 +235,157 @@ function findBestSharedWall(polyA: Polygon, polyB: Polygon): Segment | null {
   return best;
 }
 
-function pickFloorMaterial(role: RoomRole, type: BuildingType, rng: RNG): FloorMaterial {
+function pickFloorMaterial(
+  role: RoomRole,
+  type: BuildingType,
+  tier: ResidentialTier,
+  rng: RNG
+): FloorMaterial {
   if (role === 'throne' || role === 'sanctuary' || role === 'council') return 'stone_tile';
-  if (role === 'armory' || role === 'forge' || role === 'washroom') return 'stone_tile';
+  if (role === 'armory' || role === 'forge' || role === 'washroom' || role === 'bathroom') {
+    return 'stone_tile';
+  }
   if (role === 'stall_bay') return 'dirt';
   if (role === 'rotunda') return 'warm_tile';
+  if (role === 'kitchen') return 'warm_tile';
+  if (role === 'workshop') return 'wood_dark';
+  if (tier === 'slum') return rng.chance(0.45) ? 'dirt' : 'wood_dark';
   if (type === 'castle') return rng.chance(0.7) ? 'stone_tile' : 'wood_dark';
   if (type === 'temple' || type === 'townhall') return 'stone_tile';
   if (role === 'tavern_main') return 'wood_dark';
   if (role === 'tavern_lounge') return 'wood_light';
-  if (role === 'kitchen') return 'warm_tile';
   if (role === 'shop') return rng.chance(0.6) ? 'wood_light' : 'warm_tile';
   if (role === 'storage') return rng.chance(0.6) ? 'stone_tile' : 'dirt';
   if (role === 'barracks') return 'wood_dark';
+  if (role === 'living_room') return tier === 'noble' ? 'warm_tile' : 'wood_light';
   if (role === 'bedroom' || role === 'vestry') return rng.chance(0.75) ? 'wood_light' : 'wood_dark';
   if (type === 'manor') return rng.pick(['wood_light', 'warm_tile', 'stone_tile']);
   return rng.pick(['wood_light', 'wood_dark', 'warm_tile']);
 }
 
-function assignRole(
-  index: number,
-  entranceRoomIdx: number,
-  largestRoomIdx: number,
-  area: number,
+/**
+ * СОЦИАЛЬНО-ФУНКЦИОНАЛЬНОЕ ЗОНИРОВАНИЕ КОМНАТ (вместо случайного набора коробок!):
+ * - Нищий дом (`slum`): 1 общая комната «6 в 1» (очаг, спальное место, стол, сундук), туалет на улице.
+ * - Обычный дом / ремесленник (`common`): гостиная (или мастерская в ремесленном районе) + кухня + спальня.
+ * - Купеческий дом (`merchant`): гостиная + кухня + спальни + внутренняя ванная (если >= 4 комнат).
+ * - Богатый дом (`noble`): парадная гостиная + кухня + спальни + ОБЯЗАТЕЛЬНАЯ внутренняя ванная (`bathroom`)!
+ */
+function assignCoherentRoles(
+  roomPolys: Polygon[],
+  entranceIdx: number,
   type: BuildingType,
+  tier: ResidentialTier,
+  district: District,
   rng: RNG
-): RoomRole {
-  if (type === 'castle') {
-    if (index === largestRoomIdx) return 'throne';
-    if (index === entranceRoomIdx) return 'hall';
-    return rng.pick(['armory', 'barracks', 'bedroom', 'kitchen', 'storage']);
-  }
-  if (type === 'temple') return 'sanctuary';
-  if (type === 'stables') return 'stall_bay';
-  if (type === 'smithy') return index === entranceRoomIdx ? 'forge' : 'storage';
-  if (type === 'townhall') {
-    if (index === largestRoomIdx || index === entranceRoomIdx) return 'council';
-    return rng.pick(['hall', 'storage']);
-  }
-  if (index === entranceRoomIdx) {
-    if (type === 'tavern') return 'tavern_main';
-    if (type === 'shop') return 'shop';
-    if (type === 'barracks') return 'barracks';
-    if (type === 'warehouse') return 'storage';
-    return 'hall';
-  }
-  if (type === 'tavern') return area > 13 ? rng.pick(['kitchen', 'bedroom']) : 'storage';
-  if (type === 'warehouse') return 'storage';
-  if (type === 'barracks') return area > 12 ? 'barracks' : 'armory';
-  if (type === 'shop') return rng.pick(['storage', 'bedroom', 'kitchen']);
-  if (type === 'manor') return rng.pick(['bedroom', 'hall', 'kitchen', 'bedroom']);
+): RoomRole[] {
+  const n = roomPolys.length;
+  const roles: RoomRole[] = new Array(n).fill('bedroom');
+  const areas = roomPolys.map((p) => polyArea(p));
 
-  if (area < 9.5) return rng.chance(0.55) ? 'storage' : 'kitchen';
-  return rng.pick(['bedroom', 'bedroom', 'kitchen', 'hall']);
+  const nonEntranceSortedSmall = areas
+    .map((a, idx) => ({ a, idx }))
+    .filter((x) => x.idx !== entranceIdx)
+    .sort((a, b) => a.a - b.a);
+
+  const nonEntranceSortedBig = nonEntranceSortedSmall.slice().reverse();
+
+  if (type === 'warehouse') {
+    for (let i = 0; i < n; i++) roles[i] = 'storage';
+    return roles;
+  }
+
+  if (type === 'shop') {
+    roles[entranceIdx] = 'shop';
+    if (nonEntranceSortedSmall.length === 1) {
+      roles[nonEntranceSortedSmall[0].idx] = 'storage';
+    } else if (nonEntranceSortedSmall.length >= 2) {
+      // В магазине: зал лавки спереди + склад + жилая комната/кухня торговца сзади
+      roles[nonEntranceSortedSmall[0].idx] = 'storage';
+      roles[nonEntranceSortedBig[0].idx] = 'bedroom';
+      for (const rem of nonEntranceSortedSmall.slice(1)) {
+        if (rem.idx !== nonEntranceSortedBig[0].idx) {
+          roles[rem.idx] = 'kitchen';
+        }
+      }
+    }
+    return roles;
+  }
+
+  if (type === 'house') {
+    // 1-комнатный дом: лачуга «6 в 1» (для бедняков) или уютная студия (для горожан)
+    if (tier === 'slum' || n === 1) {
+      for (let i = 0; i < n; i++) roles[i] = i === entranceIdx ? 'hall' : 'bedroom';
+      return roles;
+    }
+
+    // Входная комната: гостиная (или мастерская в ремесленном районе)
+    roles[entranceIdx] =
+      district.type === 'craft' && tier === 'common' && rng.chance(0.55)
+        ? 'workshop'
+        : 'living_room';
+
+    // Сортируем оставшиеся комнаты от самой маленькой к самой большой
+    const pool = nonEntranceSortedSmall.map((x) => x.idx);
+
+    // ЖЁСТКАЯ ИЕРАРХИЯ ЖИЛЬЯ: СПАЛЬНЯ ВСЕГДА ПЕРВЕЕ ВАННОЙ!
+    // 1. Самую большую не-входную комнату ВСЕГДА отдаём под главную спальню!
+    if (pool.length >= 1) {
+      const masterBedIdx = pool.pop()!;
+      roles[masterBedIdx] = 'bedroom';
+    }
+
+    // 2. Если осталась 1+ комната -> полноценная КУХНЯ!
+    if (pool.length >= 1) {
+      const kitchenIdx = pool.length === 1 ? pool.pop()! : pool.shift()!;
+      roles[kitchenIdx] = 'kitchen';
+    }
+
+    // 3. Если комнат >= 4 (в пуле ещё есть место) и дом богатый/купеческий -> отдельная ВНУТРЕННЯЯ ВАННАЯ!
+    if (pool.length >= 1 && (tier === 'noble' || tier === 'merchant')) {
+      const bathIdx = pool.shift()!;
+      roles[bathIdx] = 'bathroom';
+    }
+
+    // 4. Все оставшиеся комнаты -> дополнительные спальни (или 1 кладовая, если комнат >= 5)
+    for (let i = 0; i < pool.length; i++) {
+      if (i === pool.length - 1 && pool.length >= 2 && tier !== 'noble') {
+        roles[pool[i]] = 'storage';
+      } else {
+        roles[pool[i]] = 'bedroom';
+      }
+    }
+    return roles;
+  }
+
+  // Прочие не-авторские здания (фолбэк)
+  roles[entranceIdx] =
+    type === 'tavern'
+      ? 'tavern_main'
+      : type === 'barracks'
+        ? 'barracks'
+        : type === 'smithy'
+          ? 'forge'
+          : type === 'stables'
+            ? 'stall_bay'
+            : type === 'temple'
+              ? 'sanctuary'
+              : type === 'townhall'
+                ? 'council'
+                : 'living_room';
+
+  for (const { idx } of nonEntranceSortedSmall) {
+    if (type === 'barracks') roles[idx] = 'armory';
+    else if (type === 'smithy') roles[idx] = 'storage';
+    else if (type === 'townhall') roles[idx] = 'storage';
+    else roles[idx] = 'bedroom';
+  }
+
+  return roles;
 }
 
 function buildLocationMeta(
   type: BuildingType,
+  tier: ResidentialTier,
   district: District,
   locationNum: number,
   rng: RNG
@@ -305,10 +416,15 @@ function buildLocationMeta(
     category = rng.chance(0.35) ? 'hidden' : 'common';
   }
 
+  const title =
+    type === 'house'
+      ? houseTitleByTier(tier, district.type, rng)
+      : rng.pick(TITLES[type]);
+
   return {
     category,
     code: `${district.code}${locationNum}`,
-    title: rng.pick(TITLES[type]),
+    title,
     districtId: district.id,
   };
 }
@@ -324,6 +440,20 @@ export function generateBuildingInterior(
 ): Building {
   const origin = polyCentroid(lot.footprint);
   const rot = lot.rotation;
+  const footprintArea = polyArea(lot.footprint);
+  let tier: ResidentialTier =
+    lot.residentialTier ??
+    (district.type === 'slums'
+      ? 'slum'
+      : district.type === 'noble'
+        ? 'noble'
+        : district.type === 'market'
+          ? 'merchant'
+          : 'common');
+  // Маленький домик (< 23 кл.) даже в знатном районе — это флигель/дом слуг, а не «Богатый дом» на 1 комнату!
+  if (lot.type === 'house' && footprintArea < 23 && (tier === 'noble' || tier === 'merchant')) {
+    tier = 'common';
+  }
 
   const toLocal = (p: Vec2): Vec2 => (rot === 0 ? p : rotateAround(p, origin, -rot));
   const toWorld = (p: Vec2): Vec2 => (rot === 0 ? p : rotateAround(p, origin, rot));
@@ -346,15 +476,25 @@ export function generateBuildingInterior(
         authoredMaterials.push(ar.floorMaterial);
       }
     }
+  } else if (lot.type === 'house' && tier === 'slum' && polyArea(localFootprint) < 34) {
+    // Нищая лачуга: оставляем ОДНУ общую комнату «6 в 1» без лишних перегородок!
+    roomPolys = [localFootprint];
   } else {
     const snapX = rot === 0 ? Math.floor(b.minX) : b.minX;
     const snapY = rot === 0 ? Math.floor(b.minY) : b.minY;
     const snapW = rot === 0 ? Math.ceil(b.maxX) - snapX : b.w;
     const snapH = rot === 0 ? Math.ceil(b.maxY) - snapY : b.h;
 
-    const minRoomDim = clamp(4.0 - config.roomSplitDetail * 1.2, 2.7, 4.2);
-    const maxRoomDim = clamp(8.2 - config.roomSplitDetail * 2.8, 4.8, 8.6);
-    const keepMainHall = lot.type === 'shop' || lot.type === 'warehouse' || lot.type === 'tavern';
+    // Богатые и купеческие дома дробятся сильнее (чтобы гарантированно были гостиная, кухня, ванная и спальни!)
+    const richBonus = tier === 'noble' ? 0.72 : tier === 'merchant' ? 0.42 : 0.1;
+    const minRoomDim = clamp(3.7 - config.roomSplitDetail * 1.1 - richBonus, 2.15, 3.8);
+    const maxRoomDim = clamp(7.2 - config.roomSplitDetail * 2.4 - richBonus * 1.6, 3.8, 7.6);
+    const maxDepth = tier === 'noble' ? 4 : tier === 'slum' ? 1 : 3;
+    const keepMainHall =
+      lot.type === 'shop' ||
+      lot.type === 'warehouse' ||
+      lot.type === 'tavern' ||
+      (lot.type === 'house' && (tier === 'noble' || tier === 'merchant'));
 
     const rawRects: RectBox[] = [];
     bspSplit(
@@ -363,6 +503,7 @@ export function generateBuildingInterior(
       maxRoomDim,
       keepMainHall,
       0,
+      maxDepth,
       rng,
       rawRects
     );
@@ -374,7 +515,7 @@ export function generateBuildingInterior(
       }
     }
 
-    const minRoomArea = 6.0;
+    const minRoomArea = tier === 'noble' ? 4.2 : tier === 'merchant' ? 4.6 : 5.2;
     for (let guard = 0; guard < 20 && roomPolys.length > 1; guard++) {
       const smallIdx = roomPolys.findIndex((p) => polyArea(p) < minRoomArea);
       if (smallIdx === -1) break;
@@ -430,7 +571,7 @@ export function generateBuildingInterior(
       if (seg) {
         const l = dist(seg[0], seg[1]);
         innerWallsLocal.push(seg);
-        if (l >= 1.25) links.push({ i, j, seg, len: l });
+        if (l >= 1.2) links.push({ i, j, seg, len: l });
       }
     }
   }
@@ -456,7 +597,7 @@ export function generateBuildingInterior(
   }
 
   const doorsLocal: Door[] = [];
-  const doorWidth = lot.type === 'castle' || lot.type === 'townhall' ? 1.35 : 1.1;
+  const doorWidth = lot.type === 'castle' || lot.type === 'townhall' ? 1.35 : 1.05;
   const shuffledLinks = rng.shuffle(links).sort((a, b) => b.len - a.len);
 
   const addDoorOnSeg = (seg: Segment, width: number, isEntrance: boolean) => {
@@ -479,7 +620,7 @@ export function generateBuildingInterior(
     }
   }
   for (let k = 0; k < shuffledLinks.length; k++) {
-    if (!used.has(k) && rng.chance(Math.max(0.35, config.extraDoorChance))) {
+    if (!used.has(k) && rng.chance(Math.max(0.32, config.extraDoorChance))) {
       addDoorOnSeg(shuffledLinks[k].seg, doorWidth, false);
     }
   }
@@ -501,7 +642,9 @@ export function generateBuildingInterior(
   let bestFrontLen = 0;
 
   for (let r = 0; r < roomPolys.length; r++) {
-    if (authoredRoles && authoredRoles[r] === 'kitchen') continue;
+    if (authoredRoles && (authoredRoles[r] === 'kitchen' || authoredRoles[r] === 'bathroom')) {
+      continue;
+    }
     for (const [r1, r2] of polyEdges(roomPolys[r])) {
       const shared = sharedEdgeSegment(frontA, frontB, r1, r2, 0.3);
       if (shared && dist(shared[0], shared[1]) > bestFrontLen) {
@@ -583,25 +726,16 @@ export function generateBuildingInterior(
     }
   }
 
-  let largestRoomIdx = 0;
-  let largestArea = -1;
-  roomPolys.forEach((rp, idx) => {
-    const a = polyArea(rp);
-    if (a > largestArea) {
-      largestArea = a;
-      largestRoomIdx = idx;
-    }
-  });
+  const computedRoles = authoredRoles
+    ? authoredRoles
+    : assignCoherentRoles(roomPolys, entranceRoomIdx, lot.type, tier, district, rng);
 
   const rooms: Room[] = roomPolys.map((rp, idx) => {
     const worldPoly = ensurePositiveWinding(cleanPoly(rp.map(toWorld), 0.08));
-    const area = polyArea(worldPoly);
-    const role = authoredRoles
-      ? authoredRoles[idx]
-      : assignRole(idx, entranceRoomIdx, largestRoomIdx, area, lot.type, rng);
+    const role = computedRoles[idx];
     const mat = authoredMaterials
       ? authoredMaterials[idx]
-      : pickFloorMaterial(role, lot.type, rng);
+      : pickFloorMaterial(role, lot.type, tier, rng);
     return {
       id: `${id}_r${idx}`,
       role,
@@ -631,6 +765,7 @@ export function generateBuildingInterior(
   return {
     id,
     type: lot.type,
+    residentialTier: tier,
     footprint: lot.footprint,
     frontEdge: lot.frontEdge,
     rotation: lot.rotation,
@@ -641,7 +776,7 @@ export function generateBuildingInterior(
     rotundaCenter: lot.rotundaCenter,
     rotundaRadius: lot.rotundaRadius,
     districtId: lot.districtId,
-    location: buildLocationMeta(lot.type, district, locationNum, rng),
+    location: buildLocationMeta(lot.type, lot.type === 'house' && roomPolys.length <= 1 && tier === 'noble' ? 'common' : tier, district, locationNum, rng),
     floors: [floor0],
     isLandmark: lot.isLandmark,
     yardPoly: lot.yardPoly,

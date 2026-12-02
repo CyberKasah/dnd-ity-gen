@@ -1,171 +1,335 @@
 import { RNG } from '../core/rng';
-import { polyBounds } from '../core/poly';
-import { clamp, dist } from '../core/vec';
-import type { CityConfig, District, DistrictType, Gate, Plaza, Polygon, Vec2 } from '../types';
+import { pointInPoly, polyBounds, polyCentroid } from '../core/poly';
+import { nearestOnPolyline } from '../core/spline';
+import { add, dist, lerp, scale, sub } from '../core/vec';
+import type {
+  Building,
+  CitadelData,
+  CityBlock,
+  CityConfig,
+  District,
+  DistrictType,
+  Gate,
+  InnerWallData,
+  Plaza,
+  Polygon,
+  RiverData,
+  SeaData,
+  Vec2,
+} from '../types';
 
-interface DistrictTemplate {
+interface DistrictSpec {
   type: DistrictType;
   code: string;
-  name: string;
+  names: string[];
   wealth: number;
   color: string;
+  strokeColor: string;
+  description: string;
 }
 
-const TEMPLATES: Record<DistrictType, DistrictTemplate[]> = {
-  market: [
-    { type: 'market', code: 'ТК', name: 'Торговый квартал', wealth: 0.72, color: 'rgba(214, 165, 58, 0.16)' },
-    { type: 'market', code: 'РП', name: 'Рыночная слобода', wealth: 0.68, color: 'rgba(214, 165, 58, 0.16)' },
-  ],
-  noble: [
-    { type: 'noble', code: 'ЗК', name: 'Верхний квартал', wealth: 0.92, color: 'rgba(136, 98, 214, 0.16)' },
-    { type: 'noble', code: 'МД', name: 'Дворцовый район', wealth: 0.95, color: 'rgba(136, 98, 214, 0.16)' },
-  ],
-  craft: [
-    { type: 'craft', code: 'РМ', name: 'Ремесленный посад', wealth: 0.55, color: 'rgba(196, 108, 56, 0.16)' },
-    { type: 'craft', code: 'КЗ', name: 'Кузнечный ряд', wealth: 0.52, color: 'rgba(196, 108, 56, 0.16)' },
-  ],
-  military: [
-    { type: 'military', code: 'ГВ', name: 'Гарнизонный квартал', wealth: 0.62, color: 'rgba(84, 134, 198, 0.16)' },
-  ],
-  residential: [
-    { type: 'residential', code: 'ЖК', name: 'Жилой посад', wealth: 0.48, color: 'rgba(84, 168, 108, 0.16)' },
-    { type: 'residential', code: 'СГ', name: 'Старый город', wealth: 0.5, color: 'rgba(84, 168, 108, 0.16)' },
-  ],
-  slums: [
-    { type: 'slums', code: 'НК', name: 'Нижний квартал', wealth: 0.22, color: 'rgba(148, 86, 86, 0.18)' },
-  ],
+const SPECS: Record<DistrictType, DistrictSpec> = {
+  noble: {
+    type: 'noble',
+    code: 'ЗН',
+    names: ['Верхний город', 'Дворцовый квартал', 'Знатная слобода', 'Патрицианский холм'],
+    wealth: 0.92,
+    color: 'rgba(176, 128, 224, 0.24)',
+    strokeColor: '#c79cf2',
+    description: 'Богатые каменные дома, особняки знати, сады и внутренние ванные комнаты.',
+  },
+  market: {
+    type: 'market',
+    code: 'ТК',
+    names: ['Торговый квартал', 'Рыночный посад', 'Купеческий ряд', 'Гильдейская площадь'],
+    wealth: 0.72,
+    color: 'rgba(235, 186, 68, 0.24)',
+    strokeColor: '#f2c85b',
+    description: 'Лавки, постоялые дворы, ратуша, дома зажиточных купцов и торговые ряды.',
+  },
+  craft: {
+    type: 'craft',
+    code: 'РМ',
+    names: ['Ремесленный посад', 'Кузнечная слобода', 'Мастеровой квартал', 'Кожевенный ряд'],
+    wealth: 0.48,
+    color: 'rgba(218, 126, 64, 0.24)',
+    strokeColor: '#eb9454',
+    description: 'Мастерские, кузницы, лавки ремесленников и добротные жилые дома с дворами.',
+  },
+  military: {
+    type: 'military',
+    code: 'ГВ',
+    names: ['Гарнизонный квартал', 'Стражевой округ', 'Оружейный посад', 'Замковое подворье'],
+    wealth: 0.56,
+    color: 'rgba(208, 76, 76, 0.24)',
+    strokeColor: '#e86868',
+    description: 'Цитадель, казармы стражи, конюшни, оружейные и укреплённые подступы к воротам.',
+  },
+  residential: {
+    type: 'residential',
+    code: 'ЖК',
+    names: ['Старый квартал', 'Мещанская сторона', 'Тихий посад', 'Соборный округ'],
+    wealth: 0.52,
+    color: 'rgba(92, 168, 118, 0.24)',
+    strokeColor: '#76cc94',
+    description: 'Обычные горожане, небольшие сады, огороды во дворах и приходские храмы.',
+  },
+  slums: {
+    type: 'slums',
+    code: 'НК',
+    names: ['Нижний квартал', 'Задворки', 'Бедняцкая слобода', 'Грязный посад'],
+    wealth: 0.16,
+    color: 'rgba(132, 122, 108, 0.26)',
+    strokeColor: '#a89f90',
+    description: 'Тесные деревянные лачуги («всё в одной комнате»), уличные уборные и склады.',
+  },
+  harbor: {
+    type: 'harbor',
+    code: 'ПР',
+    names: ['Портовый район', 'Гавань и доки', 'Корабельная сторона', 'Причальный посад'],
+    wealth: 0.44,
+    color: 'rgba(64, 168, 214, 0.26)',
+    strokeColor: '#5cc4f2',
+    description: 'Большие доки, верфи со строящимися кораблями, портовые краны, склады и таверны моряков.',
+  },
 };
 
+function makeDistrict(
+  id: string,
+  type: DistrictType,
+  center: Vec2,
+  rng: RNG,
+  usedNames: Set<string>
+): District {
+  const sp = SPECS[type];
+  const avail = sp.names.filter((n) => !usedNames.has(n));
+  const name = rng.pick(avail.length > 0 ? avail : sp.names);
+  usedNames.add(name);
+  return {
+    id,
+    code: sp.code,
+    name,
+    type,
+    wealth: sp.wealth,
+    center,
+    color: sp.color,
+    strokeColor: sp.strokeColor,
+    description: sp.description,
+    blockIds: [],
+    buildingIds: [],
+  };
+}
+
+/**
+ * Генерирует логичные исторические районы города:
+ * - Торговый квартал — вокруг Главной площади.
+ * - Знатный квартал — возле главного замка или на возвышенном центре.
+ * - Портовый район — на всей прибрежной территории гавани и доков (если город портовый).
+ * - Гарнизонный, Ремесленный, Жилой и Нижний квартал — по разным секторам и берегам реки.
+ */
 export function generateDistricts(
   config: CityConfig,
   wallInnerPoly: Polygon,
   plazas: Plaza[],
   gates: Gate[],
-  rng: RNG
+  rng: RNG,
+  sea: SeaData | null = null,
+  citadels: CitadelData[] = [],
+  river: RiverData | null = null
 ): District[] {
+  const center0 = polyCentroid(wallInnerPoly);
   const b = polyBounds(wallInnerPoly);
-  const cx = b.minX + b.w * 0.5;
-  const cy = b.minY + b.h * 0.5;
-
-  const targetCount =
-    config.scale === 'village'
-      ? 2
-      : config.scale === 'small'
-        ? 3
-        : config.scale === 'large'
-          ? 5
-          : 6;
-
+  const usedNames = new Set<string>();
   const districts: District[] = [];
-  const usedCodes = new Set<string>();
 
-  const pushDistrict = (type: DistrictType, preferred: Vec2) => {
-    const pool = TEMPLATES[type];
-    const tpl = rng.pick(pool);
-    let code = tpl.code;
-    if (usedCodes.has(code)) {
-      code = `${code}${districts.length + 1}`;
-    }
-    usedCodes.add(code);
-    districts.push({
-      id: `dist_${districts.length}`,
-      code,
-      name: tpl.name,
-      type: tpl.type,
-      wealth: tpl.wealth,
-      center: {
-        x: clamp(preferred.x, b.minX + b.w * 0.18, b.maxX - b.w * 0.18),
-        y: clamp(preferred.y, b.minY + b.h * 0.18, b.maxY - b.h * 0.18),
-      },
-      color: tpl.color,
-    });
-  };
+  const mainPlazaC = plazas[0]?.center ?? center0;
+  const primaryCit = citadels[0] ?? null;
 
-  pushDistrict('market', plazas[0] ? plazas[0].center : { x: cx, y: cy });
+  // 1. Торговый квартал вокруг Главной площади
+  districts.push(makeDistrict('dist_market', 'market', mainPlazaC, rng, usedNames));
 
-  const typesOrder: DistrictType[] =
-    targetCount === 2
-      ? ['residential']
-      : targetCount === 3
-        ? ['craft', 'residential']
-        : targetCount === 5
-          ? ['noble', 'craft', 'military', 'slums']
-          : ['noble', 'craft', 'military', 'residential', 'slums'];
+  // 2. Знатный / Дворцовый квартал возле главного замка (или к северу-западу от центра)
+  const nobleC = primaryCit
+    ? lerp(primaryCit.center, mainPlazaC, 0.25)
+    : { x: center0.x - b.w * 0.22, y: center0.y - b.h * 0.18 };
+  districts.push(makeDistrict('dist_noble', 'noble', nobleC, rng, usedNames));
 
-  const startAngle = rng.range(0, Math.PI * 2);
-  for (let i = 0; i < typesOrder.length; i++) {
-    const t = typesOrder[i];
-    let center: Vec2;
-    if (t === 'military' && gates.length > 0) {
-      const g = gates[0];
-      center = { x: g.pos.x * 0.65 + cx * 0.35, y: g.pos.y * 0.65 + cy * 0.35 };
-    } else if (t === 'noble' && plazas.length >= 2) {
-      center = plazas[1].center;
-    } else {
-      const a = startAngle + (i / typesOrder.length) * Math.PI * 2;
-      center = {
-        x: cx + Math.cos(a) * b.w * 0.34,
-        y: cy + Math.sin(a) * b.h * 0.34,
-      };
-    }
-    pushDistrict(t, center);
+  // 3. Портовый район (если есть море!) — центр прямо на портовой набережной/доках
+  if (sea && sea.coastLine.length >= 2) {
+    const midCoast = sea.coastLine[Math.floor(sea.coastLine.length * 0.5)];
+    const harborC = lerp(midCoast, center0, 0.12);
+    districts.push(makeDistrict('dist_harbor', 'harbor', harborC, rng, usedNames));
   }
 
-  // Жёсткое расталкивание центров районов, чтобы широкие плашки названий НИКОГДА не перекрывались
-  const minDx = Math.max(26, b.w * 0.25);
-  const minDy = Math.max(10, b.h * 0.16);
-  const padX = b.w * 0.16;
-  const padY = b.h * 0.15;
+  // 4. Гарнизонный квартал (возле второго форта или у самых дальних сухопутных ворот)
+  const secondCit = citadels[1] ?? null;
+  let milC: Vec2;
+  if (secondCit) {
+    milC = secondCit.center;
+  } else if (gates.length > 0) {
+    const farGate = gates
+      .slice()
+      .sort((a, bG) => dist(bG.pos, nobleC) - dist(a.pos, nobleC))[0];
+    milC = lerp(farGate.pos, center0, 0.28);
+  } else {
+    milC = { x: center0.x + b.w * 0.26, y: center0.y - b.h * 0.15 };
+  }
+  districts.push(makeDistrict('dist_military', 'military', milC, rng, usedNames));
 
-  for (let iter = 0; iter < 30; iter++) {
-    let anyPush = false;
-    for (let i = 0; i < districts.length; i++) {
-      for (let j = i + 1; j < districts.length; j++) {
-        const a = districts[i].center;
-        const c = districts[j].center;
-        const dx = c.x - a.x;
-        const dy = c.y - a.y;
-        const absX = Math.abs(dx);
-        const absY = Math.abs(dy);
+  // 5. Ремесленный посад (ближе к реке, если она есть, иначе в восточной/южной части)
+  let craftC: Vec2 = { x: center0.x + b.w * 0.24, y: center0.y + b.h * 0.18 };
+  if (river && river.branches[0] && river.branches[0].centerline.length >= 4) {
+    const cl = river.branches[0].centerline;
+    const midR = cl[Math.floor(cl.length * 0.5)];
+    const shift = sub(midR, nobleC);
+    const len = Math.hypot(shift.x, shift.y) || 1;
+    craftC = add(midR, scale({ x: shift.x / len, y: shift.y / len }, 8));
+  }
+  districts.push(makeDistrict('dist_craft', 'craft', craftC, rng, usedNames));
 
-        if (absX < minDx && absY < minDy) {
-          anyPush = true;
-          const penX = minDx - absX;
-          const penY = minDy - absY;
-          // Разводим вдоль той оси, где меньше перекрытие (быстрее расходится по вертикали!)
-          if (penY * 1.4 <= penX) {
-            const sy = dy >= 0 ? 1 : -1;
-            const shift = penY * 0.55 + 0.5;
-            a.y -= sy * shift;
-            c.y += sy * shift;
-          } else {
-            const sx = dx >= 0 ? 1 : -1;
-            const shift = penX * 0.55 + 0.5;
-            a.x -= sx * shift;
-            c.x += sx * shift;
-          }
-          a.x = clamp(a.x, b.minX + padX, b.maxX - padX);
-          a.y = clamp(a.y, b.minY + padY, b.maxY - padY);
-          c.x = clamp(c.x, b.minX + padX, b.maxX - padX);
-          c.y = clamp(c.y, b.minY + padY, b.maxY - padY);
-        }
-      }
-    }
-    if (!anyPush) break;
+  // 6. Нижний квартал (трущобы на дальней окраине от знати и замка)
+  if (config.scale !== 'village') {
+    const awayFromNoble = sub(center0, nobleC);
+    const len = Math.hypot(awayFromNoble.x, awayFromNoble.y) || 1;
+    const slumC = {
+      x: center0.x + (awayFromNoble.x / len) * b.w * 0.34,
+      y: center0.y + (awayFromNoble.y / len) * b.h * 0.32,
+    };
+    districts.push(makeDistrict('dist_slums', 'slums', slumC, rng, usedNames));
+  }
+
+  // 7. Спокойный жилой квартал (для крупных городов)
+  if (config.scale === 'large' || config.scale === 'huge') {
+    const resC = {
+      x: center0.x - b.w * 0.25,
+      y: center0.y + b.h * 0.24,
+    };
+    districts.push(makeDistrict('dist_residential', 'residential', resC, rng, usedNames));
   }
 
   return districts;
 }
 
-export function assignDistrict(pt: Vec2, districts: District[]): District {
+/**
+ * Определяет принадлежность квартала/точки к району с учётом природных и оборонительных границ:
+ * - Всё внутри портовой зоны (`sea.harborZonePoly`) и в 18 кл. от набережной гавани -> Портовый район.
+ * - Внутри внутреннего пояса стен (`innerWall`) отдаётся приоритет знати/торговле/гарнизону (не трущобам).
+ * - Пересечение реки штрафует расстояние, поэтому разные берега реки естественно образуют разные районы!
+ */
+export function assignDistrict(
+  pt: Vec2,
+  districts: District[],
+  sea: SeaData | null = null,
+  innerWall: InnerWallData | null = null,
+  river: RiverData | null = null
+): District {
+  if (districts.length === 0) {
+    throw new Error('No districts generated');
+  }
+
+  if (sea) {
+    const harborDist = districts.find((d) => d.type === 'harbor');
+    if (harborDist) {
+      if (
+        (sea.harborZonePoly.length >= 3 && pointInPoly(pt, sea.harborZonePoly)) ||
+        nearestOnPolyline(pt, sea.coastLine).dist < 17.5
+      ) {
+        return harborDist;
+      }
+    }
+  }
+
+  const insideInnerRing =
+    innerWall && innerWall.innerPoly.length >= 3 ? pointInPoly(pt, innerWall.innerPoly) : false;
+
   let best = districts[0];
-  let bestD = Infinity;
+  let bestScore = Infinity;
+
   for (const d of districts) {
-    const dd = dist(pt, d.center);
-    if (dd < bestD) {
-      bestD = dd;
+    if (d.type === 'harbor' && sea) {
+      // Портовый район не расползается далеко вглубь сухопутного города
+      if (nearestOnPolyline(pt, sea.coastLine).dist > 26) continue;
+    }
+
+    let score = dist(pt, d.center);
+
+    // Внутренний укреплённый пояс города защищает от трущоб и притягивает знать/торговлю
+    if (insideInnerRing) {
+      if (d.type === 'slums') score += 32;
+      if (d.type === 'noble' || d.type === 'market') score -= 8;
+    } else if (innerWall && innerWall.outerPoly.length >= 3) {
+      if (d.type === 'noble') score += 18;
+    }
+
+    // Река служит естественной границей между районами!
+    if (river && river.waterPolys.length > 0) {
+      let crossesRiver = false;
+      for (let k = 1; k < 6; k++) {
+        const probe = lerp(pt, d.center, k / 6);
+        if (river.waterPolys.some((wp) => pointInPoly(probe, wp))) {
+          crossesRiver = true;
+          break;
+        }
+      }
+      if (crossesRiver) score += 22;
+    }
+
+    if (score < bestScore) {
+      bestScore = score;
       best = d;
     }
   }
+
   return best;
+}
+
+/**
+ * Привязывает реальные кварталы (`blocks`) и здания (`buildings`) к районам и пересчитывает
+ * фактический визуальный центр каждого района по его застройке (для подсветки при наведении мыши!).
+ */
+export function finalizeDistrictBounds(
+  districts: District[],
+  blocks: CityBlock[],
+  buildings: Building[]
+): void {
+  const byId = new Map<string, District>(districts.map((d) => [d.id, d]));
+  for (const d of districts) {
+    d.blockIds = [];
+    d.buildingIds = [];
+  }
+
+  for (const blk of blocks) {
+    const d = byId.get(blk.districtId);
+    if (d) d.blockIds.push(blk.id);
+  }
+  for (const b of buildings) {
+    const d = byId.get(b.districtId);
+    if (d) d.buildingIds.push(b.id);
+  }
+
+  for (const d of districts) {
+    const myBlocks = blocks.filter((blk) => blk.districtId === d.id);
+    if (myBlocks.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      for (const blk of myBlocks) {
+        const c = polyCentroid(blk.polygon);
+        sx += c.x;
+        sy += c.y;
+      }
+      d.center = { x: sx / myBlocks.length, y: sy / myBlocks.length };
+    } else {
+      const myBuildings = buildings.filter((b) => b.districtId === d.id);
+      if (myBuildings.length > 0) {
+        let sx = 0;
+        let sy = 0;
+        for (const b of myBuildings) {
+          const c = polyCentroid(b.footprint);
+          sx += c.x;
+          sy += c.y;
+        }
+        d.center = { x: sx / myBuildings.length, y: sy / myBuildings.length };
+      }
+    }
+  }
 }

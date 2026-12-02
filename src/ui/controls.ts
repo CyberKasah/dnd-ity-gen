@@ -65,6 +65,7 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
     outerDefense: 'none',
     seaSide: 'none',
     riverMode: 'through',
+    riverStyle: 'meander',
     moatType: 'none',
     hasRingRoad: false,
     wallMargin: 16,
@@ -85,8 +86,8 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
     cityShape: 'organic',
     layout: 'organic',
     buildingMode: 'frontage',
-    gridWidth: 215,
-    gridHeight: 145,
+    gridWidth: 220,
+    gridHeight: 150,
     pxPerCell: 48,
     wallType: 'stone',
     hasWalls: true,
@@ -95,6 +96,7 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
     outerDefense: 'none',
     seaSide: 'none',
     riverMode: 'through',
+    riverStyle: 'meander',
     moatType: 'water',
     hasRingRoad: false,
     wallMargin: 19,
@@ -126,6 +128,7 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
     seaSide: 'south',
     pierCount: 5,
     riverMode: 'through',
+    riverStyle: 'delta',
     moatType: 'water',
     hasRingRoad: false,
     wallMargin: 22,
@@ -145,9 +148,21 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
 
 const FORM_PRESETS: { label: string; patch: Partial<CityConfig> }[] = [
   { label: 'Средний 180×122', patch: { gridWidth: 180, gridHeight: 122, pxPerCell: 56 } },
-  { label: 'Большой 215×145', patch: { gridWidth: 215, gridHeight: 145, pxPerCell: 48 } },
+  { label: 'Большой 220×150', patch: { gridWidth: 220, gridHeight: 150, pxPerCell: 48 } },
   { label: 'Огромный 265×175', patch: { gridWidth: 265, gridHeight: 175, pxPerCell: 36 } },
-  { label: 'Порт 225×155', patch: { gridWidth: 225, gridHeight: 155, pxPerCell: 48, seaSide: 'south', pierCount: 4, riverMode: 'through', moatType: 'water' } },
+  {
+    label: 'Порт 230×160',
+    patch: {
+      gridWidth: 230,
+      gridHeight: 160,
+      pxPerCell: 48,
+      seaSide: 'south',
+      pierCount: 4,
+      riverMode: 'through',
+      riverStyle: 'meander',
+      moatType: 'water',
+    },
+  },
 ];
 
 const BACKGROUND_BUILDING_LABELS: { key: BuildingType; label: string }[] = [
@@ -258,10 +273,22 @@ export class ControlsPanel {
     this.addSeaSideSelect(gEnv);
     this.addRange(gEnv, 'Количество пирсов в гавани', 'pierCount', 1, 6, 1, 'geometry');
     this.addRiverModeSelect(gEnv);
+    this.addSelect(
+      gEnv,
+      'Стиль реки (гидрология)',
+      'riverStyle',
+      [
+        { value: 'meander', label: 'Равнинная (плавные меандры)' },
+        { value: 'braided', label: 'Разветвлённая (чистые протоки и острова)' },
+        { value: 'delta', label: 'Дельта (веер рукавов к морю / выходу)' },
+        { value: 'canal', label: 'Судоходный канал (каменные берега)' },
+      ],
+      'geometry'
+    );
     this.addRange(gEnv, 'Ширина русла реки', 'riverWidth', 2.8, 10.2, 0.2, 'geometry');
-    this.addRange(gEnv, 'Островов / проток (0–6)', 'riverSplits', 0, 6, 1, 'geometry');
-    this.addRange(gEnv, 'Количество притоков (0–5)', 'riverTributaries', 0, 5, 1, 'geometry');
-    this.addRange(gEnv, 'Количество изгибов', 'riverBends', 1, 6, 1, 'geometry');
+    this.addRange(gEnv, 'Островов / проток (0–3)', 'riverSplits', 0, 3, 1, 'geometry');
+    this.addRange(gEnv, 'Количество притоков (0–3)', 'riverTributaries', 0, 3, 1, 'geometry');
+    this.addRange(gEnv, 'Плавность / число излучин', 'riverBends', 1, 4, 1, 'geometry');
     this.addRange(gEnv, 'Сила изгибов (меандры)', 'riverCurviness', 0.05, 1.0, 0.05, 'geometry');
     this.addRange(gEnv, 'Поворот реки (0 = авто)', 'riverAngle', -90, 90, 5, 'geometry');
     this.addRange(gEnv, 'Макс. количество мостов', 'maxBridges', 0, 8, 1, 'geometry');
@@ -425,7 +452,7 @@ export class ControlsPanel {
 
     // --- 7. Визуал, районы и сетка TTS ---
     const gVis = this.makeGroup('Визуал, районы и сетка D&D', true);
-    this.addCheckbox(gVis, 'Показать районы и коды локаций (D)', 'showDistricts', 'render');
+    this.addCheckbox(gVis, 'Показать ВСЕ районы и коды (D; клик — 1 район)', 'showDistricts', 'render');
     this.addRange(gVis, 'Интенсивность теней', 'shadowIntensity', 0, 1, 0.05, 'render');
     this.addRange(gVis, 'Детализация брусчатки', 'cobbleDetail', 0, 1, 0.05, 'render');
     this.addCheckbox(gVis, 'Показывать сетку 5×5 фт (G)', 'showGrid', 'grid');
@@ -818,7 +845,7 @@ export class ControlsPanel {
     const opts: { value: CityScale; label: string }[] = [
       { value: 'village', label: 'Деревня / Острог (145×98)' },
       { value: 'small', label: 'Малый город (180×122)' },
-      { value: 'large', label: 'Большой город (215×145)' },
+      { value: 'large', label: 'Большой город (220×150)' },
       { value: 'huge', label: 'Огромный порт-крепость (265×175)' },
     ];
     for (const o of opts) {

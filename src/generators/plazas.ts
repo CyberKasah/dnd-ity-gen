@@ -11,14 +11,12 @@ import {
   smoothPolyChaikin,
 } from '../core/poly';
 import {
-  add,
   clamp,
   dist,
   dot,
   lerp,
   pointToSegmentDist,
   rotateAround,
-  scale,
   segmentIntersection,
 } from '../core/vec';
 import type {
@@ -103,7 +101,7 @@ function buildPlazaPolygon(
 
 /**
  * 100% строгая проверка диска площади против воды, берегов реки, моря и внутренней стены:
- * проверяет центр + 16 точек по окружности с запасом — площадь НИКОГДА не заедет в реку!
+ * проверяет центр + 16 точек по окружности с запасом — площадь НИКОГДА не заедет в реку/море!
  */
 function isDiskStrictlyDryAndClear(
   center: Vec2,
@@ -117,7 +115,7 @@ function isDiskStrictlyDryAndClear(
   if (!pointInPoly(center, checkPoly)) return false;
 
   const samplePts: Vec2[] = [center];
-  const checkR = radius + 2.2;
+  const checkR = radius + 2.4;
   for (let i = 0; i < 16; i++) {
     const a = (i / 16) * Math.PI * 2;
     samplePts.push({
@@ -130,19 +128,17 @@ function isDiskStrictlyDryAndClear(
     if (!pointInPoly(p, checkPoly)) return false;
   }
 
-  // Проверка против моря
   if (sea) {
     for (const p of samplePts) {
       if (pointInPoly(p, sea.waterPoly) || pointInPoly(p, sea.beachPoly)) return false;
     }
   }
 
-  // Проверка против реки (если центр на острове — ВСЁ кольцо с запасом должно лежать внутри острова!)
   if (river) {
     const hostIsland = river.islandPolys.find((isl) => pointInPoly(center, isl));
     if (hostIsland) {
-      const safeIsl = offsetPoly(hostIsland, 1.6);
-      if (safeIsl.length < 3 || polyArea(safeIsl) < Math.PI * radius * radius * 1.4) {
+      const safeIsl = offsetPoly(hostIsland, 1.8);
+      if (safeIsl.length < 3 || polyArea(safeIsl) < Math.PI * radius * radius * 1.6) {
         return false;
       }
       for (const p of samplePts) {
@@ -156,14 +152,16 @@ function isDiskStrictlyDryAndClear(
     }
   }
 
-  // Проверка против внутренней стены и её башен
   if (innerWall && innerWall.outline.length >= 3) {
-    const minClear = radius + innerWall.thickness * 0.5 + 2.8;
+    const minClear = radius + innerWall.thickness * 0.5 + 3.0;
     for (const [a, b] of polyEdges(innerWall.outline)) {
       if (pointToSegmentDist(center, a, b) < minClear) return false;
     }
     for (const t of innerWall.towers) {
-      if (dist(center, t.center) < radius + t.radius + 2.0) return false;
+      if (dist(center, t.center) < radius + t.radius + 2.2) return false;
+    }
+    for (const bs of innerWall.bastions) {
+      if (dist(center, bs.center) < radius + 4.2) return false;
     }
   }
 
@@ -174,11 +172,9 @@ function isDiskStrictlyDryAndClear(
   return true;
 }
 
-/** Находит естественный узел пересечения главных осей (Ворота ↔ Ворота) */
 function findGateAxesHub(gates: Gate[], fallbackCenter: Vec2): Vec2 {
   if (gates.length < 2) return fallbackCenter;
 
-  // Группируем противоположные ворота (максимально противоположные нормали)
   if (gates.length >= 4) {
     let bestPairA: [Gate, Gate] = [gates[0], gates[2]];
     let minDot = 2;
@@ -201,7 +197,6 @@ function findGateAxesHub(gates: Gate[], fallbackCenter: Vec2): Vec2 {
     }
   }
 
-  // Среднее положение всех ворот, слегка смещённое к центру города
   let sx = 0;
   let sy = 0;
   for (const g of gates) {
@@ -212,12 +207,11 @@ function findGateAxesHub(gates: Gate[], fallbackCenter: Vec2): Vec2 {
 }
 
 /**
- * Осевой метод (Этап 1):
- * - Главная парадная площадь (`plazas[0]`, `isMainCivic = true`) ставится в точке схода
- *   главных трактов от ворот (или на ближайшем сухом берегу рядом с этой точкой, если там река!).
- * - Вторичные площади ставятся в других частях города (например, на противоположном берегу реки
- *   или у портовой набережной).
- * - 100% гарантия: ни одна площадь НЕ заезжает в воду и НЕ режется внутренней стеной!
+ * Генерирует 1–3 сухих площади:
+ * - Главная гражданская площадь (`plazas[0]`, `isMainCivic = true`) — в узле пересечения
+ *   главных трактов от ворот (или ближайшей сухой точке внутри внутреннего пояса).
+ * - При наличии порта (`sea !== null`) одна из вторичных площадей стремится встать ближе
+ *   к портовому выходу, создавая торговую площадь у доков!
  */
 export function generatePlazas(
   config: CityConfig,
@@ -236,7 +230,7 @@ export function generatePlazas(
   const minDim = Math.min(bounds.w, bounds.h);
   const baseRadius = clamp(minDim * 0.068 * config.plazaScale, 3.8, minDim * 0.11);
 
-  const safeZone = offsetPoly(wallInnerPoly, baseRadius + 6.0);
+  const safeZone = offsetPoly(wallInnerPoly, baseRadius + 5.8);
   const checkPoly = safeZone.length >= 3 ? safeZone : wallInnerPoly;
 
   const idealHub = findGateAxesHub(gates, center0);
@@ -244,11 +238,10 @@ export function generatePlazas(
 
   for (let i = 0; i < count; i++) {
     const isMain = i === 0;
-    const radius = baseRadius * (isMain ? 1.12 : 0.8) * rng.range(0.94, 1.06);
+    const radius = baseRadius * (isMain ? 1.12 : 0.82) * rng.range(0.94, 1.06);
     let center: Vec2 | null = null;
 
     if (isMain) {
-      // Спиральный поиск от идеального узла пересечения ворот — находим ближайшую сухую точку!
       const prefInner =
         innerWall && polyArea(innerWall.innerPoly) > 550 ? innerWall.innerPoly : null;
 
@@ -276,12 +269,16 @@ export function generatePlazas(
         }
       }
     } else {
-      // Вторичная площадь: стараемся поставить на другом берегу реки или в другом конце города!
       const mainC = plazas[0]?.center ?? center0;
+      const harborCenter =
+        sea && sea.piers.length > 0
+          ? sea.piers[Math.floor(sea.piers.length / 2)].start
+          : null;
+
       let bestCand: Vec2 | null = null;
       let bestScore = -Infinity;
 
-      for (let attempt = 0; attempt < 90; attempt++) {
+      for (let attempt = 0; attempt < 100; attempt++) {
         const cand: Vec2 = {
           x: bounds.minX + bounds.w * rng.range(0.14, 0.86),
           y: bounds.minY + bounds.h * rng.range(0.14, 0.86),
@@ -290,18 +287,21 @@ export function generatePlazas(
           continue;
         }
         const dMain = dist(cand, mainC);
-        // Бонус, если площадь на противоположном берегу от главной!
         let crossRiverBonus = 0;
         if (river) {
           for (let k = 1; k < 10; k++) {
             const mp = lerp(mainC, cand, k / 10);
             if (river.waterPolys.some((wp) => pointInPoly(mp, wp))) {
-              crossRiverBonus = 28;
+              crossRiverBonus = 26;
               break;
             }
           }
         }
-        const score = Math.min(dMain, minDim * 0.7) + crossRiverBonus + rng.range(0, 6);
+        const harborBonus =
+          i === 1 && harborCenter ? Math.max(0, 32 - dist(cand, harborCenter) * 0.45) : 0;
+
+        const score =
+          Math.min(dMain, minDim * 0.68) + crossRiverBonus + harborBonus + rng.range(0, 6);
         if (score > bestScore) {
           bestScore = score;
           bestCand = cand;

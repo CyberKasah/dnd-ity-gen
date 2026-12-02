@@ -63,14 +63,64 @@ function isPolyStrictlyInside(inner: Polygon, outer: Polygon): boolean {
 }
 
 /**
- * Генерирует 6 РАЗНЫХ исторических силуэтов замка (не только скучный квадрат!):
- * - `rectangle`: классический прямоугольный замок
- * - `elongated`: вытянутый вдоль холма/реки замок (пропорции ~1.75 : 1)
- * - `l_shape`: Г-образный замок с двумя крыльями и защищённым угловым двором
- * - `pentagon`: пятиугольная каменная крепость с 5 угловыми башнями
- * - `hexagon`: шестиугольная цитадель-звезда
- * - `organic`: неправильный 6–7-угольный холмовой замок-детинец
+ * 100% строгая проверка против пересечения полигона замка с внутренней стеной:
+ * проверяет ВСЕ рёбра, башни, бастионы и гарантирует, что замок лежит ЛИБО целиком внутри
+ * `innerWall.innerPoly`, ЛИБО целиком снаружи `innerWall.outerPoly` (никогда не режется стеной!).
  */
+function citadelConflictsWithInnerWall(
+  outerCheck: Polygon,
+  innerWall: InnerWallData | null
+): boolean {
+  if (!innerWall || innerWall.outline.length < 3) return false;
+
+  const iwEdges = polyEdges(innerWall.outline);
+  const cEdges = polyEdges(outerCheck);
+
+  // 1. Ни одно ребро замка не должно пересекать контур внутренней стены
+  for (const [c1, c2] of cEdges) {
+    for (const [w1, w2] of iwEdges) {
+      if (segmentIntersection(c1, c2, w1, w2)) return true;
+    }
+  }
+
+  // 2. Все вершины и центр замка должны быть ПО ОДНУ СТОРОНУ от внутренней стены
+  const centerIn = pointInPoly(polyCentroid(outerCheck), innerWall.outline);
+  for (const p of outerCheck) {
+    if (pointInPoly(p, innerWall.outline) !== centerIn) return true;
+  }
+
+  // 3. Минимальный безопасный зазор от всех сегментов, башен и бастионов внутренней стены
+  const minWallClear = innerWall.thickness * 0.5 + 3.0;
+  for (const p of outerCheck) {
+    for (const [w1, w2] of iwEdges) {
+      if (pointToSegmentDist(p, w1, w2) < minWallClear) return true;
+    }
+  }
+  for (const wPt of innerWall.outline) {
+    if (pointInPoly(wPt, outerCheck)) return true;
+    for (const [c1, c2] of cEdges) {
+      if (pointToSegmentDist(wPt, c1, c2) < minWallClear) return true;
+    }
+  }
+  for (const t of innerWall.towers) {
+    if (pointInPoly(t.center, outerCheck)) return true;
+    for (const [c1, c2] of cEdges) {
+      if (pointToSegmentDist(t.center, c1, c2) < t.radius + 2.2) return true;
+    }
+  }
+  for (const bs of innerWall.bastions) {
+    if (pointInPoly(bs.center, outerCheck)) return true;
+    for (const bp of bs.polygon) {
+      if (pointInPoly(bp, outerCheck)) return true;
+    }
+    for (const [c1, c2] of cEdges) {
+      if (pointToSegmentDist(bs.center, c1, c2) < 4.5) return true;
+    }
+  }
+
+  return false;
+}
+
 function buildCitadelOutlineByShape(
   shape: Exclude<CitadelShape, 'mix'>,
   center: Vec2,
@@ -93,7 +143,6 @@ function buildCitadelOutlineByShape(
   } else if (shape === 'elongated') {
     const ew = hw * 1.24;
     const eh = hh * 0.78;
-    // Слегка скошенные торцы (как длинный речной/горный замок)
     local = [
       { x: -ew * 0.88, y: -eh },
       { x: ew * 0.88, y: -eh },
@@ -126,7 +175,6 @@ function buildCitadelOutlineByShape(
       local.push({ x: Math.cos(a) * hw * 1.1, y: Math.sin(a) * hh * 1.04 });
     }
   } else {
-    // organic: живой асимметричный 6-7-угольник по рельефу холма
     const sides = rng.int(6, 7);
     local = [];
     for (let i = 0; i < sides; i++) {
@@ -140,11 +188,6 @@ function buildCitadelOutlineByShape(
   return ensurePositiveWinding(cleanPoly(world, 0.4));
 }
 
-/**
- * Находит крупнейший чистый вписанный прямоугольник внутри ЛЮБОЙ формы цитадели
- * (5-угольной, 6-угольной, Г-образной, вытянутой или органической!) и делит его
- * на авторские помещения замка (Тронный зал, Кухня, Оружейная, Покои).
- */
 function buildKeepAndWingsInsideCitadel(
   innerPoly: Polygon,
   gatePos: Vec2,
@@ -160,20 +203,12 @@ function buildKeepAndWingsInsideCitadel(
   const container = safeInner.length >= 3 && polyArea(safeInner) > 40 ? safeInner : innerPoly;
   const cb = polyBounds(container);
   const c0 = polyCentroid(container);
-
-  // Определяем сторону, противоположную воротам цитадели (донжон всегда в глубине двора!)
   const awayDir = norm(sub(c0, gatePos));
 
   let bestKeep: Polygon | null = null;
   let bestScore = -Infinity;
-  let bestDims: { x: number; y: number; w: number; h: number } = {
-    x: c0.x - 4,
-    y: c0.y - 3,
-    w: 8,
-    h: 6,
-  };
+  let bestDims = { x: c0.x - 4, y: c0.y - 3, w: 8, h: 6 };
 
-  // Пробуем сетку выровненных прямоугольников в глубине двора и выбираем крупнейший, строго вписанный внутрь!
   const stepX = Math.max(1.5, cb.w / 8);
   const stepY = Math.max(1.5, cb.h / 8);
   const minW = isPrimary ? 8 : 6;
@@ -193,9 +228,8 @@ function buildKeepAndWingsInsideCitadel(
           const cand = ensurePositiveWinding(rectPoly(rx, ry, rw, rh));
           if (!isPolyStrictlyInside(cand, container)) continue;
 
-          // Оставляем место перед воротами для парадного плаца
           const rc: Vec2 = { x: rx + rw * 0.5, y: ry + rh * 0.5 };
-          if (dist(rc, gatePos) < Math.min(rw, rh) * 0.55 + 3.2) continue;
+          if (dist(rc, gatePos) < Math.min(rw, rh) * 0.55 + 3.0) continue;
 
           const backBonus = (rc.x - gatePos.x) * awayDir.x + (rc.y - gatePos.y) * awayDir.y;
           const score = rw * rh + backBonus * 1.8;
@@ -209,7 +243,6 @@ function buildKeepAndWingsInsideCitadel(
     }
   }
 
-  // Фолбэк: компактный донжон по центру цитадели
   if (!bestKeep) {
     const rw = Math.max(5.5, Math.min(9, cb.w * 0.45));
     const rh = Math.max(5.0, Math.min(7.5, cb.h * 0.42));
@@ -219,17 +252,13 @@ function buildKeepAndWingsInsideCitadel(
       w: Math.round(rw * 2) / 2,
       h: Math.round(rh * 2) / 2,
     };
-    bestKeep = ensurePositiveWinding(
-      rectPoly(bestDims.x, bestDims.y, bestDims.w, bestDims.h)
-    );
+    bestKeep = ensurePositiveWinding(rectPoly(bestDims.x, bestDims.y, bestDims.w, bestDims.h));
   }
 
-  // Авторское зонирование главного донжона
   const { x: kx, y: ky, w: kw, h: kh } = bestDims;
   const keepRooms: AuthoredRoomSpec[] = [];
 
   if (!isPrimary) {
-    // Малый форт / речная цитадель: Караульный зал + Оружейная + Казарма
     if (kw >= kh) {
       const hW = Math.round(kw * 0.58 * 2) / 2;
       keepRooms.push(
@@ -295,7 +324,6 @@ function buildKeepAndWingsInsideCitadel(
     }
   }
 
-  // Пробуем вписать отдельное боковое крыло казарм в свободный угол двора (для главного замка)
   const wings: CitadelWing[] = [];
   if (isPrimary) {
     const keepPad = offsetPoly(bestKeep, -1.3);
@@ -348,12 +376,11 @@ function buildKeepAndWingsInsideCitadel(
 }
 
 /**
- * Генерирует 0, 1 или 2 замка/цитадели РАЗНЫХ ФОРМ:
- * - НИКОГДА не перекрывает прямую линию въезда от городских ворот к главной площади!
- * - Замок №1 (главный, крупный) — ставится в лучшем секторе рядом с главной площадью и холмом
- *   (строго внутри внутреннего пояса стен, если он включён).
- * - Замок №2 (малый форт / речная крепость) — ставится в противоположной части города
- *   (часто на другом берегу реки или прикрывая порт/второй район).
+ * Генерирует 0, 1 или 2 замка разных форм:
+ * - НИ ОДИН замок (ни 1-й, ни 2-й!) никогда не пересекается с внутренней стеной `innerWall`!
+ * - При наличии 2 замков главный стоит в лучшем секторе (внутри `innerWall`), а второй малый
+ *   форт размещается в противоположной части города (либо тоже строго внутри `innerWall`, если
+ *   там просторно, либо строго в чистом поясе между стенами — без малейшего касания стены!).
  */
 export function generateCitadels(
   config: CityConfig,
@@ -367,10 +394,7 @@ export function generateCitadels(
   rng: RNG
 ): CitadelData[] {
   const desiredCount =
-    !config.hasCitadel ||
-    !config.enabledBuildings.castle ||
-    !config.hasWalls ||
-    config.wallType === 'none'
+    !config.hasCitadel || !config.enabledBuildings.castle
       ? 0
       : clamp(Math.round(config.citadelCount), 0, 2);
 
@@ -378,8 +402,6 @@ export function generateCitadels(
 
   const mainPlaza = plazas[0];
   const hubPt = mainPlaza?.center ?? polyCentroid(wallInnerPoly);
-
-  // Коридоры главных въездов от ворот к главной площади — замки обязаны их не перекрывать!
   const gateCorridors: Segment[] = gates.map((g) => [g.pos, hubPt]);
 
   const allShapes: Exclude<CitadelShape, 'mix'>[] = [
@@ -396,7 +418,7 @@ export function generateCitadels(
   for (let cIdx = 0; cIdx < desiredCount; cIdx++) {
     const isPrimary = cIdx === 0;
 
-    // Главный замок — внутри внутреннего пояса стен (если есть); второй форт — в любом секторе города!
+    // Главный замок стремится внутрь внутреннего пояса стен; второй ищет чистое место по всему городу
     const hostPoly =
       isPrimary && innerWall && polyArea(innerWall.innerPoly) > 1050
         ? innerWall.innerPoly
@@ -407,44 +429,51 @@ export function generateCitadels(
     const minDim = Math.min(hb.w, hb.h);
     if (minDim < 32 || hostArea < 850) continue;
 
-    const sizeMult = isPrimary ? 1.0 : 0.68;
-    const maxByArea = Math.sqrt(hostArea * (innerWall && isPrimary ? 0.19 : 0.135));
-    const citW = clamp(
-      Math.min(minDim * 0.4, maxByArea * 1.15) * config.citadelScale * sizeMult,
-      isPrimary ? 19 : 13.5,
-      isPrimary ? 34 : 22
-    );
-    const citH = clamp(
-      Math.min(minDim * 0.34, maxByArea * 0.94) * config.citadelScale * sizeMult,
-      isPrimary ? 16 : 12,
-      isPrimary ? 28 : 19
-    );
-
+    const sizeMults = isPrimary ? [1.0, 0.84] : [0.64, 0.54, 0.46];
     const chosenShape: Exclude<CitadelShape, 'mix'> =
       config.citadelShape === 'mix'
-        ? rng.pick(isPrimary ? allShapes : ['pentagon', 'hexagon', 'elongated', 'organic', 'rectangle'])
+        ? rng.pick(
+            isPrimary ? allShapes : ['pentagon', 'hexagon', 'elongated', 'organic', 'rectangle']
+          )
         : config.citadelShape;
-
-    // Генерируем сетку кандидатов по всему домену
-    const candidates: { center: Vec2; rot: number }[] = [];
-    const rotChoices =
-      chosenShape === 'rectangle' || chosenShape === 'l_shape'
-        ? [0, Math.PI * 0.5]
-        : [0, 0.35, -0.35, Math.PI * 0.5];
-
-    const stepX = Math.max(5.5, hb.w / 10);
-    const stepY = Math.max(5.5, hb.h / 10);
-    for (let x = hb.minX + citW * 0.45; x <= hb.maxX - citW * 0.45; x += stepX) {
-      for (let y = hb.minY + citH * 0.45; y <= hb.maxY - citH * 0.45; y += stepY) {
-        const pt: Vec2 = { x, y };
-        if (!pointInPoly(pt, hostPoly)) continue;
-        candidates.push({ center: pt, rot: rng.pick(rotChoices) });
-      }
-    }
 
     let bestOutline: Polygon | null = null;
     let bestCenter: Vec2 | null = null;
     let bestScore = -Infinity;
+    let finalCitW = 16;
+    let finalCitH = 14;
+
+    for (const sizeMult of sizeMults) {
+      if (bestOutline) break;
+      const maxByArea = Math.sqrt(hostArea * (innerWall && isPrimary ? 0.19 : 0.135));
+      const citW = clamp(
+        Math.min(minDim * 0.4, maxByArea * 1.15) * config.citadelScale * sizeMult,
+        isPrimary ? 17.5 : 11.5,
+        isPrimary ? 34 : 20.5
+      );
+      const citH = clamp(
+        Math.min(minDim * 0.34, maxByArea * 0.94) * config.citadelScale * sizeMult,
+        isPrimary ? 15 : 10.5,
+        isPrimary ? 28 : 17.5
+      );
+      finalCitW = citW;
+      finalCitH = citH;
+
+      const candidates: { center: Vec2; rot: number }[] = [];
+      const rotChoices =
+        chosenShape === 'rectangle' || chosenShape === 'l_shape'
+          ? [0, Math.PI * 0.5]
+          : [0, 0.35, -0.35, Math.PI * 0.5];
+
+      const stepX = Math.max(4.8, hb.w / 12);
+      const stepY = Math.max(4.8, hb.h / 12);
+      for (let x = hb.minX + citW * 0.42; x <= hb.maxX - citW * 0.42; x += stepX) {
+        for (let y = hb.minY + citH * 0.42; y <= hb.maxY - citH * 0.42; y += stepY) {
+          const pt: Vec2 = { x, y };
+          if (!pointInPoly(pt, hostPoly)) continue;
+          candidates.push({ center: pt, rot: rng.pick(rotChoices) });
+        }
+      }
 
     for (const cand of candidates) {
       const outline = buildCitadelOutlineByShape(
@@ -457,17 +486,12 @@ export function generateCitadels(
       );
       if (outline.length < 4) continue;
 
-      const outerCheck = offsetPoly(outline, -2.4);
+      const outerCheck = offsetPoly(outline, -2.5);
       if (outerCheck.length < 4) continue;
       if (!isPolyStrictlyInside(outerCheck, hostPoly)) continue;
 
-      // Не перекрываем внутреннюю стену (для второго форта, если он ставится снаружи/внутри неё)
-      if (innerWall && !isPrimary) {
-        const touchesInner = outerCheck.some((p) =>
-          polyEdges(innerWall.outline).some(([a, b]) => pointToSegmentDist(p, a, b) < 2.8)
-        );
-        if (touchesInner) continue;
-      }
+      // КРИТИЧЕСКИЙ ФИКС v6: строгая проверка, что внутренняя стена НЕ режет ни 1-й, ни 2-й замок!
+      if (citadelConflictsWithInnerWall(outerCheck, innerWall)) continue;
 
       // Не наезжаем на уже поставленные замки
       if (
@@ -479,10 +503,10 @@ export function generateCitadels(
         continue;
       }
 
-      // Не наезжаем ни на одну площадь!
+      // Не наезжаем на площади
       let hitsPlaza = false;
       for (const pl of plazas) {
-        const minC = pl.radius + 3.0;
+        const minC = pl.radius + 3.2;
         if (pointInPoly(pl.center, outerCheck)) {
           hitsPlaza = true;
           break;
@@ -494,14 +518,13 @@ export function generateCitadels(
       }
       if (hitsPlaza) continue;
 
-      // КРИТИЧНО: НЕ стоим прямо перед воротами и НЕ перерезаем главные въездные коридоры!
+      // Не перекрываем ворота и въездные коридоры
       if (gates.some((g) => dist(cand.center, g.pos) < Math.max(citW, citH) * 0.55 + 8.5)) {
         continue;
       }
       let blocksCorridor = false;
       for (const [cA, cB] of gateCorridors) {
-        // Проверяем ближнюю к воротам часть (первые 70% пути к площади), чтобы ворота никогда не утыкались в стену замка
-        const cMid = lerp(cA, cB, 0.72);
+        const cMid = lerp(cA, cB, isPrimary ? 0.68 : 0.52);
         if (
           polyEdges(outerCheck).some(([e1, e2]) => segmentIntersection(cA, cMid, e1, e2) !== null)
         ) {
@@ -511,18 +534,22 @@ export function generateCitadels(
       }
       if (blocksCorridor) continue;
 
-      // Проверка против моря
+      // Проверка против моря и береговой зоны
       if (sea) {
-        if (outerCheck.some((p) => pointInPoly(p, sea.waterPoly) || pointInPoly(p, sea.beachPoly))) {
+        if (
+          outerCheck.some((p) => pointInPoly(p, sea.waterPoly) || pointInPoly(p, sea.beachPoly))
+        ) {
           continue;
         }
       }
 
-      // Проверка против реки (ни одна вершина/середина стены замка не заходит в воду или на берег!)
+      // Проверка против реки (ни один угол или сторона замка не заходит в воду или берег)
       let minRivD = 35;
       if (river) {
         let wet = false;
-        for (const p of [...outerCheck, cand.center]) {
+        const ptsCheck = [...outerCheck, cand.center];
+        for (const [a, b] of polyEdges(outerCheck)) ptsCheck.push(mid(a, b));
+        for (const p of ptsCheck) {
           if (
             river.waterPolys.some((wp) => pointInPoly(p, wp)) ||
             river.bankPolys.some((bp) => pointInPoly(p, bp))
@@ -543,11 +570,9 @@ export function generateCitadels(
 
       let score: number;
       if (isPrimary) {
-        // Главный замок любит возвышенность рядом с главной площадью (18–45 кл. от центра площади)
         const idealD = Math.abs(dHub - (citW * 0.65 + 14));
         score = elev * 42 - idealD * 0.55 + Math.min(minRivD, 18) * 0.4;
       } else {
-        // Второй малый форт любит ПРОТИВОПОЛОЖНУЮ сторону города от главного замка (желательно за рекой!)
         const dFirst = citadels[0] ? dist(cand.center, citadels[0].center) : 40;
         let acrossRiver = 0;
         if (river && citadels[0]) {
@@ -569,7 +594,11 @@ export function generateCitadels(
       }
     }
 
+    }
+
     if (!bestOutline || !bestCenter) continue;
+    const citW = finalCitW;
+    const citH = finalCitH;
 
     const wallT = isPrimary ? 1.75 : 1.45;
     const halfT = wallT * 0.5;
@@ -585,7 +614,6 @@ export function generateCitadels(
       isGatehouse: false,
     }));
 
-    // Ворота замка смотрят на главную площадь!
     const edges = polyEdges(bestOutline);
     let bestEdgeIdx = 0;
     let bestEdgeDist = Infinity;

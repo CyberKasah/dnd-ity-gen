@@ -304,6 +304,140 @@ button.accent:hover:not(:disabled) {
   cursor: grabbing;
 }
 
+/* Карточка инспектора района и здания (открывается по клику) */
+#hover-card {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  width: 316px;
+  max-width: calc(100% - 28px);
+  background: rgba(20, 24, 32, 0.94);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  pointer-events: auto;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 12;
+}
+
+#hover-card.hidden {
+  display: none;
+}
+
+.hc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: #f4f7fb;
+}
+
+.hc-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hc-close-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.hc-close-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--text);
+}
+
+.hc-hint {
+  font-size: 10.5px;
+  color: var(--muted);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  padding-top: 5px;
+}
+
+.hc-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.hc-meta {
+  display: flex;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.hc-desc {
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: #c5cedb;
+  margin-top: 4px;
+}
+
+.hc-building {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.hc-btitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: #fff6db;
+}
+
+.hc-code {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #3a465c;
+  color: #ffe58f;
+}
+
+.hc-bsub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.hc-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.hc-tag {
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  color: #dbe3ef;
+}
+
 #hud {
   position: absolute;
   bottom: 14px;

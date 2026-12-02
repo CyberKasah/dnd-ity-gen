@@ -891,6 +891,246 @@ function drawPropLocal(
       break;
     }
 
+    case 'bathtub': {
+      // Деревянно-медная овальная ванна с тёплой бирюзовой водой, медными обручами и полотенцем!
+      ctx.fillStyle = '#704a26';
+      ctx.strokeStyle = '#241409';
+      ctx.lineWidth = 0.08;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, hw, hh, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Вода внутри ванны
+      ctx.fillStyle = '#47a6bd';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, hw * 0.82, hh * 0.76, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Лёгкая белая пена/блик пара
+      ctx.fillStyle = 'rgba(232, 250, 255, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(-hw * 0.2, -hh * 0.15, hw * 0.38, hh * 0.26, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Медный край / кран и сложенное белое полотенце на бортике
+      ctx.fillStyle = '#c99742';
+      ctx.beginPath();
+      ctx.arc(hw * 0.72, 0, 0.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#efe8d8';
+      ctx.strokeStyle = '#6b6356';
+      ctx.lineWidth = 0.04;
+      ctx.fillRect(-hw * 0.95, -hh * 0.4, 0.24, hh * 0.8);
+      ctx.strokeRect(-hw * 0.95, -hh * 0.4, 0.24, hh * 0.8);
+      break;
+    }
+
+    case 'outhouse': {
+      // Деревянный уличный сортир во дворе бедняков (дощатая двускатная крыша + каменный порожек)
+      ctx.fillStyle = '#9e978b';
+      ctx.fillRect(-hw * 0.45, hh - 0.05, w * 0.45, 0.28);
+
+      ctx.fillStyle = '#6e4d2d';
+      ctx.fillRect(-hw, -hh, w, h);
+      ctx.fillStyle = '#855f38';
+      ctx.fillRect(-hw, -hh, w, h * 0.5);
+
+      ctx.strokeStyle = 'rgba(38, 22, 10, 0.48)';
+      ctx.lineWidth = 0.05;
+      for (let x = -hw + 0.22; x < hw; x += 0.24) {
+        ctx.beginPath();
+        ctx.moveTo(x, -hh);
+        ctx.lineTo(x, hh);
+        ctx.stroke();
+      }
+      // Конёк крыши
+      ctx.strokeStyle = '#362110';
+      ctx.lineWidth = 0.1;
+      ctx.beginPath();
+      ctx.moveTo(-hw, 0);
+      ctx.lineTo(hw, 0);
+      ctx.stroke();
+      ctx.strokeStyle = '#1f1208';
+      ctx.lineWidth = 0.08;
+      ctx.strokeRect(-hw, -hh, w, h);
+      break;
+    }
+
+    case 'workbench': {
+      // Столярный / ремесленный верстак с тисками, досками и инструментом
+      ctx.fillStyle = '#8f6338';
+      ctx.fillRect(-hw, -hh, w, h);
+      ctx.strokeStyle = '#241409';
+      ctx.lineWidth = 0.08;
+      ctx.strokeRect(-hw, -hh, w, h);
+
+      // Доска в работе
+      ctx.fillStyle = '#c9a06a';
+      ctx.fillRect(-hw * 0.72, -hh * 0.32, w * 0.52, h * 0.36);
+      ctx.strokeStyle = '#523418';
+      ctx.lineWidth = 0.04;
+      ctx.strokeRect(-hw * 0.72, -hh * 0.32, w * 0.52, h * 0.36);
+
+      // Металлические инструменты и тиски
+      ctx.fillStyle = '#575e66';
+      ctx.fillRect(hw * 0.2, -hh * 0.45, 0.34, 0.14);
+      ctx.fillRect(hw * 0.45, hh * 0.12, 0.14, 0.36);
+      ctx.fillStyle = '#363a40';
+      ctx.fillRect(-hw - 0.1, hh * 0.2, 0.16, 0.28);
+      break;
+    }
+
+    case 'chest': {
+      // Окованный железом сундук с замком
+      ctx.fillStyle = '#784c24';
+      ctx.fillRect(-hw, -hh, w, h);
+      ctx.strokeStyle = '#211307';
+      ctx.lineWidth = 0.075;
+      ctx.strokeRect(-hw, -hh, w, h);
+      // Железные полосы и замочная скважина
+      ctx.fillStyle = '#3d4147';
+      ctx.fillRect(-hw * 0.65, -hh, 0.12, h);
+      ctx.fillRect(hw * 0.53, -hh, 0.12, h);
+      ctx.fillStyle = '#d4aa42';
+      ctx.fillRect(-0.08, hh - 0.12, 0.16, 0.14);
+      break;
+    }
+
+    case 'wardrobe': {
+      // Резной платяной шкаф с филёнками
+      ctx.fillStyle = '#5e3a1c';
+      ctx.fillRect(-hw, -hh, w, h);
+      ctx.fillStyle = '#7d5029';
+      ctx.fillRect(-hw + 0.08, -hh + 0.08, w - 0.16, h - 0.16);
+      ctx.strokeStyle = '#211307';
+      ctx.lineWidth = 0.075;
+      ctx.strokeRect(-hw, -hh, w, h);
+      ctx.beginPath();
+      ctx.moveTo(0, -hh + 0.08);
+      ctx.lineTo(0, hh - 0.08);
+      ctx.stroke();
+      break;
+    }
+
+    case 'crane': {
+      // Портовый поворотный кран на каменном/деревянном основании со стрелой и грузом!
+      ctx.fillStyle = '#857e72';
+      ctx.strokeStyle = '#24221f';
+      ctx.lineWidth = 0.09;
+      ctx.beginPath();
+      ctx.arc(-hw * 0.35, 0, hh * 0.52, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Деревянный корпус лебёдки
+      ctx.fillStyle = '#754e28';
+      ctx.fillRect(-hw * 0.72, -hh * 0.32, w * 0.42, h * 0.64);
+      ctx.strokeStyle = '#26170a';
+      ctx.lineWidth = 0.07;
+      ctx.strokeRect(-hw * 0.72, -hh * 0.32, w * 0.42, h * 0.64);
+
+      // Длинная стрела крана (выступает к воде/пирсу)
+      ctx.strokeStyle = '#5c3b1c';
+      ctx.lineWidth = 0.24;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.35, 0);
+      ctx.lineTo(hw * 0.92, 0);
+      ctx.stroke();
+
+      // Канат и подвешенный ящик на конце стрелы
+      ctx.strokeStyle = '#cbb486';
+      ctx.lineWidth = 0.07;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.3, 0);
+      ctx.lineTo(hw * 0.88, 0);
+      ctx.stroke();
+
+      ctx.fillStyle = '#a87c4a';
+      ctx.strokeStyle = '#26170a';
+      ctx.lineWidth = 0.06;
+      ctx.fillRect(hw * 0.68, -0.34, 0.68, 0.68);
+      ctx.strokeRect(hw * 0.68, -0.34, 0.68, 0.68);
+      break;
+    }
+
+    case 'shipyard_hull': {
+      // СТАПЕЛЬ ВЕРФИ: строящийся остов корабля (киль, шпангоуты, леса и рельсы спуска!)
+      // Поперечные деревянные рельсы-клетки стапеля
+      ctx.fillStyle = '#634426';
+      ctx.strokeStyle = '#26170a';
+      ctx.lineWidth = 0.06;
+      for (let x = -hw * 0.9; x <= hw * 0.9; x += 0.95) {
+        ctx.fillRect(x - 0.14, -hh * 0.95, 0.28, h * 0.95);
+        ctx.strokeRect(x - 0.14, -hh * 0.95, 0.28, h * 0.95);
+      }
+
+      // Наружные деревянные строительные леса по бокам корпуса
+      ctx.fillStyle = '#8f6940';
+      ctx.fillRect(-hw * 0.72, -hh - 0.38, w * 0.72, 0.36);
+      ctx.strokeRect(-hw * 0.72, -hh - 0.38, w * 0.72, 0.36);
+      ctx.fillRect(-hw * 0.72, hh + 0.02, w * 0.72, 0.36);
+      ctx.strokeRect(-hw * 0.72, hh + 0.02, w * 0.72, 0.36);
+
+      // Контур недостроенного корпуса
+      ctx.beginPath();
+      ctx.moveTo(hw * 0.92, 0);
+      ctx.quadraticCurveTo(hw * 0.4, hh * 0.85, -hw * 0.75, hh * 0.7);
+      ctx.lineTo(-hw * 0.9, hh * 0.48);
+      ctx.lineTo(-hw * 0.9, -hh * 0.48);
+      ctx.lineTo(-hw * 0.75, -hh * 0.7);
+      ctx.quadraticCurveTo(hw * 0.4, -hh * 0.85, hw * 0.92, 0);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(138, 96, 52, 0.32)';
+      ctx.fill();
+      ctx.strokeStyle = '#472c14';
+      ctx.lineWidth = 0.16;
+      ctx.stroke();
+
+      // Продольный брус киля
+      ctx.strokeStyle = '#5c3a1a';
+      ctx.lineWidth = 0.24;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.88, 0);
+      ctx.lineTo(hw * 0.88, 0);
+      ctx.stroke();
+
+      // Рёбра-шпангоуты строящегося судна
+      ctx.strokeStyle = '#9e7042';
+      ctx.lineWidth = 0.13;
+      for (let x = -hw * 0.72; x <= hw * 0.65; x += 0.62) {
+        const span = hh * (0.72 - Math.abs(x / hw) * 0.34);
+        ctx.beginPath();
+        ctx.moveTo(x, -span);
+        ctx.lineTo(x, span);
+        ctx.stroke();
+      }
+      break;
+    }
+
+    case 'timber_pile': {
+      // Штабель корабельных брёвен, перетянутый верёвками
+      const logs = 4;
+      const lh = h / logs;
+      for (let i = 0; i < logs; i++) {
+        const y = -hh + i * lh;
+        ctx.fillStyle = i % 2 === 0 ? '#855c34' : '#9c7044';
+        ctx.fillRect(-hw, y + 0.02, w, lh - 0.04);
+        ctx.strokeStyle = '#2d1c0d';
+        ctx.lineWidth = 0.055;
+        ctx.strokeRect(-hw, y + 0.02, w, lh - 0.04);
+      }
+      ctx.strokeStyle = '#d4c298';
+      ctx.lineWidth = 0.09;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.45, -hh);
+      ctx.lineTo(-hw * 0.45, hh);
+      ctx.moveTo(hw * 0.45, -hh);
+      ctx.lineTo(hw * 0.45, hh);
+      ctx.stroke();
+      break;
+    }
+
     case 'boulder': {
       ctx.fillStyle = '#928c80';
       ctx.strokeStyle = '#2b2824';
@@ -1855,7 +2095,7 @@ export function renderBuildingsAndProps(
 
       if (
         b.floorPattern &&
-        (room.role === 'sanctuary' || room.role === 'council' || room.role === 'stall_bay')
+        (room.role === 'sanctuary' || room.role === 'council' || room.role === 'living_room' || room.role === 'stall_bay')
       ) {
         drawSpecialFloorOverlay(ctx, b, room.center);
       } else {
@@ -1899,6 +2139,7 @@ export function renderBuildingsAndProps(
         !drewStairs &&
         (room.role === 'tavern_main' ||
           room.role === 'hall' ||
+          room.role === 'living_room' ||
           room.role === 'council' ||
           room.role === 'throne')
       ) {

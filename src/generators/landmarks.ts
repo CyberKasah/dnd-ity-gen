@@ -38,12 +38,14 @@ import type {
   CityConfig,
   District,
   Gate,
+  InnerWallData,
   LandmarkBuildingType,
   ManorStyle,
   OuterDefenseData,
   Plaza,
   Polygon,
   PolygonWithHoles,
+  ResidentialTier,
   RiverData,
   Road,
   SeaData,
@@ -57,6 +59,7 @@ export interface BuildingLot {
   frontEdge: Segment;
   rotation: number;
   type: BuildingType;
+  residentialTier?: ResidentialTier;
   wallStyle: 'stone' | 'timber';
   roofColor?: string;
   churchRoofStyle?: ChurchRoofStyle;
@@ -88,6 +91,7 @@ export interface LandmarksResult {
   lots: BuildingLot[];
   occupiedByBlock: Map<string, Polygon[]>;
   placedCounts: Record<LandmarkBuildingType, number>;
+  unplacedTypes: LandmarkBuildingType[];
 }
 
 export interface SuburbsResult {
@@ -185,11 +189,8 @@ interface BuiltLandmark {
 }
 
 /**
- * 4 разных архитектурных стиля особняков знати (с ярко заметными садами, ротондами, колоннадами и полами):
- * - `l_rotunda`: Г-образный особняк с угловой башней-ротондой + сад
- * - `courtyard_villa`: П-образная вилла с внутренним фонтанным садом
- * - `twin_wing`: Т-образная усадьба с двумя крыльями и садом
- * - `townhouse_palace`: компактный городской дворец с садом (гарантированно влезает в любой квартал!)
+ * 4 разных архитектурных стиля богатых особняков — КАЖДЫЙ с логичной планировкой:
+ * парадный зал / гостиная, спальни, кухня И отдельная ВНУТРЕННЯЯ ВАННАЯ КОМНАТА (`bathroom`)!
  */
 function buildManorByStyle(
   style: ManorStyle,
@@ -208,16 +209,17 @@ function buildManorByStyle(
   const roofCol = rng.pick(['#732932', '#3a4f70', '#7a3f28', '#513761']);
 
   if (style === 'townhouse_palace') {
-    const w = 9.6 * s;
-    const d = 10.6 * s;
-    const houseD = 6.8 * s;
+    const w = 9.8 * s;
+    const d = 10.8 * s;
+    const houseD = 7.0 * s;
     const footprint = rect(0, 0.55 * s, w, houseD);
     const yardPoly = rect(0.15 * s, houseD, w - 0.15 * s, d);
 
     const authoredRooms: AuthoredRoomSpec[] = [
-      { role: 'council', polygon: rect(0, 0.55 * s, w * 0.56, houseD), floorMaterial: 'stone_tile' },
-      { role: 'bedroom', polygon: rect(w * 0.56, 0.55 * s, w, houseD * 0.54), floorMaterial: 'wood_light' },
-      { role: 'kitchen', polygon: rect(w * 0.56, houseD * 0.54, w, houseD), floorMaterial: 'warm_tile' },
+      { role: 'living_room', polygon: rect(0, 0.55 * s, w * 0.52, houseD * 0.62), floorMaterial: 'stone_tile' },
+      { role: 'kitchen', polygon: rect(0, houseD * 0.62, w * 0.52, houseD), floorMaterial: 'warm_tile' },
+      { role: 'bedroom', polygon: rect(w * 0.52, 0.55 * s, w, houseD * 0.62), floorMaterial: 'wood_light' },
+      { role: 'bathroom', polygon: rect(w * 0.52, houseD * 0.62, w, houseD), floorMaterial: 'stone_tile' },
     ];
     const columns: Vec2[] = [pt(w * 0.24, 0.36 * s), pt(w * 0.42, 0.36 * s), pt(w * 0.58, 0.36 * s)];
 
@@ -228,6 +230,7 @@ function buildManorByStyle(
           frontEdge: [pt(0, 0.55 * s), pt(w, 0.55 * s)],
           rotation: rot,
           type: 'manor',
+          residentialTier: 'noble',
           manorStyle: style,
           wallStyle: 'stone',
           roofColor: roofCol,
@@ -267,11 +270,11 @@ function buildManorByStyle(
     const yardPoly = rect(wingW, frontD, w - wingW, d);
 
     const authoredRooms: AuthoredRoomSpec[] = [
-      { role: 'council', polygon: rect(wingW, 0.7 * s, w - wingW, frontD), floorMaterial: 'stone_tile' },
-      { role: 'hall', polygon: rect(0, 0.7 * s, wingW, d * 0.58), floorMaterial: 'wood_dark' },
-      { role: 'kitchen', polygon: rect(0, d * 0.58, wingW, d), floorMaterial: 'warm_tile' },
-      { role: 'bedroom', polygon: rect(w - wingW, 0.7 * s, w, d * 0.55), floorMaterial: 'wood_light' },
-      { role: 'bedroom', polygon: rect(w - wingW, d * 0.55, w, d), floorMaterial: 'wood_light' },
+      { role: 'living_room', polygon: rect(wingW, 0.7 * s, w - wingW, frontD), floorMaterial: 'stone_tile' },
+      { role: 'hall', polygon: rect(0, 0.7 * s, wingW, d * 0.55), floorMaterial: 'wood_dark' },
+      { role: 'kitchen', polygon: rect(0, d * 0.55, wingW, d), floorMaterial: 'warm_tile' },
+      { role: 'bedroom', polygon: rect(w - wingW, 0.7 * s, w, d * 0.62), floorMaterial: 'wood_light' },
+      { role: 'bathroom', polygon: rect(w - wingW, d * 0.62, w, d), floorMaterial: 'stone_tile' },
     ];
     const columns: Vec2[] = [
       pt(w * 0.3, 0.45 * s),
@@ -287,6 +290,7 @@ function buildManorByStyle(
           frontEdge: [pt(0, 0.7 * s), pt(w, 0.7 * s)],
           rotation: rot,
           type: 'manor',
+          residentialTier: 'noble',
           manorStyle: style,
           wallStyle: 'stone',
           roofColor: roofCol,
@@ -327,7 +331,8 @@ function buildManorByStyle(
     const yardPoly = rect(stemU1, topD, w, d);
 
     const authoredRooms: AuthoredRoomSpec[] = [
-      { role: 'council', polygon: rect(stemU0, 0.7 * s, stemU1, d), floorMaterial: 'stone_tile' },
+      { role: 'living_room', polygon: rect(stemU0, 0.7 * s, stemU1, d * 0.66), floorMaterial: 'stone_tile' },
+      { role: 'bathroom', polygon: rect(stemU0, d * 0.66, stemU1, d), floorMaterial: 'stone_tile' },
       { role: 'bedroom', polygon: rect(0, 0.7 * s, stemU0, topD), floorMaterial: 'wood_light' },
       { role: 'kitchen', polygon: rect(stemU1, 0.7 * s, w, topD), floorMaterial: 'warm_tile' },
     ];
@@ -344,6 +349,7 @@ function buildManorByStyle(
           frontEdge: [pt(0, 0.7 * s), pt(w, 0.7 * s)],
           rotation: rot,
           type: 'manor',
+          residentialTier: 'noble',
           manorStyle: style,
           wallStyle: 'stone',
           roofColor: roofCol,
@@ -402,8 +408,8 @@ function buildManorByStyle(
     cleanPoly([pt(rotU0, 0.7 * s), pt(rotCx, 0.7 * s), ...rotArc, pt(rotU0, rotV1)], 0.08)
   );
   const authoredRooms: AuthoredRoomSpec[] = [
-    { role: 'council', polygon: rect(0, 0.7 * s, hallU1, mainD), floorMaterial: 'stone_tile' },
-    { role: 'hall', polygon: rect(hallU1, 0.7 * s, rotU0, mainD), floorMaterial: 'wood_dark' },
+    { role: 'living_room', polygon: rect(0, 0.7 * s, hallU1, mainD), floorMaterial: 'stone_tile' },
+    { role: 'bathroom', polygon: rect(hallU1, 0.7 * s, rotU0, mainD), floorMaterial: 'stone_tile' },
     { role: 'rotunda', polygon: rotundaPoly, floorMaterial: 'warm_tile' },
     { role: 'bedroom', polygon: rect(0, mainD, wingW, mainD + (d - mainD) * 0.55), floorMaterial: 'wood_light' },
     { role: 'kitchen', polygon: rect(0, mainD + (d - mainD) * 0.55, wingW, d), floorMaterial: 'warm_tile' },
@@ -424,6 +430,7 @@ function buildManorByStyle(
         frontEdge: [pt(0, 0.7 * s), pt(rotCx, 0.7 * s)],
         rotation: rot,
         type: 'manor',
+        residentialTier: 'noble',
         manorStyle: style,
         rotundaCenter: pt(rotCx, rotCy),
         rotundaRadius: rotR,
@@ -874,19 +881,15 @@ function buildLandmarkTemplate(
   return null;
 }
 
-/**
- * 3-ФАЗНОЕ ГАРАНТИРОВАННОЕ РАЗМЕЩЕНИЕ ЗНАКОВЫХ ЗДАНИЙ (включая все 4 вида особняков!):
- * - Фаза 1: фасадная посадка вдоль улиц (предпочитая главную площадь, ворота, знатные районы).
- * - Фаза 2: центрированная посадка в просторные кварталы (6 углов).
- * - Фаза 3: плотный сетчатый поиск по внутренности всех крупных кварталов (с адаптивным масштабом до 0.60),
- *   чтобы особняки, храмы, ратуши и таверны НЕ пропадали, даже если включены все типы сразу!
- */
 export function generateLandmarks(
   config: CityConfig,
   blocks: LandmarkBlockInfo[],
   plazas: Plaza[],
   gates: Gate[],
   districts: District[],
+  sea: SeaData | null,
+  innerWall: InnerWallData | null,
+  river: RiverData | null,
   rng: RNG
 ): LandmarksResult {
   const lots: BuildingLot[] = [];
@@ -904,6 +907,7 @@ export function generateLandmarks(
     barracks: 0,
     manor: 0,
   };
+  const unplacedTypes: LandmarkBuildingType[] = [];
 
   let remainingStables = en.stables ? clamp(Math.round(counts.stables), 0, 6) : 0;
   let remainingTaverns = en.tavern ? clamp(Math.round(counts.tavern), 0, 6) : 0;
@@ -931,9 +935,8 @@ export function generateLandmarks(
     }
   };
 
-  // Приоритет у главной площади: Ратуша -> Особняк -> Собор -> Таверны -> Конюшни -> Казармы -> Кузницы
   pushN('townhall', counts.townhall, 'plaza');
-  pushN('manor', insideManorsWanted, 'plaza');
+  pushN('manor', insideManorsWanted, 'noble');
   pushN('temple', counts.temple, 'plaza');
 
   if (remainingTaverns > 0 && remainingStables > 0) {
@@ -964,7 +967,7 @@ export function generateLandmarks(
     const scoredBlocks = blocks
       .map((blk) => {
         const c = polyCentroid(blk.poly);
-        const distObj = assignDistrict(c, districts);
+        const distObj = assignDistrict(c, districts, sea, innerWall, river);
         let score = rng.range(0, 4) + Math.min(45, polyArea(blk.poly) * 0.06);
         if (req.prefer === 'plaza' && mainPlazaCenter) {
           score += Math.max(0, 52 - dist(c, mainPlazaCenter));
@@ -972,7 +975,7 @@ export function generateLandmarks(
           const minGD = Math.min(...gates.map((g) => dist(c, g.pos)));
           score += Math.max(0, 38 - minGD);
         } else if (req.prefer === 'noble') {
-          score += distObj.wealth * 35;
+          score += distObj.wealth * 44;
         }
         return { blk, distObj, score };
       })
@@ -1046,7 +1049,7 @@ export function generateLandmarks(
       }
     }
 
-    // ФАЗА 2 & 3 (РЕЗЕРВ): Поиск по сетке точек внутри крупнейших кварталов (8 углов, масштаб до 0.58)
+    // ФАЗА 2 & 3 (РЕЗЕРВ): Поиск по сетке точек внутри крупнейших кварталов
     if (!placed && !req.attachStables) {
       const largestBlocks = scoredBlocks
         .slice()
@@ -1063,11 +1066,11 @@ export function generateLandmarks(
         -Math.PI * 0.75,
       ];
 
-      for (const scaleF of [baseScale * 0.85, baseScale * 0.72, 0.62]) {
+      for (const scaleF of [baseScale * 0.85, baseScale * 0.72, 0.6]) {
         if (placed) break;
         for (const { blk, distObj } of largestBlocks) {
           if (placed) break;
-          if (polyArea(blk.poly) < 65) continue;
+          if (polyArea(blk.poly) < 62) continue;
           const occ = occupiedByBlock.get(blk.blockId) ?? [];
           const bb = polyBounds(blk.poly);
           const center0 = polyCentroid(blk.poly);
@@ -1136,21 +1139,26 @@ export function generateLandmarks(
       }
     }
 
-    if (!placed && req.attachStables) {
-      queue.push({ type: 'tavern', prefer: 'gate', attachStables: false });
-      queue.push({ type: 'stables', prefer: 'gate', attachStables: false });
+    if (!placed) {
+      if (req.attachStables) {
+        queue.push({ type: 'tavern', prefer: 'gate', attachStables: false });
+        queue.push({ type: 'stables', prefer: 'gate', attachStables: false });
+      } else {
+        unplacedTypes.push(req.type);
+      }
     }
   }
 
-  return { lots, occupiedByBlock, placedCounts };
+  return { lots, occupiedByBlock, placedCounts, unplacedTypes };
 }
 
 /**
- * ПРИГОРОДНЫЕ СЛОБОДЫ И ЗАГОРОДНЫЕ УСАДЬБЫ:
- * - Каждая грунтовая дорога/тропа привязана точкой начала СТРОГО к реальной точке
- *   главного выездного тракта снаружи рва (0 висящих отдельно в поле полосок!).
- * - Усадьбы знати (если manorPlacement === 'outside' | 'both') строятся на просторных
- *   сухих полянах вдали от моря/реки/рва с подъездной аллеей до ближайшего тракта!
+ * ВНЕШНИЕ РАЙОНЫ ГОРОДА:
+ * 1) БОЛЬШОЙ ПОРТОВЫЙ КВАРТАЛ (`sea.harborZonePoly` между крепостью и каменной набережной):
+ *    большие товарные склады, таможня/портовая лавка и прибрежная таверна моряков вдоль портового проспекта!
+ * 2) ЗАГОРОДНЫЕ ОСОБНЯКИ ЛОРДОВ (если manorPlacement === 'outside' | 'both') с подъездной аллеей.
+ * 3) ПРИГОРОДНЫЕ СЛОБОДЫ У ВОРОТ (работают даже для городов без стен вдоль выездных трактов!) +
+ *    пристыкованные грунтовые улочки.
  */
 export function generateSuburbsAndEstates(
   config: CityConfig,
@@ -1166,34 +1174,38 @@ export function generateSuburbsAndEstates(
   existingPlacedManors: number,
   rng: RNG
 ): SuburbsResult {
-  if (!config.hasWalls || config.wallType === 'none') {
-    return { lots: [], suburbRoads: [] };
-  }
-
   const W = config.gridWidth;
   const H = config.gridHeight;
   const subLots: BuildingLot[] = [];
   const suburbRoads: Road[] = [];
   const occupied: Polygon[] = [];
-  const defaultDist = districts[districts.length - 1] ?? districts[0];
+  const defaultDist =
+    districts.find((d) => d.type === 'slums') ?? districts[districts.length - 1] ?? districts[0];
+  const harborDist = districts.find((d) => d.type === 'harbor') ?? defaultDist;
   let subRoadSeq = 0;
 
   const hitsWater = (pt: Vec2): boolean => {
-    if (sea && (pointInPoly(pt, sea.waterPoly) || pointInPoly(pt, sea.beachPoly))) return true;
+    if (sea && pointInPoly(pt, sea.waterPoly)) return true;
     if (unifiedWater.some((w) => pointInPolyWithHoles(pt, w))) return true;
     if (moatPoly.some((m) => pointInPolyWithHoles(pt, m))) return true;
     if (river && river.bankPolys.some((bp) => pointInPoly(pt, bp))) return true;
     return false;
   };
 
-  const isFreeOutside = (poly: Polygon): boolean => {
+  const isFreeOutside = (poly: Polygon, allowHarborQuayEdge = false): boolean => {
     const samplePts: Vec2[] = [...poly, polyCentroid(poly)];
     for (const [a, b] of polyEdges(poly)) samplePts.push(mid(a, b));
 
     for (const p of samplePts) {
       if (p.x < 1.8 || p.x > W - 1.8 || p.y < 1.8 || p.y > H - 1.8) return false;
-      if (pointInPoly(p, wallOuterPoly)) return false;
+      if (config.hasWalls && config.wallType !== 'none' && pointInPoly(p, wallOuterPoly)) {
+        return false;
+      }
+      if (!config.hasWalls || config.wallType === 'none') {
+        if (pointInPoly(p, wallOuterPoly)) return false;
+      }
       if (hitsWater(p)) return false;
+      if (!allowHarborQuayEdge && sea && pointInPoly(p, sea.beachPoly)) return false;
       if (outerDefense && outerDefense.palisadeOutline.length >= 3) {
         if (pointInPoly(p, outerDefense.palisadeOutline)) return false;
       }
@@ -1207,10 +1219,17 @@ export function generateSuburbsAndEstates(
         if (intersectPolys(poly, ravZone).length > 0) return false;
       }
     }
+    if (sea) {
+      for (const slot of sea.shipyardSlots) {
+        if (dist(polyCentroid(poly), slot.pos) < slot.length * 0.72) return false;
+      }
+      for (const cr of sea.craneSpots) {
+        if (dist(polyCentroid(poly), cr.pos) < 3.4) return false;
+      }
+    }
     return !overlapsExisting(poly, occupied);
   };
 
-  /** Строит грунтовую дорогу, проверяя только сухую внешнюю зону (0 обрывов!) */
   const addDirtRoad = (ctrl: Vec2[], width: number): Road | null => {
     const pts = resamplePolyline(sampleCatmullRom(ctrl, 8), 1.3);
     if (pts.length < 2) return null;
@@ -1232,26 +1251,80 @@ export function generateSuburbsAndEstates(
     return r;
   };
 
-  /** Находит реальную точку на главном выездном тракте снаружи рва и передовой обороны */
-  const findRealExitRoadAnchor = (gate: Gate, distFromGate: number): { pt: Vec2; dir: Vec2 } | null => {
-    const approx = add(gate.pos, scale(gate.normal, distFromGate));
-    let bestPt: Vec2 | null = null;
-    let bestDir: Vec2 = gate.normal;
-    let bestD = 12;
+  // --- 0. БОЛЬШОЙ ПОРТОВЫЙ РАЙОН: склады, мастерские верфи, доковые лавки и трактир моряков ---
+  if (sea && sea.coastLine.length >= 8) {
+    const seaOut: Vec2 =
+      sea.side === 'south'
+        ? { x: 0, y: 1 }
+        : sea.side === 'north'
+          ? { x: 0, y: -1 }
+          : sea.side === 'east'
+            ? { x: 1, y: 0 }
+            : { x: -1, y: 0 };
+    const seaIn = scale(seaOut, -1);
+    const alongCoast = perp(seaOut);
 
-    for (const r of roads) {
-      if (r.tier !== 'main') continue;
-      const hit = nearestOnPolyline(approx, r.points);
-      if (hit.dist < bestD && !pointInPoly(hit.point, wallOuterPoly) && !hitsWater(hit.point)) {
-        bestD = hit.dist;
-        bestPt = hit.point;
-        bestDir = dot(hit.tangent, gate.normal) >= 0 ? hit.tangent : scale(hit.tangent, -1);
+    const qStart = Math.floor(sea.coastLine.length * 0.13);
+    const qEnd = Math.ceil(sea.coastLine.length * 0.87);
+    const harborSpan = sea.coastLine.slice(qStart, qEnd + 1);
+
+    // Проходим вдоль всей портовой бухты, плотно застраивая тыльную сторону Портового проспекта (~11.6 кл. от воды)
+    let dockSeq = 0;
+    for (let i = 1; i < harborSpan.length - 1; i++) {
+      const coastPt = harborSpan[i];
+      const nextPt = harborSpan[Math.min(harborSpan.length - 1, i + 1)];
+      const tang = norm(sub(nextPt, coastPt));
+      const dir = dot(tang, alongCoast) >= 0 ? tang : scale(tang, -1);
+
+      const isWarehouse = dockSeq % 3 !== 2;
+      const w = isWarehouse ? rng.range(7.8, 10.6) : rng.range(5.4, 7.2);
+      const d = isWarehouse ? rng.range(4.8, 6.2) : rng.range(4.6, 5.6);
+
+      // Пробуем 3 отступа за Портовым проспектом (11.4 / 12.2 / 13.0 кл. от кромки воды)
+      let placedDock = false;
+      for (const distIn of [11.4, 12.2, 13.0]) {
+        const p0 = add(coastPt, scale(seaIn, distIn));
+        const p1 = add(p0, scale(dir, w));
+        const p2 = add(p1, scale(seaIn, d));
+        const p3 = add(p0, scale(seaIn, d));
+        const poly = ensurePositiveWinding([p0, p1, p2, p3]);
+
+        if (!isFreeOutside(poly, true)) continue;
+
+        const bType: BuildingType = isWarehouse
+          ? config.enabledBuildings.warehouse
+            ? 'warehouse'
+            : 'shop'
+          : config.enabledBuildings.shop
+            ? 'shop'
+            : 'house';
+
+        subLots.push({
+          footprint: poly,
+          frontEdge: [p0, p1],
+          rotation: normalizeAngle(angleOf(dir)),
+          type: bType,
+          residentialTier: 'common',
+          wallStyle: isWarehouse ? 'stone' : 'timber',
+          roofColor: isWarehouse ? '#4b5a6b' : '#85583a',
+          districtId: harborDist.id,
+          blockId: 'harbor_docks',
+          awningEdge:
+            bType === 'shop' ? [lerp(p0, p1, 0.16), lerp(p0, p1, 0.84)] : undefined,
+          awningColor:
+            bType === 'shop' ? rng.pick(['#355f8f', '#a63b32', '#b0862e']) : undefined,
+        });
+        const pad = offsetPoly(poly, -0.75);
+        occupied.push(pad.length >= 3 ? pad : poly);
+        dockSeq++;
+        placedDock = true;
+        break;
       }
+      if (placedDock) i++; // пропускаем шаг, чтобы склады стояли аккуратно с небольшим проходом
     }
-    return bestPt ? { pt: bestPt, dir: norm(bestDir) } : null;
-  };
+  }
 
-  // --- 1. ЗАГОРОДНЫЕ ОСОБНЯКИ ЛОРДОВ (разных видов + гарантированная аллея до тракта!) ---
+  // --- 1. ЗАГОРОДНЫЕ ОСОБНЯКИ ЛОРДОВ ---
   const totalWantedManors = config.enabledBuildings.manor
     ? clamp(Math.round(config.landmarkCounts.manor), 0, 6)
     : 0;
@@ -1277,6 +1350,7 @@ export function generateSuburbsAndEstates(
       for (let x = 3; x <= W - 14; x += 12) {
         const c = { x: x + 6.5, y: y + 6.5 };
         if (pointInPoly(c, wallOuterPoly) || hitsWater(c)) continue;
+        if (sea && pointInPoly(c, sea.harborZonePoly)) continue;
         anchors.push({ x, y });
       }
     }
@@ -1317,7 +1391,6 @@ export function generateSuburbsAndEstates(
         const pad = offsetPoly(built.totalBoundsPoly, -2.4);
         occupied.push(pad.length >= 3 ? pad : built.totalBoundsPoly);
 
-        // Подъездная аллея от крыльца особняка прямо до ближайшего внешнего тракта
         const frontMid = mid(built.lots[0].frontEdge[0], built.lots[0].frontEdge[1]);
         const outFront = scale(
           perp(norm(sub(built.lots[0].frontEdge[1], built.lots[0].frontEdge[0]))),
@@ -1351,8 +1424,29 @@ export function generateSuburbsAndEstates(
     }
   }
 
-  // --- 2. РАЗВИТЫЕ ПРИГОРОДНЫЕ СЛОБОДЫ У ВОРОТ + ГРУНТОВЫЕ УЛОЧКИ, ПРИСТЫКОВАННЫЕ К ТРАКТУ ---
-  if (config.enabledBuildings.house && config.wallMargin >= 11) {
+  // --- 2. ПРИГОРОДНЫЕ СЛОБОДЫ У ВОРОТ (дома вдоль тракта + чистые обжитые боковые улочки!) ---
+  const findRealExitRoadAnchor = (
+    gate: Gate,
+    distFromGate: number
+  ): { pt: Vec2; dir: Vec2 } | null => {
+    const approx = add(gate.pos, scale(gate.normal, distFromGate));
+    let bestPt: Vec2 | null = null;
+    let bestDir: Vec2 = gate.normal;
+    let bestD = 12;
+
+    for (const r of roads) {
+      if (r.tier !== 'main') continue;
+      const hit = nearestOnPolyline(approx, r.points);
+      if (hit.dist < bestD && !pointInPoly(hit.point, wallOuterPoly) && !hitsWater(hit.point)) {
+        bestD = hit.dist;
+        bestPt = hit.point;
+        bestDir = dot(hit.tangent, gate.normal) >= 0 ? hit.tangent : scale(hit.tangent, -1);
+      }
+    }
+    return bestPt ? { pt: bestPt, dir: norm(bestDir) } : null;
+  };
+
+  if (config.enabledBuildings.house && config.wallMargin >= 11 && gates.length > 0) {
     const hasMoat = moatPoly.length > 0;
     const baseDist =
       config.wallThickness * 0.5 +
@@ -1360,37 +1454,27 @@ export function generateSuburbsAndEstates(
       (outerDefense ? 4.4 : 0);
 
     for (const g of gates) {
-      const anchorInfo = findRealExitRoadAnchor(g, baseDist + 4.5);
+      if (sea && pointInPoly(add(g.pos, scale(g.normal, baseDist + 2)), sea.harborZonePoly)) {
+        continue;
+      }
+
+      const anchorInfo = findRealExitRoadAnchor(g, baseDist + 4.8);
       const roadDir = anchorInfo?.dir ?? g.normal;
       const sideDir = perp(roadDir);
-
-      // Точка ответвления боковой улочки СТРОГО лежит на полотне выездного тракта!
       const branchOrigin = anchorInfo?.pt ?? null;
 
       for (const side of [-1, 1]) {
-        let lane: Road | null = null;
-        if (branchOrigin) {
-          const laneLen = rng.range(13, 21);
-          const laneEnd = add(branchOrigin, scale(sideDir, side * laneLen));
-          lane = addDirtRoad(
-            [
-              branchOrigin,
-              add(lerp(branchOrigin, laneEnd, 0.5), scale(roadDir, rng.range(-0.8, 1.2))),
-              laneEnd,
-            ],
-            1.8
-          );
-        }
-
-        // 1-й эшелон: дома вдоль главного выездного тракта (до 3 домов с каждой стороны)
+        // Сначала строим 1-й эшелон вдоль главного выездного тракта (с просветом на месте будущей развилки!)
         for (let step = 0; step < 3; step++) {
-          if (!rng.chance(0.75)) continue;
-          const along = baseDist + 1.5 + step * 6.4;
-          const baseRoadPt = findRealExitRoadAnchor(g, along)?.pt ?? add(g.pos, scale(roadDir, along));
-          const origin = add(baseRoadPt, scale(sideDir, side * (g.width * 0.5 + 1.3)));
+          if (step === 1 && branchOrigin) continue; // оставляем чистый перекрёсток для боковой улочки
+          if (!rng.chance(0.78)) continue;
+          const along = baseDist + 1.4 + step * 6.5;
+          const baseRoadPt =
+            findRealExitRoadAnchor(g, along)?.pt ?? add(g.pos, scale(roadDir, along));
+          const origin = add(baseRoadPt, scale(sideDir, side * (g.width * 0.5 + 1.15)));
 
-          const w = rng.range(4.6, 6.2);
-          const d = rng.range(4.2, 5.5);
+          const w = rng.range(4.4, 5.6);
+          const d = rng.range(4.0, 5.0);
           const inward = scale(sideDir, side);
           const p0 = origin;
           const p1 = add(p0, scale(roadDir, w));
@@ -1403,29 +1487,44 @@ export function generateSuburbsAndEstates(
             footprint: poly,
             frontEdge: [p0, p1],
             rotation: normalizeAngle(angleOf(roadDir)),
-            type: step === 0 && config.enabledBuildings.shop && rng.chance(0.38) ? 'shop' : 'house',
+            type:
+              step === 0 && config.enabledBuildings.shop && rng.chance(0.35) ? 'shop' : 'house',
+            residentialTier: 'slum',
             wallStyle: 'timber',
             roofColor: rng.pick(['#7a5c3d', '#6e563c', '#856544']),
             districtId: defaultDist.id,
             blockId: 'suburb_gate',
           });
-          const pad = offsetPoly(poly, -0.85);
+          const pad = offsetPoly(poly, -0.8);
           occupied.push(pad.length >= 3 ? pad : poly);
         }
 
-        // 2-й эшелон: дома вдоль боковой грунтовой улочки слободы
-        if (lane && branchOrigin) {
+        // 2-й эшелон: прямая аккуратная боковая улочка слободы —
+        // сперва пробуем поставить дома вдоль неё и добавляем саму дорогу ТОЛЬКО до последнего дома!
+        if (branchOrigin) {
           const laneDir = scale(sideDir, side);
+          const laneLotsTemp: { lot: BuildingLot; pad: Polygon; reach: number }[] = [];
+          const laneHalfW = 0.95;
+
           for (let k = 0; k < 3; k++) {
-            const alongLane = 5.2 + k * 6.0;
+            const alongLane = 4.2 + k * 5.8;
+            const laneCenter = add(branchOrigin, scale(laneDir, alongLane));
+            if (
+              laneCenter.x < 3 ||
+              laneCenter.x > W - 3 ||
+              laneCenter.y < 3 ||
+              laneCenter.y > H - 3 ||
+              hitsWater(laneCenter) ||
+              pointInPoly(laneCenter, wallOuterPoly)
+            ) {
+              break;
+            }
+
             for (const rowSide of [-1, 1]) {
-              if (!rng.chance(0.65)) continue;
-              const p0 = add(
-                add(branchOrigin, scale(laneDir, alongLane)),
-                scale(roadDir, rowSide * 1.55)
-              );
-              const w = rng.range(4.4, 5.6);
-              const d = rng.range(4.0, 5.0);
+              if (!rng.chance(0.76)) continue;
+              const w = rng.range(4.3, 5.2);
+              const d = rng.range(3.9, 4.7);
+              const p0 = add(laneCenter, scale(roadDir, rowSide * (laneHalfW + 0.55)));
               const inward = scale(roadDir, rowSide);
               const p1 = add(p0, scale(laneDir, w));
               const p2 = add(p1, scale(inward, d));
@@ -1433,18 +1532,39 @@ export function generateSuburbsAndEstates(
               const poly = ensurePositiveWinding([p0, p1, p2, p3]);
 
               if (!isFreeOutside(poly)) continue;
-              subLots.push({
-                footprint: poly,
-                frontEdge: [p0, p1],
-                rotation: normalizeAngle(angleOf(laneDir)),
-                type: 'house',
-                wallStyle: 'timber',
-                roofColor: rng.pick(['#7a5c3d', '#6b5338', '#876846']),
-                districtId: defaultDist.id,
-                blockId: 'suburb_lane',
+              const tempOcc = laneLotsTemp.map((x) => x.pad);
+              if (overlapsExisting(poly, tempOcc)) continue;
+
+              const pad = offsetPoly(poly, -0.75);
+              laneLotsTemp.push({
+                lot: {
+                  footprint: poly,
+                  frontEdge: [p0, p1],
+                  rotation: normalizeAngle(angleOf(laneDir)),
+                  type: 'house',
+                  residentialTier: 'slum',
+                  wallStyle: 'timber',
+                  roofColor: rng.pick(['#7a5c3d', '#6b5338', '#876846']),
+                  districtId: defaultDist.id,
+                  blockId: 'suburb_lane',
+                },
+                pad: pad.length >= 3 ? pad : poly,
+                reach: alongLane + w * 0.65,
               });
-              const pad = offsetPoly(poly, -0.85);
-              occupied.push(pad.length >= 3 ? pad : poly);
+            }
+          }
+
+          // Улочка появляется ТОЛЬКО если вдоль неё реально встали минимум 2 дома,
+          // и обрывается ровно у последнего дома (никаких пустых «червяков» в поле!)
+          if (laneLotsTemp.length >= 2) {
+            const maxReach = Math.max(...laneLotsTemp.map((x) => x.reach));
+            const laneEnd = add(branchOrigin, scale(laneDir, maxReach));
+            const laneRoad = addDirtRoad([branchOrigin, laneEnd], laneHalfW * 2);
+            if (laneRoad) {
+              for (const item of laneLotsTemp) {
+                subLots.push(item.lot);
+                occupied.push(item.pad);
+              }
             }
           }
         }

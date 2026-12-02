@@ -42,6 +42,7 @@ import type {
   Plaza,
   Polygon,
   PolygonWithHoles,
+  ResidentialTier,
   RiverData,
   Road,
   SeaData,
@@ -64,6 +65,7 @@ export interface LotsResult {
   lots: BuildingLot[];
   suburbRoads: Road[];
   outsideBuildingPolys: Polygon[];
+  keptRoads: Road[];
 }
 
 const SHOP_AWNING_COLORS = ['#a63b32', '#355f8f', '#b0862e', '#3c7349', '#7d4473'];
@@ -330,6 +332,26 @@ function buildCleanArchitecturalHouse(
   return { poly: ensurePositiveWinding([p0, p1, p2, p3]), frontEdge };
 }
 
+function pickResidentialTier(
+  district: District,
+  area: number,
+  rng: RNG
+): ResidentialTier {
+  if (district.type === 'slums') {
+    return area < 34 || rng.chance(0.78) ? 'slum' : 'common';
+  }
+  if (district.type === 'noble') {
+    return area >= 44 ? 'noble' : rng.chance(0.65) ? 'noble' : 'merchant';
+  }
+  if (district.type === 'market') {
+    return area >= 42 ? 'merchant' : rng.chance(0.55) ? 'merchant' : 'common';
+  }
+  if (district.type === 'harbor' || district.type === 'craft') {
+    return area < 24 && rng.chance(0.45) ? 'slum' : 'common';
+  }
+  return area >= 48 && rng.chance(0.35) ? 'merchant' : area < 23 && rng.chance(0.3) ? 'slum' : 'common';
+}
+
 function chooseBackgroundType(
   config: CityConfig,
   district: District,
@@ -344,9 +366,8 @@ function chooseBackgroundType(
 
   const fallback = (): BuildingType => (en.house ? 'house' : rng.pick(bgAllowed));
 
-  // У портовой набережной много товарных складов и торговых лавок!
-  if (nearHarbor) {
-    if (area >= 34 && en.warehouse && rng.chance(0.48)) return 'warehouse';
+  if (nearHarbor || district.type === 'harbor') {
+    if (area >= 32 && en.warehouse && rng.chance(0.52)) return 'warehouse';
     if (en.shop && rng.chance(0.35)) return 'shop';
   }
   if ((district.type === 'market' || nearMainPlaza) && en.shop && rng.chance(0.55)) {
@@ -354,16 +375,20 @@ function chooseBackgroundType(
   }
   if (district.type === 'craft') {
     if (area >= 40 && en.warehouse && rng.chance(0.28)) return 'warehouse';
-    if (en.shop && rng.chance(0.3)) return 'shop';
+    if (en.shop && rng.chance(0.32)) return 'shop';
   }
-  if (district.type === 'slums' && area >= 40 && en.warehouse && rng.chance(0.26)) {
+  if (district.type === 'slums' && area >= 40 && en.warehouse && rng.chance(0.24)) {
     return 'warehouse';
   }
   if (en.shop && rng.chance(0.18)) return 'shop';
   return fallback();
 }
 
-function wallStyleForType(type: BuildingType, wealth: number, rng: RNG): 'stone' | 'timber' {
+function wallStyleForType(
+  type: BuildingType,
+  tier: ResidentialTier,
+  rng: RNG
+): 'stone' | 'timber' {
   if (
     type === 'townhall' ||
     type === 'temple' ||
@@ -373,8 +398,10 @@ function wallStyleForType(type: BuildingType, wealth: number, rng: RNG): 'stone'
   ) {
     return 'stone';
   }
+  if (tier === 'noble') return 'stone';
+  if (tier === 'slum') return 'timber';
   if (type === 'tavern' || type === 'smithy') return rng.chance(0.75) ? 'stone' : 'timber';
-  return wealth > 0.65 && rng.chance(0.45) ? 'stone' : 'timber';
+  return tier === 'merchant' && rng.chance(0.5) ? 'stone' : 'timber';
 }
 
 export function generateLots(
@@ -396,72 +423,56 @@ export function generateLots(
   districts: District[],
   rng: RNG
 ): LotsResult {
-  const wallSetback = config.hasWalls && config.wallType !== 'none' ? 1.8 : 0.8;
+  const isUnwalled = !config.hasWalls || config.wallType === 'none';
+  const wallSetback = isUnwalled ? 0.6 : 1.8;
   const innerZone = offsetPoly(wallInnerPoly, wallSetback);
   const buildableBase = innerZone.length >= 3 ? innerZone : wallInnerPoly;
+  const cityCenter = polyCentroid(wallInnerPoly);
+  const cityBounds = polyBounds(wallInnerPoly);
+  const cityMaxR = Math.hypot(cityBounds.w, cityBounds.h) * 0.5;
 
-  const clipPolys: Polygon[] = [];
+  // Базовые не-уличные вырезы (площади, башни, внутренняя стена, река, море, замки)
   const kerb = 0.58;
-  for (const r of roads) {
-    if (r.polygon.length >= 3) {
-      const exp = offsetPoly(r.polygon, -kerb);
-      clipPolys.push(exp.length >= 3 ? exp : r.polygon);
-    }
-  }
+  const staticClips: Polygon[] = [];
   for (const pl of plazas) {
     if (pl.polygon.length >= 3) {
       const exp = offsetPoly(pl.polygon, -kerb);
-      clipPolys.push(exp.length >= 3 ? exp : pl.polygon);
+      staticClips.push(exp.length >= 3 ? exp : pl.polygon);
     }
   }
   for (const d of junctionDisks) {
     const exp = offsetPoly(d, -0.35);
-    clipPolys.push(exp.length >= 3 ? exp : d);
+    staticClips.push(exp.length >= 3 ? exp : d);
   }
   for (const t of towers) {
-    clipPolys.push(circlePoly(t.center, t.radius + 1.5, 12));
+    staticClips.push(circlePoly(t.center, t.radius + 1.5, 12));
   }
   if (innerWall && innerWall.outline.length >= 3) {
     const loop = [...innerWall.outline, innerWall.outline[0]];
     const rib = polylineToRibbon(loop, innerWall.thickness * 0.5 + 1.45);
-    if (rib.length >= 3) clipPolys.push(rib);
+    if (rib.length >= 3) staticClips.push(rib);
     for (const it of innerWall.towers) {
-      clipPolys.push(circlePoly(it.center, it.radius + 1.45, 12));
+      staticClips.push(circlePoly(it.center, it.radius + 1.45, 12));
     }
     for (const bs of innerWall.bastions) {
       const bPad = offsetPoly(bs.polygon, -1.2);
-      clipPolys.push(bPad.length >= 3 ? bPad : bs.polygon);
+      staticClips.push(bPad.length >= 3 ? bPad : bs.polygon);
     }
   }
   if (sea && sea.beachPoly.length >= 3) {
-    clipPolys.push(sea.beachPoly);
+    staticClips.push(sea.beachPoly);
   }
   if (river) {
     for (const bp of river.bankPolys) {
       const riverClear = offsetPoly(bp, -0.45);
-      clipPolys.push(riverClear.length >= 3 ? riverClear : bp);
+      staticClips.push(riverClear.length >= 3 ? riverClear : bp);
     }
   }
   for (const cit of citadels) {
     const citClear = offsetPoly(cit.outerPoly, -1.7);
-    clipPolys.push(citClear.length >= 3 ? citClear : cit.outerPoly);
+    staticClips.push(citClear.length >= 3 ? citClear : cit.outerPoly);
     for (const ct of cit.towers) {
-      clipPolys.push(circlePoly(ct.center, ct.radius + 1.25, 10));
-    }
-  }
-
-  const rawBlocks = diffPolys([buildableBase], clipPolys);
-  if (river && river.islandPolys.length > 0) {
-    const islClips = [
-      ...roads.map((r) => offsetPoly(r.polygon, -kerb)).filter((p) => p.length >= 3),
-      ...plazas.map((p) => offsetPoly(p.polygon, -kerb)).filter((p) => p.length >= 3),
-    ];
-    for (const isl of river.islandPolys) {
-      const innerIsl = offsetPoly(isl, 1.0);
-      if (innerIsl.length >= 3 && polyArea(innerIsl) > 28) {
-        const islBlocks = diffPolys([innerIsl], islClips);
-        for (const ib of islBlocks) rawBlocks.push(ib);
-      }
+      staticClips.push(circlePoly(ct.center, ct.radius + 1.25, 10));
     }
   }
 
@@ -473,7 +484,7 @@ export function generateLots(
       : config.buildingMode === 'chaotic'
         ? Math.max(0.85, config.buildingGap * 1.1)
         : clamp(config.buildingGap, 0.38, 2.4);
-  const minArea = Math.max(16, minS * minS * 0.58);
+  const minArea = Math.max(15, minS * minS * 0.56);
 
   interface PreparedBlock {
     blockId: string;
@@ -481,26 +492,127 @@ export function generateLots(
     district: District;
     chains: Vec2[][];
   }
-  const prepared: PreparedBlock[] = [];
-  for (let i = 0; i < rawBlocks.length; i++) {
-    const bp = simplifyPoly(rawBlocks[i], 0.18);
-    if (bp.length < 3 || polyArea(bp) < minArea) continue;
-    const blockId = `blk_${i}`;
-    const district = assignDistrict(polyCentroid(bp), districts);
-    const chains = extractFrontageChains(bp, roads, plazas)
-      .filter((c) => chainLength(c) >= 3.4)
-      .sort((a, b) => chainLength(b) - chainLength(a));
-    prepared.push({ blockId, poly: bp, district, chains });
+
+  const buildPreparedBlocks = (activeRoads: Road[]): PreparedBlock[] => {
+    const roadClips: Polygon[] = [];
+    for (const r of activeRoads) {
+      if (r.polygon.length >= 3) {
+        const exp = offsetPoly(r.polygon, -kerb);
+        roadClips.push(exp.length >= 3 ? exp : r.polygon);
+      }
+    }
+    const rawBlocks = diffPolys([buildableBase], [...staticClips, ...roadClips]);
+    if (river && river.islandPolys.length > 0) {
+      const islClips = [
+        ...activeRoads.map((r) => offsetPoly(r.polygon, -kerb)).filter((p) => p.length >= 3),
+        ...plazas.map((p) => offsetPoly(p.polygon, -kerb)).filter((p) => p.length >= 3),
+      ];
+      for (const isl of river.islandPolys) {
+        const innerIsl = offsetPoly(isl, 1.0);
+        if (innerIsl.length >= 3 && polyArea(innerIsl) > 28) {
+          const islBlocks = diffPolys([innerIsl], islClips);
+          for (const ib of islBlocks) rawBlocks.push(ib);
+        }
+      }
+    }
+
+    const out: PreparedBlock[] = [];
+    for (let i = 0; i < rawBlocks.length; i++) {
+      const bp = simplifyPoly(rawBlocks[i], 0.18);
+      if (bp.length < 3 || polyArea(bp) < minArea) continue;
+      const blockId = `blk_${i}`;
+      const district = assignDistrict(polyCentroid(bp), districts, sea, innerWall, river);
+      const chains = extractFrontageChains(bp, activeRoads, plazas)
+        .filter((c) => chainLength(c) >= 3.4)
+        .sort((a, b) => chainLength(b) - chainLength(a));
+      out.push({ blockId, poly: bp, district, chains });
+    }
+    return out;
+  };
+
+  // --- ЭТАП 1: Крупные знаковые здания + АВТОПОДРЕЗКА мелких улиц, если какому-то не хватило места! ---
+  let activeRoads = roads.slice();
+  let prepared = buildPreparedBlocks(activeRoads);
+  let lmRes = generateLandmarks(
+    config,
+    prepared.map((p) => ({ blockId: p.blockId, poly: p.poly, chains: p.chains })),
+    plazas,
+    gates,
+    districts,
+    sea,
+    innerWall,
+    river,
+    rng.fork(707)
+  );
+
+  // Если хоть одно знаковое здание (особняк, храм, ратуша, таверна...) не влезло —
+  // до 3 раз аккуратно убираем 2–3 мешающих внутренних переулка/улочки (не главные тракты и не мосты!),
+  // объединяя мелкие кварталы в просторные участки!
+  if (lmRes.unplacedTypes.length > 0) {
+    let bestRoads = activeRoads;
+    let bestPrepared = prepared;
+    let bestLmRes = lmRes;
+
+    const isPrunableMinorRoad = (r: Road): boolean => {
+      if (r.tier !== 'alley' && r.tier !== 'street') return false;
+      if (r.points.length < 2) return false;
+      // Не трогаем улицы снаружи городских стен (портовые съезды к пирсам и т.д.)
+      const midPt = r.points[Math.floor(r.points.length * 0.5)];
+      if (!pointInPoly(midPt, wallInnerPoly)) return false;
+      // Не трогаем мосты через реку!
+      if (river && r.points.some((p) => river.waterPolys.some((wp) => pointInPoly(p, wp)))) {
+        return false;
+      }
+      // Не трогаем портовую зону
+      if (sea && pointInPoly(midPt, sea.harborZonePoly)) return false;
+      return true;
+    };
+
+    const prunedIds = new Set<string>();
+    for (let pass = 0; pass < 3 && bestLmRes.unplacedTypes.length > 0; pass++) {
+      const candidates = activeRoads
+        .filter((r) => !prunedIds.has(r.id) && isPrunableMinorRoad(r))
+        .sort((a, b) => {
+          // Сначала убираем короткие переулки, затем короткие второстепенные улочки
+          const tierScoreA = a.tier === 'alley' ? 0 : 100;
+          const tierScoreB = b.tier === 'alley' ? 0 : 100;
+          return tierScoreA + a.points.length - (tierScoreB + b.points.length);
+        });
+
+      if (candidates.length === 0) break;
+      const dropCount = Math.min(3, candidates.length);
+      for (let d = 0; d < dropCount; d++) {
+        prunedIds.add(candidates[d].id);
+      }
+
+      const nextRoads = activeRoads.filter((r) => !prunedIds.has(r.id));
+      const nextPrepared = buildPreparedBlocks(nextRoads);
+      const nextLmRes = generateLandmarks(
+        config,
+        nextPrepared.map((p) => ({ blockId: p.blockId, poly: p.poly, chains: p.chains })),
+        plazas,
+        gates,
+        districts,
+        sea,
+        innerWall,
+        river,
+        rng.fork(707 + pass * 17)
+      );
+
+      activeRoads = nextRoads;
+      if (nextLmRes.unplacedTypes.length < bestLmRes.unplacedTypes.length) {
+        bestRoads = nextRoads;
+        bestPrepared = nextPrepared;
+        bestLmRes = nextLmRes;
+      }
+    }
+
+    activeRoads = bestRoads;
+    prepared = bestPrepared;
+    lmRes = bestLmRes;
   }
 
-  // --- ЭТАП 1: Крупные авторские знаковые здания (3-фазный гарантированный спавн!) ---
-  const lmInput: LandmarkBlockInfo[] = prepared.map((p) => ({
-    blockId: p.blockId,
-    poly: p.poly,
-    chains: p.chains,
-  }));
-  const lmRes = generateLandmarks(config, lmInput, plazas, gates, districts, rng.fork(707));
-
+  const keptRoads = activeRoads;
   const lots: BuildingLot[] = [...lmRes.lots];
   const blocks: CityBlock[] = [];
   const anyBgEnabled =
@@ -508,12 +620,17 @@ export function generateLots(
     config.enabledBuildings.shop ||
     config.enabledBuildings.warehouse;
 
-  // --- ЭТАП 2: Фоновая застройка кварталов + живые дворы с огородами и заборами ---
+  // --- ЭТАП 2: Фоновая застройка кварталов (с социальной дифференциацией от лачуг до богатых домов!) ---
   for (const pb of prepared) {
     const { blockId, poly: blockPoly, district, chains } = pb;
     const wealth = district.wealth;
-    const localMin = clamp(minS * (0.9 + wealth * 0.14), 4.2, 9.6);
-    const localMax = clamp(maxS * (0.88 + wealth * 0.2), localMin + 1.5, 13.5);
+    const isSlumDist = district.type === 'slums';
+    const localMin = isSlumDist
+      ? clamp(minS * 0.82, 4.0, 6.2)
+      : clamp(minS * (0.9 + wealth * 0.16), 4.2, 9.6);
+    const localMax = isSlumDist
+      ? clamp(maxS * 0.65, localMin + 1.2, 7.2)
+      : clamp(maxS * (0.88 + wealth * 0.24), localMin + 1.5, 13.5);
 
     const occupiedPolys: Polygon[] = [...(lmRes.occupiedByBlock.get(blockId) ?? [])];
     const blockLots: BuildingLot[] = lmRes.lots.filter((l) => l.blockId === blockId);
@@ -532,17 +649,28 @@ export function generateLots(
       const area = polyArea(housePoly);
       if (area < minArea) return false;
       if (!isPolyStrictlyInside(housePoly, blockPoly)) return false;
-      if (!isClearOfRoadsAndPlazas(housePoly, roads, plazas)) return false;
+      if (!isClearOfRoadsAndPlazas(housePoly, keptRoads, plazas)) return false;
       if (overlapsAny(housePoly, occupiedPolys)) return false;
 
       const c = polyCentroid(housePoly);
+
+      // В городе БЕЗ СТЕН застройка органично редеет на самых окраинах, растворяясь в полях и садах!
+      if (isUnwalled) {
+        const edgeFrac = dist(c, cityCenter) / Math.max(1, cityMaxR);
+        if (edgeFrac > 0.72 && rng.chance((edgeFrac - 0.72) * 2.1)) {
+          return false;
+        }
+      }
+
       const nearMainPlaza =
         plazas.length > 0 && dist(c, plazas[0].center) < plazas[0].radius + 12.5;
       const nearHarbor =
-        sea !== null && nearestOnPolyline(c, sea.coastLine).dist < 18.0;
+        sea !== null && nearestOnPolyline(c, sea.coastLine).dist < 22.0;
 
       const type = chooseBackgroundType(config, district, area, nearMainPlaza, nearHarbor, rng);
       if (!type) return false;
+
+      const resTier = pickResidentialTier(district, area, rng);
 
       let awningEdge: Segment | undefined;
       let awningColor: string | undefined;
@@ -558,14 +686,17 @@ export function generateLots(
       }
 
       const roofColor =
-        wealth >= 0.45 ? rng.pick(ROOF_PALETTE_RICH) : rng.pick(ROOF_PALETTE_POOR);
+        resTier === 'noble' || resTier === 'merchant'
+          ? rng.pick(ROOF_PALETTE_RICH)
+          : rng.pick(ROOF_PALETTE_POOR);
 
       const lot: BuildingLot = {
         footprint: housePoly,
         frontEdge,
         rotation,
         type,
-        wallStyle: wallStyleForType(type, wealth, rng),
+        residentialTier: resTier,
+        wallStyle: wallStyleForType(type, resTier, rng),
         roofColor,
         districtId: district.id,
         blockId,
@@ -584,7 +715,10 @@ export function generateLots(
     if (anyBgEnabled && config.buildingMode === 'chaotic') {
       const b = polyBounds(blockPoly);
       const blockArea = polyArea(blockPoly);
-      const attempts = Math.min(130, Math.max(28, Math.round((blockArea / 11) * config.buildingDensity)));
+      const attempts = Math.min(
+        130,
+        Math.max(28, Math.round((blockArea / 11) * config.buildingDensity))
+      );
 
       for (let attempt = 0; attempt < attempts; attempt++) {
         const w = Math.round(rng.range(localMin * 0.9, localMax * 0.88) * 2) / 2;
@@ -596,7 +730,7 @@ export function generateLots(
 
         let baseAng = rng.range(-Math.PI * 0.25, Math.PI * 0.25);
         let bestRoadD = Infinity;
-        for (const r of roads) {
+        for (const r of keptRoads) {
           const hit = nearestOnPolyline(center, r.points);
           if (hit.dist < bestRoadD) {
             bestRoadD = hit.dist;
@@ -615,10 +749,10 @@ export function generateLots(
           w,
           h,
           0,
-          config.lShapeChance,
+          isSlumDist ? 0.08 : config.lShapeChance,
           rng
         );
-        const frontEdge = findNearestStreetEdgeOfHouse(poly, roads, plazas);
+        const frontEdge = findNearestStreetEdgeOfHouse(poly, keptRoads, plazas);
         tryCommitBgHouse(poly, frontEdge, rot);
       }
     } else if (anyBgEnabled) {
@@ -688,7 +822,7 @@ export function generateLots(
               tryW,
               tryD,
               setback,
-              config.lShapeChance,
+              isSlumDist ? 0.08 : config.lShapeChance,
               rng
             );
             if (tryCommitBgHouse(poly, frontEdge, rot)) {
@@ -701,7 +835,6 @@ export function generateLots(
         }
       }
 
-      // Второй эшелон в крупных пустых ядрах квартала
       const usedNow = blockLots.flatMap((l) =>
         l.yardPoly ? [l.footprint, l.yardPoly] : [l.footprint]
       );
@@ -725,16 +858,16 @@ export function generateLots(
             w,
             h,
             0,
-            0.22,
+            isSlumDist ? 0.05 : 0.22,
             rng
           );
-          const frontEdge = findNearestStreetEdgeOfHouse(poly, roads, plazas);
+          const frontEdge = findNearestStreetEdgeOfHouse(poly, keptRoads, plazas);
           tryCommitBgHouse(poly, frontEdge, 0);
         }
       }
     }
 
-    // Живой внутренний двор квартала: тропинки, огороды, заборы
+    // Внутренний двор квартала: тропинки, огороды, заборы
     const allUsedInBlock: Polygon[] = [];
     for (const l of blockLots) {
       allUsedInBlock.push(l.footprint);
@@ -833,7 +966,7 @@ export function generateLots(
     });
   }
 
-  // --- ЭТАП 3: Пригородные слободы + загородные усадьбы + пристыкованные грунтовые тропы ---
+  // --- ЭТАП 3: Портовые склады/доки + пригородные слободы + загородные усадьбы ---
   const subRes = generateSuburbsAndEstates(
     config,
     wallOuterPoly,
@@ -842,7 +975,7 @@ export function generateLots(
     outerDefense,
     sea,
     gates,
-    roads,
+    keptRoads,
     river,
     districts,
     lmRes.placedCounts.manor,
@@ -855,5 +988,5 @@ export function generateLots(
     if (s.yardPoly) outsideBuildingPolys.push(s.yardPoly);
   }
 
-  return { blocks, lots, suburbRoads: subRes.suburbRoads, outsideBuildingPolys };
+  return { blocks, lots, suburbRoads: subRes.suburbRoads, outsideBuildingPolys, keptRoads };
 }

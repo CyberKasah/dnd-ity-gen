@@ -1,122 +1,326 @@
-import { renderTacticalGrid } from '../render/renderer';
-import type { CityConfig } from '../types';
+import { pointInPoly, polyBounds } from '../core/poly';
+import { renderCityViewportHD } from '../render/renderer';
+import { tracePoly } from '../render/terrain';
+import type { Building, CityConfig, CityData, District, Vec2 } from '../types';
+
+export interface SelectionInfo {
+  district: District | null;
+  building: Building | null;
+  worldPt: Vec2;
+  screenX: number;
+  screenY: number;
+}
+
+export type HoverInfo = SelectionInfo;
 
 export class Viewport {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private buffer: HTMLCanvasElement | null = null;
   private config: CityConfig;
+  private city: CityData | null = null;
 
-  private camX = 0;
-  private camY = 0;
-  private zoom = 10; // экранных px на 1 клетку
-  private dragging = false;
+  // Экранный HD-кэш: при сильном зуме перерисовывает видимый участок в 100% нативной векторной чёткости!
+  private sharpCanvas: HTMLCanvasElement | null = null;
+  private sharpValid = false;
+  private sharpTimer = 0;
+
+  private zoom = 1;
+  private offsetX = 0;
+  private offsetY = 0;
+
+  private isPointerDown = false;
+  private didDrag = false;
+  private downX = 0;
+  private downY = 0;
   private lastX = 0;
   private lastY = 0;
-  private rafId = 0;
 
-  constructor(canvas: HTMLCanvasElement, initialConfig: CityConfig) {
+  // Выделение работает СТРОГО ПО КЛИКУ (а не мелькает при каждом движении мыши!)
+  private selectedDistrictId: string | null = null;
+  private selectedBuildingId: string | null = null;
+  private onSelectCb?: (info: SelectionInfo | null) => void;
+
+  private buildingBoundsCache: {
+    b: Building;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  }[] = [];
+  private blockBoundsCache: {
+    districtId: string;
+    poly: Vec2[];
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  }[] = [];
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    config: CityConfig,
+    onSelect?: (info: SelectionInfo | null) => void
+  ) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d')!;
-    this.config = { ...initialConfig };
+    this.config = config;
+    this.onSelectCb = onSelect;
 
-    this.bindEvents();
-    this.handleResize();
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
+    this.attachEvents();
   }
 
-  setData(buffer: HTMLCanvasElement, config: CityConfig, refit = false): void {
+  setData(
+    buffer: HTMLCanvasElement,
+    config: CityConfig,
+    refit = false,
+    city?: CityData
+  ): void {
     this.buffer = buffer;
-    this.config = { ...config };
+    this.config = config;
+    this.sharpValid = false;
+    window.clearTimeout(this.sharpTimer);
+
+    if (city) {
+      this.city = city;
+      this.rebuildHitCaches(city);
+    }
     if (refit) {
       this.fit();
     } else {
-      this.requestDraw();
+      this.draw();
+      this.scheduleSharpRender();
     }
   }
 
   updateVisualConfig(config: CityConfig): void {
-    this.config = { ...config };
-    this.requestDraw();
+    this.config = config;
+    this.draw();
+  }
+
+  clearSelection(): void {
+    if (this.selectedDistrictId === null && this.selectedBuildingId === null) return;
+    this.selectedDistrictId = null;
+    this.selectedBuildingId = null;
+    this.onSelectCb?.(null);
+    this.draw();
   }
 
   fit(): void {
-    const dpr = window.devicePixelRatio || 1;
-    const viewW = this.canvas.width / dpr;
-    const viewH = this.canvas.height / dpr;
-    const pad = 32;
-    const zx = (viewW - pad * 2) / this.config.gridWidth;
-    const zy = (viewH - pad * 2) / this.config.gridHeight;
-    this.zoom = Math.max(2, Math.min(zx, zy));
-    this.camX = (viewW - this.config.gridWidth * this.zoom) * 0.5;
-    this.camY = (viewH - this.config.gridHeight * this.zoom) * 0.5;
-    this.requestDraw();
+    const W = this.config.gridWidth;
+    const H = this.config.gridHeight;
+    const cw = this.canvas.clientWidth || 800;
+    const ch = this.canvas.clientHeight || 600;
+    const pad = 28;
+    const scaleX = (cw - pad * 2) / Math.max(1, W);
+    const scaleY = (ch - pad * 2) / Math.max(1, H);
+    this.zoom = Math.max(1.5, Math.min(scaleX, scaleY));
+    this.offsetX = (cw - W * this.zoom) * 0.5;
+    this.offsetY = (ch - H * this.zoom) * 0.5;
+    this.sharpValid = false;
+    this.draw();
+    this.scheduleSharpRender();
   }
 
-  requestDraw(): void {
-    if (this.rafId) return;
-    this.rafId = requestAnimationFrame(() => {
-      this.rafId = 0;
-      this.draw();
+  private rebuildHitCaches(city: CityData): void {
+    this.buildingBoundsCache = city.buildings.map((b) => {
+      const bb = polyBounds(b.footprint);
+      return { b, minX: bb.minX, maxX: bb.maxX, minY: bb.minY, maxY: bb.maxY };
     });
+    this.blockBoundsCache = city.blocks.map((blk) => {
+      const bb = polyBounds(blk.polygon);
+      return {
+        districtId: blk.districtId,
+        poly: blk.polygon,
+        minX: bb.minX,
+        maxX: bb.maxX,
+        minY: bb.minY,
+        maxY: bb.maxY,
+      };
+    });
+    this.selectedDistrictId = null;
+    this.selectedBuildingId = null;
+    this.onSelectCb?.(null);
   }
 
-  private handleResize(): void {
-    const dpr = window.devicePixelRatio || 1;
-    const rect = this.canvas.getBoundingClientRect();
-    this.canvas.width = Math.max(1, Math.round(rect.width * dpr));
-    this.canvas.height = Math.max(1, Math.round(rect.height * dpr));
-    this.requestDraw();
+  private resize(): void {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const cw = this.canvas.clientWidth || 800;
+    const ch = this.canvas.clientHeight || 600;
+    this.canvas.width = Math.max(1, Math.round(cw * dpr));
+    this.canvas.height = Math.max(1, Math.round(ch * dpr));
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.sharpValid = false;
+    this.draw();
+    this.scheduleSharpRender();
   }
 
-  private draw(): void {
-    const ctx = this.ctx;
-    const dpr = window.devicePixelRatio || 1;
-    const viewW = this.canvas.width / dpr;
-    const viewH = this.canvas.height / dpr;
+  private screenToWorld(sx: number, sy: number): Vec2 {
+    return {
+      x: (sx - this.offsetX) / this.zoom,
+      y: (sy - this.offsetY) / this.zoom,
+    };
+  }
 
-    ctx.save();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  private hitTest(pt: Vec2): { district: District | null; building: Building | null } {
+    const city = this.city;
+    if (!city) return { district: null, building: null };
 
-    // Фон вокруг карты
-    ctx.fillStyle = '#0d0f13';
-    ctx.fillRect(0, 0, viewW, viewH);
-
-    if (this.buffer) {
-      ctx.save();
-      ctx.translate(this.camX, this.camY);
-      ctx.scale(this.zoom, this.zoom);
-
-      // Тень «листа» карты на тёмном фоне
-      ctx.shadowColor = 'rgba(0,0,0,0.55)';
-      ctx.shadowBlur = 24;
-      ctx.drawImage(this.buffer, 0, 0, this.config.gridWidth, this.config.gridHeight);
-      ctx.shadowBlur = 0;
-
-      // Чёткая векторная сетка поверх буфера
-      if (this.config.showGrid) {
-        const crispLine = Math.max(0.018, 0.85 / this.zoom);
-        renderTacticalGrid(
-          ctx,
-          this.config.gridWidth,
-          this.config.gridHeight,
-          this.config.gridOpacity,
-          crispLine
-        );
-      }
-
-      // Рамка границы карты
-      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-      ctx.lineWidth = 1.2 / this.zoom;
-      ctx.strokeRect(0, 0, this.config.gridWidth, this.config.gridHeight);
-
-      ctx.restore();
+    const { gridWidth: W, gridHeight: H } = this.config;
+    if (pt.x < 0 || pt.y < 0 || pt.x > W || pt.y > H) {
+      return { district: null, building: null };
     }
 
-    ctx.restore();
+    let hitBuilding: Building | null = null;
+    for (let i = this.buildingBoundsCache.length - 1; i >= 0; i--) {
+      const item = this.buildingBoundsCache[i];
+      if (pt.x < item.minX || pt.x > item.maxX || pt.y < item.minY || pt.y > item.maxY) {
+        continue;
+      }
+      if (pointInPoly(pt, item.b.footprint)) {
+        hitBuilding = item.b;
+        break;
+      }
+    }
+
+    let districtId: string | null = hitBuilding?.districtId ?? null;
+
+    if (!districtId) {
+      for (const blk of this.blockBoundsCache) {
+        if (pt.x < blk.minX || pt.x > blk.maxX || pt.y < blk.minY || pt.y > blk.maxY) {
+          continue;
+        }
+        if (pointInPoly(pt, blk.poly)) {
+          districtId = blk.districtId;
+          break;
+        }
+      }
+    }
+
+    if (!districtId && city.sea && city.sea.harborZonePoly.length >= 3) {
+      if (pointInPoly(pt, city.sea.harborZonePoly)) {
+        const hd = city.districts.find((d) => d.type === 'harbor');
+        if (hd) districtId = hd.id;
+      }
+    }
+
+    const district = districtId
+      ? city.districts.find((d) => d.id === districtId) ?? null
+      : null;
+
+    return { district, building: hitBuilding };
   }
 
-  private bindEvents(): void {
-    window.addEventListener('resize', () => this.handleResize());
+  /**
+   * Если пользователь приблизил карту сильнее разрешения обзорного буфера —
+   * через 70ms после остановки зума/перетаскивания перерисовывает экран в нативном векторном HD!
+   */
+  private scheduleSharpRender(): void {
+    window.clearTimeout(this.sharpTimer);
+    if (!this.city || !this.buffer) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const bufferPxPerCell = this.buffer.width / Math.max(1, this.config.gridWidth);
+    const neededPxPerCell = this.zoom * dpr;
+
+    if (neededPxPerCell <= bufferPxPerCell * 1.12) {
+      this.sharpValid = false;
+      return;
+    }
+
+    this.sharpTimer = window.setTimeout(() => {
+      if (!this.city || this.isPointerDown) return;
+      const cw = this.canvas.clientWidth || 800;
+      const ch = this.canvas.clientHeight || 600;
+      const curDpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      if (!this.sharpCanvas) {
+        this.sharpCanvas = document.createElement('canvas');
+      }
+      const sw = Math.max(1, Math.round(cw * curDpr));
+      const sh = Math.max(1, Math.round(ch * curDpr));
+      if (this.sharpCanvas.width !== sw || this.sharpCanvas.height !== sh) {
+        this.sharpCanvas.width = sw;
+        this.sharpCanvas.height = sh;
+      }
+
+      const sctx = this.sharpCanvas.getContext('2d')!;
+      sctx.setTransform(1, 0, 0, 1, 0, 0);
+      sctx.clearRect(0, 0, sw, sh);
+      sctx.fillStyle = '#0d0f13';
+      sctx.fillRect(0, 0, sw, sh);
+
+      renderCityViewportHD(sctx, this.city, this.offsetX, this.offsetY, this.zoom, curDpr);
+      this.sharpValid = true;
+      this.draw();
+    }, 75);
+  }
+
+  private attachEvents(): void {
+    this.canvas.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 && e.button !== 1) return;
+      this.isPointerDown = true;
+      this.didDrag = false;
+      this.downX = e.clientX;
+      this.downY = e.clientY;
+      this.lastX = e.clientX;
+      this.lastY = e.clientY;
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!this.isPointerDown) return;
+      const dx = e.clientX - this.lastX;
+      const dy = e.clientY - this.lastY;
+      if (Math.hypot(e.clientX - this.downX, e.clientY - this.downY) > 4) {
+        this.didDrag = true;
+      }
+      this.lastX = e.clientX;
+      this.lastY = e.clientY;
+      this.offsetX += dx;
+      this.offsetY += dy;
+      this.sharpValid = false;
+      this.draw();
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      if (!this.isPointerDown) return;
+      const wasDrag = this.didDrag;
+      this.isPointerDown = false;
+      this.didDrag = false;
+
+      if (wasDrag) {
+        this.scheduleSharpRender();
+        return;
+      }
+
+      // Это был чистый КЛИК без перетаскивания -> выделяем/снимаем район и здание!
+      if (e.button !== 0 || !this.city) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      if (sx < 0 || sy < 0 || sx > rect.width || sy > rect.height) return;
+
+      const worldPt = this.screenToWorld(sx, sy);
+      const { district, building } = this.hitTest(worldPt);
+      const nextDistId = district?.id ?? null;
+      const nextBldId = building?.id ?? null;
+
+      // Повторный клик по тому же зданию/району (или клик по пустому месту) -> скрывает выделение!
+      if (
+        (!district && !building) ||
+        (nextDistId === this.selectedDistrictId && nextBldId === this.selectedBuildingId)
+      ) {
+        this.clearSelection();
+        return;
+      }
+
+      this.selectedDistrictId = nextDistId;
+      this.selectedBuildingId = nextBldId;
+      this.onSelectCb?.({ district, building, worldPt, screenX: sx, screenY: sy });
+      this.draw();
+    });
 
     this.canvas.addEventListener(
       'wheel',
@@ -125,36 +329,122 @@ export class Viewport {
         const rect = this.canvas.getBoundingClientRect();
         const mx = e.clientX - rect.left;
         const my = e.clientY - rect.top;
-        const factor = e.deltaY < 0 ? 1.16 : 1 / 1.16;
-        const nextZoom = Math.max(2, Math.min(110, this.zoom * factor));
-        this.camX = mx - (mx - this.camX) * (nextZoom / this.zoom);
-        this.camY = my - (my - this.camY) * (nextZoom / this.zoom);
-        this.zoom = nextZoom;
-        this.requestDraw();
+
+        const worldBefore = this.screenToWorld(mx, my);
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+        this.zoom = Math.max(1.2, Math.min(84, this.zoom * factor));
+        this.offsetX = mx - worldBefore.x * this.zoom;
+        this.offsetY = my - worldBefore.y * this.zoom;
+        this.sharpValid = false;
+        this.draw();
+        this.scheduleSharpRender();
       },
       { passive: false }
     );
+  }
 
-    this.canvas.addEventListener('mousedown', (e) => {
-      if (e.button !== 0 && e.button !== 1) return;
-      this.dragging = true;
-      this.lastX = e.clientX;
-      this.lastY = e.clientY;
-    });
+  private drawSelectionHighlight(ctx: CanvasRenderingContext2D): void {
+    const city = this.city;
+    if (!city || (!this.selectedDistrictId && !this.selectedBuildingId)) return;
 
-    window.addEventListener('mousemove', (e) => {
-      if (!this.dragging) return;
-      this.camX += e.clientX - this.lastX;
-      this.camY += e.clientY - this.lastY;
-      this.lastX = e.clientX;
-      this.lastY = e.clientY;
-      this.requestDraw();
-    });
+    ctx.save();
+    ctx.translate(this.offsetX, this.offsetY);
+    ctx.scale(this.zoom, this.zoom);
 
-    window.addEventListener('mouseup', () => {
-      this.dragging = false;
-    });
+    if (this.selectedDistrictId) {
+      const d = city.districts.find((x) => x.id === this.selectedDistrictId);
+      if (d) {
+        for (const blk of city.blocks) {
+          if (blk.districtId !== d.id) continue;
+          tracePoly(ctx, blk.polygon);
+          ctx.fillStyle = d.color;
+          ctx.fill();
+          ctx.strokeStyle = d.strokeColor;
+          ctx.lineWidth = Math.max(0.32, 1.8 / this.zoom);
+          ctx.stroke();
+        }
 
-    this.canvas.addEventListener('dblclick', () => this.fit());
+        if (d.type === 'harbor' && city.sea && city.sea.harborZonePoly.length >= 3) {
+          tracePoly(ctx, city.sea.harborZonePoly);
+          ctx.fillStyle = d.color;
+          ctx.fill();
+          ctx.strokeStyle = d.strokeColor;
+          ctx.lineWidth = Math.max(0.36, 2.0 / this.zoom);
+          ctx.setLineDash([1.1, 0.65]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+
+    if (this.selectedBuildingId) {
+      const b = city.buildings.find((x) => x.id === this.selectedBuildingId);
+      if (b) {
+        tracePoly(ctx, b.footprint);
+        ctx.fillStyle = 'rgba(255, 236, 138, 0.22)';
+        ctx.fill();
+        ctx.strokeStyle = '#ffe57a';
+        ctx.lineWidth = Math.max(0.24, 2.2 / this.zoom);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawGrid(ctx: CanvasRenderingContext2D): void {
+    const { showGrid, gridOpacity, gridWidth: W, gridHeight: H } = this.config;
+    if (!showGrid || gridOpacity <= 0.005 || this.zoom < 2.2) return;
+
+    const x0 = this.offsetX;
+    const y0 = this.offsetY;
+    const x1 = x0 + W * this.zoom;
+    const y1 = y0 + H * this.zoom;
+
+    ctx.save();
+    ctx.strokeStyle = `rgba(255, 255, 255, ${gridOpacity.toFixed(3)})`;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+
+    for (let x = 0; x <= W; x++) {
+      const sx = Math.round(x0 + x * this.zoom) + 0.5;
+      ctx.moveTo(sx, y0);
+      ctx.lineTo(sx, y1);
+    }
+    for (let y = 0; y <= H; y++) {
+      const sy = Math.round(y0 + y * this.zoom) + 0.5;
+      ctx.moveTo(x0, sy);
+      ctx.lineTo(x1, sy);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private draw(): void {
+    const ctx = this.ctx;
+    const cw = this.canvas.clientWidth || 800;
+    const ch = this.canvas.clientHeight || 600;
+
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.fillStyle = '#0d0f13';
+    ctx.fillRect(0, 0, cw, ch);
+
+    if (!this.buffer) return;
+
+    if (this.sharpValid && this.sharpCanvas) {
+      ctx.save();
+      ctx.drawImage(this.sharpCanvas, 0, 0, cw, ch);
+      ctx.restore();
+    } else {
+      const W = this.config.gridWidth;
+      const H = this.config.gridHeight;
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(this.buffer, this.offsetX, this.offsetY, W * this.zoom, H * this.zoom);
+      ctx.restore();
+    }
+
+    this.drawGrid(ctx);
+    this.drawSelectionHighlight(ctx);
   }
 }

@@ -1,12 +1,14 @@
 import { RNG } from '../core/rng';
+import { unionPolysWithHoles } from '../core/poly';
 import type { Building, CityConfig, CityData, District } from '../types';
 import { generateCitadels } from './citadel';
-import { assignDistrict, generateDistricts } from './districts';
+import { assignDistrict, finalizeDistrictBounds, generateDistricts } from './districts';
 import {
   buildUnifiedWaterPolys,
   generateFields,
   generateRiver,
   generateSea,
+  populateSeaHarbor,
 } from './environment';
 import { generateBuildingInterior } from './interiors';
 import { generateLots, type BuildingLot } from './lots';
@@ -37,10 +39,10 @@ export function generateCity(rawConfig: CityConfig): CityData {
     moatType: walls.effectiveMoatType,
   };
 
-  // 3. Море и портовая гавань с пирсами и кораблями (если seaSide !== 'none')
+  // 3. Этап 1 моря: береговая линия, бухта и просторная территория портового района
   const sea = generateSea(config, walls.wallOuterPoly, rootRng.fork(131));
 
-  // 4. Гладкая многорукавная река (0–6 компактных островов, 0–5 притоков, устье в море)
+  // 4. Гидрологически чистая река (4 стиля, непересекающиеся острова и притоки, устье в море)
   const river = generateRiver(
     config,
     walls.wallOutline,
@@ -52,7 +54,10 @@ export function generateCity(rawConfig: CityConfig): CityData {
     rootRng.fork(151)
   );
 
-  // 5. Единое булево зеркало воды (море + река + каналы подпитки + водный ров МИНУС острова)
+  // 4.5. Этап 2 порта (СТРОГО ПОСЛЕ РЕКИ!): пирсы, верфи, краны и корабли на СУХИХ участках набережной!
+  populateSeaHarbor(sea, river, config, rootRng.fork(161));
+
+  // 5. Единое булево зеркало воды
   const { unifiedWater, unifiedWaterBanks } = buildUnifiedWaterPolys(
     walls.moatPoly,
     walls.effectiveMoatType,
@@ -60,7 +65,7 @@ export function generateCity(rawConfig: CityConfig): CityData {
     sea
   );
 
-  // 6. Сухие площади: главная площадь ставится в узле пересечения главных осей от ворот!
+  // 6. Сухие площади
   const plazas = generatePlazas(
     config,
     walls.wallInnerPoly,
@@ -71,7 +76,7 @@ export function generateCity(rawConfig: CityConfig): CityData {
     rootRng.fork(202)
   );
 
-  // 7. 0, 1 или 2 замка РАЗНЫХ ФОРМ — в стороне от въездных коридоров ворот!
+  // 7. 0, 1 или 2 замка разных форм (строго не пересекаются с внутренней стеной!)
   const citadels = generateCitadels(
     config,
     walls.wallInnerPoly,
@@ -84,16 +89,19 @@ export function generateCity(rawConfig: CityConfig): CityData {
     rootRng.fork(181)
   );
 
-  // 8. Районы города
+  // 8. Районы города (включая Портовый район и разделение по реке/стенам!)
   const districts = generateDistricts(
     config,
     walls.wallInnerPoly,
     plazas,
     walls.gates,
-    rootRng.fork(255)
+    rootRng.fork(255),
+    sea,
+    citadels,
+    river
   );
 
-  // 9. Осевая сеть улиц ("метод дебила": ворота -> главная площадь -> выбранный алгоритм по всему городу)
+  // 9. Уличная сеть + непрерывный Портовый проспект с мостом через устье
   const roadRes = generateRoads(
     config,
     walls.wallInnerPoly,
@@ -107,10 +115,7 @@ export function generateCity(rawConfig: CityConfig): CityData {
     rootRng.fork(303)
   );
 
-  // Автоматически прорезаем ворота внутренней стены строго там, где её пересекают дороги!
-  alignInnerWallGatesToRoads(walls.innerWall, roadRes.roads, config);
-
-  // 10. Знаковые здания (с гарантированными особняками), фоновые дома и пригородные слободы
+  // 10. Знаковые здания (с автоподрезкой лишних мелких улочек!), жильё, портовые склады и пригороды
   const lotsRes = generateLots(
     config,
     walls.wallInnerPoly,
@@ -131,7 +136,20 @@ export function generateCity(rawConfig: CityConfig): CityData {
     rootRng.fork(404)
   );
 
-  // 11. Поля и сады за стенами (обходят море, реки, равелины, слободы и загородные усадьбы)
+  // Синхронизируем финальные дороги и мощёную поверхность (если мелкие улочки были подрезаны под знаковые здания!)
+  const finalRoads = lotsRes.keptRoads;
+  const finalPavedSurface =
+    finalRoads.length !== roadRes.roads.length
+      ? unionPolysWithHoles([
+          ...plazas.map((p) => p.polygon),
+          ...finalRoads.map((r) => r.polygon),
+        ])
+      : roadRes.pavedSurface;
+
+  // Прорезаем ворота внутренней стены строго по финальным дорогам!
+  alignInnerWallGatesToRoads(walls.innerWall, finalRoads, config);
+
+  // 11. Поля и сады за стенами
   const fields = generateFields(
     config,
     walls.wallOuterPoly,
@@ -139,7 +157,7 @@ export function generateCity(rawConfig: CityConfig): CityData {
     walls.outerDefense,
     sea,
     river,
-    roadRes.roads,
+    finalRoads,
     lotsRes.suburbRoads,
     lotsRes.outsideBuildingPolys,
     rootRng.fork(455)
@@ -173,14 +191,15 @@ export function generateCity(rawConfig: CityConfig): CityData {
     return building;
   });
 
-  // Донжоны и крылья ВСЕХ цитаделей (1 или 2 замка!)
+  // Донжоны и крылья ВСЕХ цитаделей (1 или 2 замка)
   citadels.forEach((cit, cIdx) => {
-    const citDist = assignDistrict(cit.center, districts);
+    const citDist = assignDistrict(cit.center, districts, sea, walls.innerWall, river);
     const keepLot: BuildingLot = {
       footprint: cit.keepFootprint,
       frontEdge: cit.keepFrontEdge,
       rotation: cit.keepRotation,
       type: 'castle',
+      residentialTier: 'noble',
       wallStyle: 'stone',
       roofColor: cIdx === 0 ? '#485466' : '#594b42',
       districtId: citDist.id,
@@ -227,6 +246,9 @@ export function generateCity(rawConfig: CityConfig): CityData {
     });
   });
 
+  // Финализируем реальные границы и центры районов по их кварталам и зданиям
+  finalizeDistrictBounds(districts, lotsRes.blocks, buildings);
+
   const allBridges = [...walls.moatBridges, ...roadRes.riverBridges];
   const streetProps = generateStreetProps(
     config,
@@ -235,15 +257,16 @@ export function generateCity(rawConfig: CityConfig): CityData {
     walls.innerWall,
     walls.outerDefense,
     plazas,
-    roadRes.roads,
+    finalRoads,
     lotsRes.suburbRoads,
-    roadRes.pavedSurface,
+    finalPavedSurface,
     unifiedWater,
     walls.moatPoly,
     river,
     sea,
     allBridges,
     citadels,
+    districts,
     fields,
     lotsRes.blocks,
     buildings,
@@ -273,9 +296,9 @@ export function generateCity(rawConfig: CityConfig): CityData {
     fields,
     plazas,
     roadNodes: roadRes.roadNodes,
-    roads: roadRes.roads,
+    roads: finalRoads,
     suburbRoads: lotsRes.suburbRoads,
-    pavedSurface: roadRes.pavedSurface,
+    pavedSurface: finalPavedSurface,
     districts,
     blocks: lotsRes.blocks,
     buildings,

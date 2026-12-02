@@ -7,17 +7,68 @@ import {
   DEFAULT_LANDMARK_COUNTS,
   type CityConfig,
   type CityData,
+  type ResidentialTier,
   type RoofMode,
+  type RoomRole,
 } from './types';
 import { ControlsPanel, type ChangeKind } from './ui/controls';
-import { Viewport } from './ui/viewport';
+import { Viewport, type SelectionInfo } from './ui/viewport';
 
 const canvas = document.getElementById('map-canvas') as HTMLCanvasElement;
+const viewportEl = document.getElementById('viewport')!;
 const hudInfo = document.getElementById('hud-info')!;
 const controlsRoot = document.getElementById('controls-root')!;
 const btnFit = document.getElementById('btn-fit') as HTMLButtonElement;
 const btnRegen = document.getElementById('btn-regen') as HTMLButtonElement;
 const btnExport = document.getElementById('btn-export') as HTMLButtonElement;
+
+// Карточка инспектора района и здания — открывается ТОЛЬКО ПО КЛИКУ по карте!
+const inspectorCard = document.createElement('div');
+inspectorCard.id = 'hover-card';
+inspectorCard.className = 'hidden';
+viewportEl.appendChild(inspectorCard);
+
+const ROOM_LABELS: Record<RoomRole, string> = {
+  hall: 'Общая комната',
+  living_room: 'Гостиная',
+  corridor: 'Прихожая',
+  bedroom: 'Спальня',
+  kitchen: 'Кухня',
+  bathroom: 'Ванная',
+  workshop: 'Мастерская',
+  storage: 'Кладовая / склад',
+  tavern_main: 'Общий зал',
+  tavern_lounge: 'Барная гостиная',
+  shop: 'Торговый зал',
+  barracks: 'Казарма',
+  council: 'Зал совета',
+  forge: 'Кузница',
+  stall_bay: 'Стойла',
+  throne: 'Тронный зал',
+  armory: 'Оружейная',
+  sanctuary: 'Главный неф',
+  vestry: 'Ризница',
+  rotunda: 'Ротонда',
+  washroom: 'Уборная',
+};
+
+const TIER_LABELS: Record<ResidentialTier, string> = {
+  slum: 'Беднота («6 в 1»)',
+  common: 'Горожане / ремесленники',
+  merchant: 'Зажиточный / купеческий',
+  noble: 'Знать / богатый дом',
+};
+
+function wealthLabel(w: number): string {
+  if (w >= 0.8) return 'Знатный (богатый)';
+  if (w >= 0.62) return 'Зажиточный';
+  if (w >= 0.35) return 'Средний достаток';
+  return 'Бедный / нищий';
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
 
 const config: CityConfig = {
   ...DEFAULT_CONFIG,
@@ -27,7 +78,96 @@ const config: CityConfig = {
 let city: CityData = generateCity(config);
 let debounceTimer = 0;
 
-const viewport = new Viewport(canvas, config);
+let viewport: Viewport;
+
+function renderInspectorCard(info: SelectionInfo | null): void {
+  if (!info || (!info.district && !info.building)) {
+    inspectorCard.classList.add('hidden');
+    return;
+  }
+
+  const parts: string[] = [];
+
+  if (info.district) {
+    const d = info.district;
+    const pct = Math.round(d.wealth * 100);
+    parts.push(`
+      <div class="hc-district">
+        <div class="hc-head">
+          <div class="hc-title-wrap">
+            <span class="hc-dot" style="background:${d.strokeColor}"></span>
+            <strong>[${escapeHtml(d.code)}] ${escapeHtml(d.name)}</strong>
+          </div>
+          <button type="button" class="hc-close-btn" title="Закрыть (Esc)">×</button>
+        </div>
+        <div class="hc-meta">
+          <span>Достаток: ${wealthLabel(d.wealth)} (${pct}%)</span>
+          <span>•</span>
+          <span>Домов: ${d.buildingIds.length}</span>
+        </div>
+        <div class="hc-desc">${escapeHtml(d.description)}</div>
+      </div>
+    `);
+  }
+
+  if (info.building) {
+    const b = info.building;
+    const rooms = b.floors[0]?.rooms ?? [];
+    const roomCounts = new Map<string, number>();
+    for (const r of rooms) {
+      const label =
+        b.type === 'house' && b.residentialTier === 'slum' && rooms.length === 1
+          ? 'Общая («6 в 1»)'
+          : ROOM_LABELS[r.role] ?? r.role;
+      roomCounts.set(label, (roomCounts.get(label) ?? 0) + 1);
+    }
+    const roomTags = Array.from(roomCounts.entries())
+      .map(
+        ([lbl, cnt]) =>
+          `<span class="hc-tag">${escapeHtml(cnt > 1 ? `${lbl} ×${cnt}` : lbl)}</span>`
+      )
+      .join('');
+
+    const tierBadge = b.isLandmark
+      ? 'Знаковое здание'
+      : b.residentialTier
+        ? TIER_LABELS[b.residentialTier]
+        : 'Строение';
+
+    const closeBtnHtml = info.district
+      ? ''
+      : '<button type="button" class="hc-close-btn" title="Закрыть (Esc)">×</button>';
+
+    parts.push(`
+      <div class="hc-building">
+        <div class="hc-head">
+          <div class="hc-btitle">
+            <span class="hc-code">${escapeHtml(b.location.code)}</span>
+            <strong>${escapeHtml(b.location.title)}</strong>
+          </div>
+          ${closeBtnHtml}
+        </div>
+        <div class="hc-bsub">${escapeHtml(tierBadge)} • Стены: ${b.wallStyle === 'stone' ? 'камень' : 'дерево'} • Комнат: ${rooms.length}</div>
+        <div class="hc-tags">${roomTags}</div>
+      </div>
+    `);
+  }
+
+  parts.push('<div class="hc-hint">Клик по пустому месту или Esc — снять выделение</div>');
+
+  inspectorCard.innerHTML = parts.join('');
+  inspectorCard.classList.remove('hidden');
+
+  const closeBtn = inspectorCard.querySelector('.hc-close-btn');
+  if (closeBtn) {
+    closeBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      viewport.clearSelection();
+    });
+  }
+}
+
+viewport = new Viewport(canvas, config, (info) => renderInspectorCard(info));
 
 function updateHud(): void {
   const { gridWidth: W, gridHeight: H, pxPerCell, seed } = config;
@@ -37,7 +177,9 @@ function updateHud(): void {
   );
   const landmarksCount = city.buildings.filter((b) => b.isLandmark).length;
   const manorsCount = city.buildings.filter((b) => b.type === 'manor').length;
-  const portTag = city.sea ? ` • Порт (${city.sea.piers.length} пирс., ${city.sea.ships.length} суд.)` : '';
+  const portTag = city.sea
+    ? ` • Порт (${city.sea.piers.length} пирс., ${city.sea.ships.length} суд., верфи: ${city.sea.shipyardSlots.length})`
+    : '';
   const citTag = city.citadels.length > 0 ? ` • Замков: ${city.citadels.length}` : '';
   const outW = W * pxPerCell;
   const outH = H * pxPerCell;
@@ -71,7 +213,7 @@ function runRebuild(kind: ChangeKind, refit = false): void {
   }
 
   const buffer = buildPreviewBuffer(city);
-  viewport.setData(buffer, config, refit);
+  viewport.setData(buffer, config, refit, city);
   updateHud();
 }
 
@@ -120,6 +262,10 @@ btnExport.addEventListener('click', async () => {
 const ROOF_CYCLE: RoofMode[] = ['interiors_all', 'landmarks_open', 'roofs_all'];
 
 window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    viewport.clearSelection();
+    return;
+  }
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
   const k = e.key.toLowerCase();
   if (k === 'r') {

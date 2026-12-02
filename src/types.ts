@@ -43,6 +43,7 @@ export type CitadelShape =
   | 'hexagon'
   | 'organic';
 
+export type ResidentialTier = 'slum' | 'common' | 'merchant' | 'noble';
 export type CityScale = 'village' | 'small' | 'large' | 'huge';
 export type WallType = 'none' | 'palisade' | 'stone' | 'bastion';
 export type InnerWallType = 'none' | 'palisade' | 'stone' | 'bastion';
@@ -55,10 +56,18 @@ export type OuterDefenseType =
   | 'ravelins';
 export type OuterTowerShape = 'wood' | 'round' | 'square' | 'none';
 export type RiverMode = 'none' | 'through' | 'edge';
+export type RiverStyle = 'meander' | 'braided' | 'delta' | 'canal';
 export type SeaSide = 'none' | 'south' | 'north' | 'west' | 'east';
 export type TowerShape = 'round' | 'square' | 'mix';
 export type PlazaShape = 'circle' | 'trapezoid' | 'polygon' | 'mix';
-export type DistrictType = 'noble' | 'market' | 'craft' | 'residential' | 'slums' | 'military';
+export type DistrictType =
+  | 'noble'
+  | 'market'
+  | 'craft'
+  | 'residential'
+  | 'slums'
+  | 'military'
+  | 'harbor';
 export type LocationCategory = 'popular' | 'common' | 'hidden' | 'residential';
 
 export type BuildingType =
@@ -85,9 +94,12 @@ export type LandmarkBuildingType =
 
 export type RoomRole =
   | 'hall'
+  | 'living_room'
   | 'corridor'
   | 'bedroom'
   | 'kitchen'
+  | 'bathroom'
+  | 'workshop'
   | 'storage'
   | 'tavern_main'
   | 'tavern_lounge'
@@ -130,7 +142,6 @@ export interface AuthoredRoomSpec {
 }
 
 export interface CityConfig {
-  // Карта, форма, масштаб и планировка
   seed: number;
   scale: CityScale;
   cityShape: CityShape;
@@ -139,11 +150,9 @@ export interface CityConfig {
   gridHeight: number;
   pxPerCell: number;
 
-  // Рельеф
   hillStrength: number;
   showContours: boolean;
 
-  // Многослойная фортификация (основная + внутренняя + передовая за рвом)
   hasWalls: boolean;
   wallType: WallType;
   moatType: MoatType;
@@ -162,16 +171,15 @@ export interface CityConfig {
   towerRadius: number;
   gateCount: number;
 
-  // Замки / Цитадели (0, 1 или 2, разных форм!)
   hasCitadel: boolean;
   citadelCount: number;
   citadelShape: CitadelShape;
   citadelScale: number;
 
-  // Порт / Море, Река и Поля
   seaSide: SeaSide;
   pierCount: number;
   riverMode: RiverMode;
+  riverStyle: RiverStyle;
   riverWidth: number;
   riverBends: number;
   riverCurviness: number;
@@ -182,7 +190,6 @@ export interface CityConfig {
   hasFields: boolean;
   fieldDensity: number;
 
-  // Площади и настройки улиц
   plazaCount: number;
   plazaShape: PlazaShape;
   plazaScale: number;
@@ -195,7 +202,6 @@ export interface CityConfig {
   streetDensity: number;
   alleyDensity: number;
 
-  // Застройка, масштаб знаковых зданий, особняк и крыши
   buildingMode: BuildingMode;
   roofMode: RoofMode;
   manorPlacement: ManorPlacement;
@@ -210,14 +216,12 @@ export interface CityConfig {
   enabledBuildings: Record<BuildingType, boolean>;
   landmarkCounts: LandmarkCountsConfig;
 
-  // Интерьеры, декор и зелень
   roomSplitDetail: number;
   extraDoorChance: number;
   furnitureDensity: number;
   streetPropsDensity: number;
   greeneryDensity: number;
 
-  // Визуал, районы и TTS
   shadowIntensity: number;
   cobbleDetail: number;
   showGrid: boolean;
@@ -254,11 +258,11 @@ export const DEFAULT_CONFIG: CityConfig = {
   scale: 'large',
   cityShape: 'organic',
   layout: 'organic',
-  gridWidth: 215,
-  gridHeight: 145,
+  gridWidth: 220,
+  gridHeight: 150,
   pxPerCell: 48,
 
-  hillStrength: 0.5,
+  hillStrength: 0.58,
   showContours: true,
 
   hasWalls: true,
@@ -287,6 +291,7 @@ export const DEFAULT_CONFIG: CityConfig = {
   seaSide: 'none',
   pierCount: 4,
   riverMode: 'through',
+  riverStyle: 'meander',
   riverWidth: 5.8,
   riverBends: 2,
   riverCurviness: 0.55,
@@ -325,14 +330,14 @@ export const DEFAULT_CONFIG: CityConfig = {
 
   roomSplitDetail: 0.58,
   extraDoorChance: 0.35,
-  furnitureDensity: 0.88,
-  streetPropsDensity: 0.8,
+  furnitureDensity: 0.9,
+  streetPropsDensity: 0.82,
   greeneryDensity: 0.86,
 
-  shadowIntensity: 0.72,
-  cobbleDetail: 0.88,
+  shadowIntensity: 0.75,
+  cobbleDetail: 0.9,
   showGrid: true,
-  gridOpacity: 0.18,
+  gridOpacity: 0.16,
   showDistricts: false,
 };
 
@@ -412,14 +417,24 @@ export interface Ship {
   sailColor: string;
 }
 
+export interface ShipyardSlot {
+  pos: Vec2;
+  angle: number;
+  length: number;
+  width: number;
+}
+
 export interface SeaData {
   side: SeaSide;
   waterPoly: Polygon;
   beachPoly: Polygon;
   quayPoly: Polygon;
+  harborZonePoly: Polygon;
   coastLine: Vec2[];
   piers: Pier[];
   ships: Ship[];
+  shipyardSlots: ShipyardSlot[];
+  craneSpots: { pos: Vec2; angle: number }[];
   harborBeacons: Tower[];
 }
 
@@ -519,6 +534,10 @@ export interface District {
   wealth: number;
   center: Vec2;
   color: string;
+  strokeColor: string;
+  description: string;
+  blockIds: string[];
+  buildingIds: string[];
 }
 
 export interface CityBlock {
@@ -575,7 +594,15 @@ export type PropKind =
   | 'feast_table'
   | 'prep_table'
   | 'handcart'
-  | 'boulder';
+  | 'boulder'
+  | 'bathtub'
+  | 'outhouse'
+  | 'workbench'
+  | 'chest'
+  | 'wardrobe'
+  | 'crane'
+  | 'shipyard_hull'
+  | 'timber_pile';
 
 export interface PropItem {
   kind: PropKind;
@@ -614,6 +641,7 @@ export interface LocationMeta {
 export interface Building {
   id: string;
   type: BuildingType;
+  residentialTier?: ResidentialTier;
   footprint: Polygon;
   frontEdge: Segment;
   rotation: number;

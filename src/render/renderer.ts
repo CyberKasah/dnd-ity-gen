@@ -1,177 +1,313 @@
+import { RNG } from '../core/rng';
 import { polyCentroid } from '../core/poly';
-import type { CityData, District } from '../types';
+import type { Building, CityData, FloorMaterial } from '../types';
 import { renderBuildingsAndProps } from './buildings';
 import { renderTerrain, tracePoly } from './terrain';
-import { createTexturePack } from './textures';
+import type { TexturePack } from './textures';
 import { renderCityWalls } from './walls';
 
-export function renderTacticalGrid(
-  ctx: CanvasRenderingContext2D,
-  gridWidth: number,
-  gridHeight: number,
-  opacity: number,
-  lineWidth = 0.032
-): void {
-  if (opacity <= 0.005) return;
+function buildLocalTexturePack(ctx: CanvasRenderingContext2D, seed: number): TexturePack {
+  const makeStoneWall = (): CanvasPattern | null => {
+    const size = 128;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const g = c.getContext('2d')!;
+    const rng = new RNG(seed ^ 0x998123);
 
-  ctx.save();
-  ctx.strokeStyle = `rgba(255, 255, 255, ${opacity})`;
-  ctx.lineWidth = lineWidth;
-  ctx.beginPath();
+    g.fillStyle = '#524f49';
+    g.fillRect(0, 0, size, size);
 
-  for (let x = 0; x <= gridWidth; x++) {
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, gridHeight);
-  }
-  for (let y = 0; y <= gridHeight; y++) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(gridWidth, y);
-  }
-  ctx.stroke();
-  ctx.restore();
+    const rows = 8;
+    const rh = size / rows;
+    for (let r = 0; r < rows; r++) {
+      let x = (r % 2) * -10;
+      while (x < size) {
+        const bw = rng.range(16, 28);
+        const sh = rng.int(-15, 16);
+        g.fillStyle = `rgb(${138 + sh},${134 + sh},${126 + sh})`;
+        g.fillRect(x + 1, r * rh + 1, bw - 2, rh - 2);
+        x += bw;
+      }
+    }
+    const pat = ctx.createPattern(c, 'repeat');
+    if (pat) pat.setTransform(new DOMMatrix().scale(3.6 / size, 3.6 / size));
+    return pat;
+  };
+
+  const makeSimpleFloor = (rgb: [number, number, number], sOff: number): CanvasPattern | null => {
+    const size = 96;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const g = c.getContext('2d')!;
+    const rng = new RNG(seed ^ sOff);
+
+    g.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+    g.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < 40; i++) {
+      const sh = rng.int(-12, 12);
+      g.fillStyle = `rgba(${rgb[0] + sh},${rgb[1] + sh},${rgb[2] + sh},0.35)`;
+      g.fillRect(rng.range(0, size), rng.range(0, size), rng.range(8, 22), rng.range(6, 16));
+    }
+    const pat = ctx.createPattern(c, 'repeat');
+    if (pat) pat.setTransform(new DOMMatrix().scale(3.5 / size, 3.5 / size));
+    return pat;
+  };
+
+  const floors: Record<FloorMaterial, CanvasPattern | null> = {
+    wood_light: makeSimpleFloor([194, 144, 88], 0x101),
+    wood_dark: makeSimpleFloor([152, 104, 62], 0x202),
+    stone_tile: makeSimpleFloor([170, 165, 155], 0x303),
+    warm_tile: makeSimpleFloor([192, 172, 134], 0x404),
+    dirt: makeSimpleFloor([134, 114, 84], 0x505),
+  };
+
+  return {
+    grass: makeSimpleFloor([92, 125, 65], 0x606),
+    courtyard: makeSimpleFloor([118, 130, 88], 0x707),
+    stoneWall: makeStoneWall(),
+    floors,
+  } as TexturePack;
 }
 
-function renderDistrictTints(ctx: CanvasRenderingContext2D, city: CityData): void {
-  const distMap = new Map<string, District>(city.districts.map((d) => [d.id, d]));
-  ctx.save();
+/**
+ * Отрисовка границ районов (видна ТОЛЬКО когда включён showDistricts [D] или выбран район кликом!).
+ */
+export function renderDistrictsOverlay(
+  ctx: CanvasRenderingContext2D,
+  city: CityData,
+  selectedDistrictId: string | null = null,
+  selectedBuilding: Building | null = null
+): void {
+  const showAll = city.config.showDistricts;
+  if (!showAll && !selectedDistrictId && !selectedBuilding) return;
+
+  const districtById = new Map(city.districts.map((d) => [d.id, d]));
+
   for (const blk of city.blocks) {
-    const d = distMap.get(blk.districtId);
+    const d = districtById.get(blk.districtId);
     if (!d) continue;
+    const isHot = selectedDistrictId === d.id;
+    if (!showAll && !isHot) continue;
+
+    ctx.save();
     tracePoly(ctx, blk.polygon);
     ctx.fillStyle = d.color;
+    ctx.globalAlpha = isHot ? 1.0 : 0.72;
     ctx.fill();
-    ctx.strokeStyle = d.color.replace(/0\.\d+\)/, '0.55)');
-    ctx.lineWidth = 0.24;
+
+    ctx.strokeStyle = d.strokeColor;
+    ctx.lineWidth = isHot ? 0.55 : 0.28;
+    ctx.globalAlpha = isHot ? 0.95 : 0.65;
     ctx.stroke();
+    ctx.restore();
   }
-  ctx.restore();
+
+  const harborDist = city.districts.find((d) => d.type === 'harbor');
+  if (harborDist && city.sea && city.sea.harborZonePoly.length >= 3) {
+    const isHot = selectedDistrictId === harborDist.id;
+    if (showAll || isHot) {
+      ctx.save();
+      tracePoly(ctx, city.sea.harborZonePoly);
+      ctx.fillStyle = harborDist.color;
+      ctx.globalAlpha = isHot ? 0.9 : 0.52;
+      ctx.fill();
+      ctx.strokeStyle = harborDist.strokeColor;
+      ctx.lineWidth = isHot ? 0.55 : 0.3;
+      ctx.setLineDash([1.2, 0.7]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
+
+  if (selectedBuilding) {
+    ctx.save();
+    tracePoly(ctx, selectedBuilding.footprint);
+    ctx.fillStyle = 'rgba(255, 232, 128, 0.24)';
+    ctx.fill();
+    ctx.strokeStyle = '#ffe478';
+    ctx.lineWidth = 0.42;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (showAll) {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.font = '700 1.45px Inter, sans-serif';
+    for (const b of city.buildings) {
+      if (!b.isLandmark && b.location.category === 'residential') continue;
+      const c = polyCentroid(b.footprint);
+      const label = b.location.code;
+      const tw = ctx.measureText(label).width + 0.9;
+
+      ctx.fillStyle =
+        b.location.category === 'popular'
+          ? 'rgba(166, 46, 38, 0.9)'
+          : b.location.category === 'hidden'
+            ? 'rgba(84, 52, 128, 0.88)'
+            : 'rgba(32, 48, 72, 0.86)';
+      ctx.beginPath();
+      ctx.roundRect(c.x - tw * 0.5, c.y - 0.95, tw, 1.9, 0.35);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255, 245, 220, 0.72)';
+      ctx.lineWidth = 0.1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#fff9ec';
+      ctx.fillText(label, c.x, c.y + 0.05);
+    }
+
+    ctx.font = '700 2.15px Inter, sans-serif';
+    for (const d of city.districts) {
+      if (d.buildingIds.length === 0 && d.blockIds.length === 0) continue;
+      const title = `[${d.code}] ${d.name}`;
+      const tw = ctx.measureText(title).width + 2.2;
+      const th = 3.2;
+
+      ctx.fillStyle = 'rgba(18, 22, 28, 0.88)';
+      ctx.beginPath();
+      ctx.roundRect(d.center.x - tw * 0.5, d.center.y - th * 0.5, tw, th, 0.55);
+      ctx.fill();
+
+      ctx.strokeStyle = d.strokeColor;
+      ctx.lineWidth = 0.22;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f4f6fa';
+      ctx.fillText(title, d.center.x, d.center.y + 0.1);
+    }
+
+    ctx.restore();
+  }
 }
 
-function renderDistrictLabels(ctx: CanvasRenderingContext2D, city: CityData): void {
+function renderExportGrid(ctx: CanvasRenderingContext2D, city: CityData): void {
+  const { gridWidth: W, gridHeight: H, showGrid, gridOpacity } = city.config;
+  if (!showGrid || gridOpacity <= 0.005) return;
+
   ctx.save();
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  ctx.font = '700 0.95px Inter, sans-serif';
-  for (const b of city.buildings) {
-    if (b.location.category === 'residential') continue;
-    const c = polyCentroid(b.footprint);
-    const badgeColor =
-      b.location.category === 'popular'
-        ? '#e5b94c'
-        : b.location.category === 'hidden'
-          ? '#d66b6b'
-          : '#7db4e8';
-
-    ctx.fillStyle = 'rgba(18, 22, 28, 0.85)';
-    ctx.beginPath();
-    ctx.roundRect(c.x - 1.35, c.y - 0.72, 2.7, 1.44, 0.35);
-    ctx.fill();
-    ctx.strokeStyle = badgeColor;
-    ctx.lineWidth = 0.1;
-    ctx.stroke();
-
-    ctx.fillStyle = badgeColor;
-    ctx.fillText(b.location.code, c.x, c.y + 0.04);
+  ctx.strokeStyle = `rgba(255, 255, 255, ${gridOpacity.toFixed(3)})`;
+  ctx.lineWidth = 0.04;
+  ctx.beginPath();
+  for (let x = 0; x <= W; x++) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, H);
   }
-
-  ctx.font = '700 2.0px Inter, sans-serif';
-  for (const d of city.districts) {
-    const label = `[${d.code}] ${d.name}`;
-    const tw = ctx.measureText(label).width;
-    ctx.fillStyle = 'rgba(15, 18, 24, 0.82)';
-    ctx.beginPath();
-    ctx.roundRect(d.center.x - tw * 0.5 - 0.9, d.center.y - 1.45, tw + 1.8, 2.9, 0.6);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-    ctx.lineWidth = 0.12;
-    ctx.stroke();
-
-    ctx.fillStyle = '#f2f5fa';
-    ctx.fillText(label, d.center.x, d.center.y + 0.05);
+  for (let y = 0; y <= H; y++) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(W, y);
   }
+  ctx.stroke();
   ctx.restore();
 }
 
 export function renderCityToContext(
   ctx: CanvasRenderingContext2D,
   city: CityData,
-  includeGrid: boolean
+  pxPerCell: number,
+  includeGrid = false
 ): void {
-  const textures = createTexturePack(ctx, city.config.seed);
+  const textures = buildLocalTexturePack(ctx, city.config.seed);
+
+  ctx.save();
+  ctx.scale(pxPerCell, pxPerCell);
 
   renderTerrain(ctx, city, textures);
-
-  if (city.config.showDistricts) {
-    renderDistrictTints(ctx, city);
-  }
-
   renderBuildingsAndProps(ctx, city, textures);
   renderCityWalls(ctx, city, textures);
+  renderDistrictsOverlay(ctx, city, null, null);
 
-  if (city.config.showDistricts) {
-    renderDistrictLabels(ctx, city);
+  if (includeGrid) {
+    renderExportGrid(ctx, city);
   }
 
-  if (includeGrid && city.config.showGrid) {
-    renderTacticalGrid(
-      ctx,
-      city.config.gridWidth,
-      city.config.gridHeight,
-      city.config.gridOpacity,
-      0.032
-    );
-  }
+  ctx.restore();
 }
 
+/**
+ * ЧЁТКИЙ ВЕКТОРНЫЙ HD-РЕНДЕР ВИДИМОЙ ОБЛАСТИ ЭКРАНА ПРИ ПРИБЛИЖЕНИИ:
+ * Рисует карту с нативным разрешением текущего зума (`zoom * dpr`),
+ * полностью устраняя мыло и «шакализацию» интерьеров, мебели и брусчатки при зуме!
+ */
+export function renderCityViewportHD(
+  ctx: CanvasRenderingContext2D,
+  city: CityData,
+  offsetX: number,
+  offsetY: number,
+  zoom: number,
+  dpr: number
+): void {
+  const textures = buildLocalTexturePack(ctx, city.config.seed);
+  const { gridWidth: W, gridHeight: H } = city.config;
+
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.translate(offsetX, offsetY);
+  ctx.scale(zoom, zoom);
+
+  // Обрезаем ровно по границам карты
+  ctx.beginPath();
+  ctx.rect(0, 0, W, H);
+  ctx.clip();
+
+  renderTerrain(ctx, city, textures);
+  renderBuildingsAndProps(ctx, city, textures);
+  renderCityWalls(ctx, city, textures);
+  renderDistrictsOverlay(ctx, city, null, null);
+
+  ctx.restore();
+}
+
+/** Строит обзорный буфер превью (до 3200px) для мгновенного панорамирования и зума 60 FPS */
 export function buildPreviewBuffer(city: CityData): HTMLCanvasElement {
   const { gridWidth: W, gridHeight: H } = city.config;
-  const maxDim = Math.max(W, H);
-  const previewPxPerCell = Math.min(34, Math.max(16, Math.floor(3200 / maxDim)));
+  const maxDim = 3200;
+  const scale = Math.min(28, maxDim / Math.max(W, H));
 
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(W * previewPxPerCell);
-  canvas.height = Math.round(H * previewPxPerCell);
-
+  canvas.width = Math.max(64, Math.round(W * scale));
+  canvas.height = Math.max(64, Math.round(H * scale));
   const ctx = canvas.getContext('2d')!;
-  ctx.scale(previewPxPerCell, previewPxPerCell);
-  renderCityToContext(ctx, city, false);
 
+  renderCityToContext(ctx, city, scale, false);
   return canvas;
 }
 
 export async function exportCityPNG(city: CityData): Promise<void> {
-  const { gridWidth: W, gridHeight: H, pxPerCell, seed, layout } = city.config;
-  const pixelW = Math.round(W * pxPerCell);
-  const pixelH = Math.round(H * pxPerCell);
+  const { gridWidth: W, gridHeight: H, pxPerCell, seed } = city.config;
+  const outW = Math.round(W * pxPerCell);
+  const outH = Math.round(H * pxPerCell);
 
-  const off = document.createElement('canvas');
-  off.width = pixelW;
-  off.height = pixelH;
-
-  const ctx = off.getContext('2d');
-  if (!ctx) {
-    throw new Error('Браузер не смог выделить память под Canvas такого размера. Попробуй уменьшить px/клетка.');
+  if (outW > 16384 || outH > 16384 || outW * outH > 160_000_000) {
+    throw new Error(
+      `Слишком большой размер PNG (${outW}×${outH}px). Уменьши масштаб px/клетка (например, до 36 или 48 px).`
+    );
   }
 
-  ctx.scale(pxPerCell, pxPerCell);
-  renderCityToContext(ctx, city, true);
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Не удалось создать контекст для экспорта PNG.');
 
-  await new Promise<void>((resolve, reject) => {
-    off.toBlob((blob) => {
-      if (!blob) {
-        reject(new Error('Не удалось закодировать PNG (возможно, превышен лимит памяти браузера).'));
-        return;
-      }
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `city_${layout}_${W}x${H}_${pxPerCell}px_seed${seed}.png`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      resolve();
-    }, 'image/png');
-  });
+  renderCityToContext(ctx, city, pxPerCell, true);
+
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((b) => resolve(b), 'image/png')
+  );
+  if (!blob) throw new Error('Ошибка кодирования PNG.');
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `dnd_city_seed${seed}_${W}x${H}_${pxPerCell}px.png`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }

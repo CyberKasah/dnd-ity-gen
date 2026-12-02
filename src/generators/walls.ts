@@ -67,12 +67,6 @@ function toPC(poly: Polygon): PCPoly {
   return [ring];
 }
 
-/**
- * Гидрологическое правило реализма:
- * - Водный ров возможен, если есть река ИЛИ море (портовый город).
- * - Если нет ни реки, ни моря -> водный ров принудительно превращается в сухой с кольями.
- * - Если есть река/море -> сухой ров с кольями становится водным.
- */
 export function resolveEffectiveMoatType(config: CityConfig): MoatType {
   if (!config.hasWalls || config.wallType === 'none' || config.moatType === 'none') {
     return 'none';
@@ -189,12 +183,6 @@ function makeBridgePoly(center: Vec2, angle: number, length: number, width: numb
   return ensurePositiveWinding(local.map((p) => add(center, rotate(p, angle))));
 }
 
-/**
- * НАСТОЯЩИЙ МАССИВНЫЙ РАВЕЛИН ВОБАНА (не "стрелочка на палочке"!):
- * - Крупный каменный редут-полумесяц/клин (~11×9 кл.) с широкой артиллерийской площадкой.
- * - Сидит ВНУТРИ единого широкого рва (без смешных отдельных круглых пузырей вокруг каждого треугольника).
- * - Соединён с крепостью широким каменным капониром/мостом.
- */
 function buildMassiveVaubanRavelin(
   wallPoint: Vec2,
   outDir: Vec2,
@@ -204,7 +192,6 @@ function buildMassiveVaubanRavelin(
   const ang = angleOf(outDir);
   const center = add(wallPoint, scale(outDir, offsetDist));
 
-  // Массивный широкоплечий клин (горжа слегка вогнута к крепости, фасы сходятся под ~80°)
   const local: Vec2[] = [
     { x: -size * 0.62, y: -size * 1.45 },
     { x: size * 0.22, y: -size * 1.25 },
@@ -217,7 +204,6 @@ function buildMassiveVaubanRavelin(
   const world = ensurePositiveWinding(local.map((p) => add(center, rotate(p, ang))));
   const inner = offsetPoly(world, Math.max(0.95, size * 0.24));
 
-  // Широкий каменный переход из тыла равелина к стене
   const gorgePt = add(center, scale(outDir, -size * 0.28));
   const brCenter = lerp(wallPoint, gorgePt, 0.5);
   const brLen = dist(wallPoint, gorgePt) + 1.4;
@@ -256,7 +242,8 @@ function buildCityContour(
   const cy = (innerTop + innerBottom) * 0.5;
   const rx = Math.max(20, (innerRight - innerLeft) * 0.5);
   const ry = Math.max(20, (innerBottom - innerTop) * 0.5);
-  const shape = config.cityShape;
+  // Для открытого города без стен используем мягкий органический силуэт, а не жёсткий многоугольник!
+  const shape = !config.hasWalls || config.wallType === 'none' ? 'organic' : config.cityShape;
   const jitter = config.wallType === 'bastion' ? config.wallJitter * 0.28 : config.wallJitter;
 
   const pts: Vec2[] = [];
@@ -299,7 +286,7 @@ function buildCityContour(
       });
     }
   } else if (shape === 'organic') {
-    const verts = clamp(Math.round((rx + ry) / 9.5), 10, 15);
+    const verts = clamp(Math.round((rx + ry) / 9.2), 11, 16);
     const p2 = rng.range(0, Math.PI * 2);
     const p3 = rng.range(0, Math.PI * 2);
     const p4 = rng.range(0, Math.PI * 2);
@@ -310,7 +297,7 @@ function buildCityContour(
     for (let i = 0; i < verts; i++) {
       const a = (i / verts) * Math.PI * 2 + rng.range(-0.06, 0.06) * jitter;
       const radial =
-        0.92 +
+        0.93 +
         a2 * Math.cos(2 * a + p2) +
         a3 * Math.cos(3 * a + p3) +
         a4 * Math.cos(4 * a + p4);
@@ -384,17 +371,17 @@ function buildCityContour(
     }
   }
 
-  // Если город портовый — выравниваем сторону к гавани, чтобы стена/набережная красиво шла вдоль моря!
+  // В портовом городе выравниваем морскую сторону стены, оставляя снаружи широкую зону гавани/доков!
   if (config.seaSide !== 'none') {
     for (const p of pts) {
-      if (config.seaSide === 'south' && p.y > innerBottom - ry * 0.22) {
-        p.y = p.y + (innerBottom - p.y) * 0.72;
-      } else if (config.seaSide === 'north' && p.y < innerTop + ry * 0.22) {
-        p.y = p.y + (innerTop - p.y) * 0.72;
-      } else if (config.seaSide === 'east' && p.x > innerRight - rx * 0.22) {
-        p.x = p.x + (innerRight - p.x) * 0.72;
-      } else if (config.seaSide === 'west' && p.x < innerLeft + rx * 0.22) {
-        p.x = p.x + (innerLeft - p.x) * 0.72;
+      if (config.seaSide === 'south' && p.y > innerBottom - ry * 0.24) {
+        p.y = p.y + (innerBottom - p.y) * 0.78;
+      } else if (config.seaSide === 'north' && p.y < innerTop + ry * 0.24) {
+        p.y = p.y + (innerTop - p.y) * 0.78;
+      } else if (config.seaSide === 'east' && p.x > innerRight - rx * 0.24) {
+        p.x = p.x + (innerRight - p.x) * 0.78;
+      } else if (config.seaSide === 'west' && p.x < innerLeft + rx * 0.24) {
+        p.x = p.x + (innerLeft - p.x) * 0.78;
       }
     }
   }
@@ -402,10 +389,6 @@ function buildCityContour(
   return { outline: ensurePositiveWinding(cleanPoly(pts, 0.65)), cornerIndices };
 }
 
-/**
- * Второй (внутренний) пояс стен со СВОИМ типом (`palisade`/`stone`/`bastion`)
- * и СВОЕЙ формой башен (`round`/`square`/`mix`).
- */
 function buildInnerWall(
   wallInnerPoly: Polygon,
   outerGates: Gate[],
@@ -424,7 +407,7 @@ function buildInnerWall(
   const minDim = Math.min(b.w, b.h);
   if (minDim < 58) return null;
 
-  const inset = clamp(minDim * 0.19, 13.5, 23);
+  const inset = clamp(minDim * 0.2, 15.0, 25.0);
   const outline = ensurePositiveWinding(cleanPoly(offsetPoly(wallInnerPoly, inset), 0.5));
   if (outline.length < 4 || polyArea(outline) < 1100) return null;
 
@@ -523,10 +506,6 @@ function buildInnerWall(
   };
 }
 
-/**
- * Пост-выравнивание ворот внутренней стены СТРОГО по точкам пересечения с главными дорогами!
- * Убирает ситуацию, когда дорога режет внутреннюю стену мимо ворот.
- */
 export function alignInnerWallGatesToRoads(
   innerWall: InnerWallData | null,
   roads: Road[],
@@ -583,7 +562,6 @@ export function alignInnerWallGatesToRoads(
   }
 
   if (newGates.length > 0) {
-    // Убираем старые надвратные башни и любые башни/бастионы, мешающие новым проездам
     innerWall.towers = innerWall.towers.filter(
       (t) => !t.isGatehouse && !newGates.some((g) => dist(t.center, g.pos) < g.width + 2.2)
     );
@@ -610,7 +588,7 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
     config.manorPlacement !== 'inside' && config.enabledBuildings.manor ? 6.0 : 2.5;
   const baseMinMargin =
     wallType === 'none'
-      ? Math.max(6.0, config.wallMargin * 0.7)
+      ? Math.max(8.0, config.wallMargin * 0.8)
       : (hasMoat ? config.moatWidth + 5.0 : 4.5) +
         (isRavelins ? 7.5 : hasOuterDef ? 4.5 : 0) +
         suburbExtra;
@@ -618,12 +596,12 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
   const landMargin = clamp(
     Math.max(config.wallMargin, baseMinMargin),
     baseMinMargin,
-    Math.min(W, H) * 0.27
+    Math.min(W, H) * 0.26
   );
 
-  // Для портового города оставляем широкую полосу моря (~21% карты) со стороны гавани!
-  const seaMarginH = Math.round(H * 0.22);
-  const seaMarginW = Math.round(W * 0.22);
+  // Для портового города отдаём ~29% стороны под БОЛЬШУЮ ГАВАНЬ: море + пирсы + широкий портовый квартал (доки, верфь, склады)!
+  const seaMarginH = Math.round(H * 0.30);
+  const seaMarginW = Math.round(W * 0.29);
   const margins = {
     left: config.seaSide === 'west' ? Math.max(landMargin, seaMarginW) : landMargin,
     right: config.seaSide === 'east' ? Math.max(landMargin, seaMarginW) : landMargin,
@@ -664,12 +642,11 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
 
   const seaDir = seaOutwardVector(config.seaSide);
   const isFacingSea = (outNormal: Vec2): boolean =>
-    seaDir !== null && dot(outNormal, seaDir) > 0.58;
+    seaDir !== null && dot(outNormal, seaDir) > 0.56;
 
-  // Наземные ворота (в портовом городе — только на сухопутных сторонах, не прямо в море!)
-  const maxLandGates = config.seaSide !== 'none' ? Math.min(config.gateCount, 3) : config.gateCount;
+  // Наземные ворота + портовые ворота (выход из крепости прямо в портовый район!)
   const gateCount = clamp(
-    config.cityShape === 'triangle' ? Math.min(maxLandGates, 3) : Math.round(maxLandGates),
+    config.cityShape === 'triangle' ? Math.min(config.gateCount, 3) : Math.round(config.gateCount),
     2,
     4
   );
@@ -683,12 +660,18 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
   const baseTowerR =
     wallType === 'palisade' ? Math.min(1.9, config.towerRadius * 0.78) : config.towerRadius;
 
-  // Задаём желаемые направления ворот (пропуская морскую сторону, если город портовый)
   const desiredGateDirs: Vec2[] = [];
   if (config.seaSide !== 'none' && seaDir) {
+    // 1 портовые ворота прямо к гавани + 2–3 сухопутных ворот!
     const seaAng = angleOf(seaDir);
-    const spread = gateCount === 2 ? [Math.PI * 0.68, -Math.PI * 0.68] : [Math.PI * 0.55, Math.PI, -Math.PI * 0.55];
-    for (const off of spread) {
+    desiredGateDirs.push(seaDir);
+    const landAngles =
+      gateCount <= 2
+        ? [Math.PI]
+        : gateCount === 3
+          ? [Math.PI * 0.65, -Math.PI * 0.65]
+          : [Math.PI * 0.55, Math.PI, -Math.PI * 0.55];
+    for (const off of landAngles) {
       desiredGateDirs.push({ x: Math.cos(seaAng + off), y: Math.sin(seaAng + off) });
     }
   } else {
@@ -712,10 +695,8 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
 
       const edgeDir = norm(sub(b, a));
       const outNormal = scale(perp(edgeDir), -1);
-      if (isFacingSea(outNormal)) continue;
-
       const align = dot(outNormal, targetDir);
-      const score = align * 2.5 + Math.min(edgeLen, 28) * 0.03 + rng.range(-0.08, 0.08);
+      const score = align * 2.6 + Math.min(edgeLen, 28) * 0.03 + rng.range(-0.08, 0.08);
       if (score > bestScore) {
         bestScore = score;
         bestIdx = i;
@@ -826,11 +807,10 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
     placed++;
   }
 
-  // --- МАССИВНЫЕ РАВЕЛИНЫ ВОБАНА (внутри ЕДИНОГО широкого рва, без торчащих пузырей!) ---
+  // Массивные равелины Вобана (только на сухопутных сторонах)
   const ravelins: Bastion[] = [];
   const berm = 0.85;
   const baseMoatW = clamp(config.moatWidth, 2.2, 7.0);
-  // При равелинах общий ров делается естественно шире, чтобы вместить крупные форты-равелины!
   const effectiveMoatW = isRavelins ? Math.max(baseMoatW + 3.4, 8.2) : baseMoatW;
 
   if (isRavelins) {
@@ -854,7 +834,7 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
     }
   }
 
-  // --- ОРГАНИЧНЫЙ ШИРОКИЙ ПОЛУКРУГЛЫЙ РОВ ---
+  // Ров (в портовом городе ров красиво подрезается со стороны портового района, уходя в море!)
   let moatPoly: PolygonWithHoles[] = [];
   const moatBridges: Bridge[] = [];
 
@@ -889,8 +869,6 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
       }
     }
 
-    // Равелины сидят внутри единого широкого рва — лишь мягко отодвигаем внешний контур перед остриём,
-    // а сами каменные тела равелинов вычитаем как укреплённые островки!
     for (const rav of ravelins) {
       const ravOut = offsetPoly(rav.polygon, -3.2);
       if (ravOut.length >= 3) outerParts.push(ravOut);
@@ -920,7 +898,6 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
     }
   }
 
-  // --- Передовая линия обороны за рвом (с выбором типа стены и типа башен!) ---
   let outerDefense: OuterDefenseData | null = null;
   if (hasOuterDef) {
     const distOut = hasMoat ? effectiveMoatW + 2.6 : 3.2;
@@ -944,7 +921,7 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
       const gapPos = add(g.pos, scale(g.normal, halfT + distOut));
       gateGaps.push({ pos: gapPos, width: g.width + 2.4 });
 
-      if (wantsOuterTowers) {
+      if (wantsOuterTowers && !isFacingSea(g.normal)) {
         const edgeDir = perp(g.normal);
         const off = g.width * 0.5 + 1.75;
         watchtowers.push(
@@ -981,7 +958,6 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
       }
     }
 
-    // Единый внешний гласис-откос вокруг рва, если выбраны равелины
     if (isRavelins && moatPoly[0]?.outer && moatPoly[0].outer.length >= 3) {
       const sharedGlacis = offsetPoly(moatPoly[0].outer, -2.6);
       if (sharedGlacis.length >= 3 && ravelins.length > 0) {
