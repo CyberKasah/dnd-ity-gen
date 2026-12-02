@@ -17,43 +17,45 @@ export type ChangeKind = 'geometry' | 'render' | 'grid' | 'export_only';
 
 export interface ControlsCallbacks {
   onChange: (kind: ChangeKind, refit?: boolean) => void;
+  onImportWatabou?: (rawJson: string, fileName: string) => void;
 }
 
 const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
   village: {
     scale: 'village',
     cityShape: 'organic',
-    layout: 'chaotic',
-    buildingMode: 'chaotic',
-    gridWidth: 145,
-    gridHeight: 98,
-    pxPerCell: 64,
-    wallType: 'palisade',
-    hasWalls: true,
+    layout: 'village_bl',
+    buildingMode: 'frontage',
+    gridWidth: 155,
+    gridHeight: 115,
+    pxPerCell: 60,
+    wallType: 'none',
+    hasWalls: false,
     innerWallType: 'none',
     hasInnerWall: false,
     outerDefense: 'none',
     seaSide: 'none',
     riverMode: 'none',
-    moatType: 'dry',
+    riverStyle: 'meander',
+    moatType: 'none',
     hasRingRoad: false,
-    wallMargin: 15,
+    wallMargin: 12,
     hasCitadel: false,
     citadelCount: 0,
-    plazaCount: 1,
+    plazaCount: 0,
     gateCount: 2,
-    towerCount: 5,
+    towerCount: 0,
     riverSplits: 0,
     riverTributaries: 0,
     streetDensity: 0.45,
     alleyDensity: 0.25,
     hasFields: true,
-    fieldDensity: 0.86,
+    fieldDensity: 0.85,
   },
   small: {
     scale: 'small',
     cityShape: 'oval',
-    layout: 'organic',
+    layout: 'mfcg_wards',
     buildingMode: 'frontage',
     gridWidth: 180,
     gridHeight: 122,
@@ -84,7 +86,7 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
   large: {
     scale: 'large',
     cityShape: 'organic',
-    layout: 'organic',
+    layout: 'mfcg_wards',
     buildingMode: 'frontage',
     gridWidth: 220,
     gridHeight: 150,
@@ -147,15 +149,57 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
 };
 
 const FORM_PRESETS: { label: string; patch: Partial<CityConfig> }[] = [
-  { label: 'Средний 180×122', patch: { gridWidth: 180, gridHeight: 122, pxPerCell: 56 } },
-  { label: 'Большой 220×150', patch: { gridWidth: 220, gridHeight: 150, pxPerCell: 48 } },
-  { label: 'Огромный 265×175', patch: { gridWidth: 265, gridHeight: 175, pxPerCell: 36 } },
+  {
+    label: 'Деревня (Blood Lodge)',
+    patch: {
+      scale: 'village',
+      layout: 'village_bl',
+      gridWidth: 155,
+      gridHeight: 115,
+      pxPerCell: 60,
+      wallType: 'none',
+      hasWalls: false,
+      moatType: 'none',
+      seaSide: 'none',
+      riverMode: 'none',
+      citadelCount: 0,
+      hasCitadel: false,
+      hasFields: true,
+      fieldDensity: 0.85,
+      showContours: true,
+    },
+  },
+  {
+    label: 'Средний 180×122',
+    patch: {
+      layout: 'mfcg_wards',
+      gridWidth: 180,
+      gridHeight: 122,
+      pxPerCell: 56,
+      wallType: 'stone',
+      hasWalls: true,
+    },
+  },
+  {
+    label: 'Большой 220×150',
+    patch: {
+      layout: 'mfcg_wards',
+      gridWidth: 220,
+      gridHeight: 150,
+      pxPerCell: 48,
+      wallType: 'stone',
+      hasWalls: true,
+    },
+  },
   {
     label: 'Порт 230×160',
     patch: {
+      layout: 'mfcg_wards',
       gridWidth: 230,
       gridHeight: 160,
       pxPerCell: 48,
+      wallType: 'stone',
+      hasWalls: true,
       seaSide: 'south',
       pierCount: 4,
       riverMode: 'through',
@@ -231,16 +275,18 @@ export class ControlsPanel {
     );
     this.addSelect(
       gMap,
-      'Алгоритм уличной сети (осевой)',
+      'Алгоритм планировки и улиц',
       'layout',
       [
+        { value: 'mfcg_wards', label: 'Средневековые кварталы (Watabou MFCG + переулки)' },
+        { value: 'village_bl', label: 'Деревня / Посёлок (стиль Blood Lodge)' },
         { value: 'organic', label: 'Органическая (главные оси + Т-ветви)' },
-        { value: 'radial', label: 'Радиально-кольцевая (лучи + круги)' },
+        { value: 'grid', label: 'Регулярная (ортогональная сетка)' },
+        { value: 'radial', label: 'Радиально-кольцевая (исторические кольца)' },
         { value: 'linear', label: 'Линейная (ось + перпендикуляры)' },
-        { value: 'chaotic', label: 'Хаотичная (кривые улочки + тупики)' },
-        { value: 'grid', label: 'Регулярная (строгая сетка)' },
         { value: 'voronoi', label: 'Диаграммы Вороного (кварталы)' },
         { value: 'desire_paths', label: 'Протоптанные тропы (A* + рельеф)' },
+        { value: 'chaotic', label: 'Хаотичная (кривые улочки + тупики)' },
       ],
       'geometry'
     );
@@ -843,7 +889,7 @@ export class ControlsPanel {
 
     const select = document.createElement('select');
     const opts: { value: CityScale; label: string }[] = [
-      { value: 'village', label: 'Деревня / Острог (145×98)' },
+      { value: 'village', label: 'Деревня — Blood Lodge (155×115)' },
       { value: 'small', label: 'Малый город (180×122)' },
       { value: 'large', label: 'Большой город (220×150)' },
       { value: 'huge', label: 'Огромный порт-крепость (265×175)' },
@@ -1118,24 +1164,33 @@ export class ControlsPanel {
     });
 
     const btnLoad = document.createElement('button');
-    btnLoad.textContent = 'Загрузить JSON';
+    btnLoad.textContent = 'Загрузить конфиг';
     btnLoad.addEventListener('click', () => {
       const inp = document.createElement('input');
       inp.type = 'file';
-      inp.accept = '.json';
+      inp.accept = '.json,.geojson';
       inp.addEventListener('change', async () => {
         const file = inp.files?.[0];
         if (!file) return;
         try {
-          const parsed = JSON.parse(await file.text()) as Partial<CityConfig>;
-          Object.assign(this.config, DEFAULT_CONFIG, parsed, {
+          const rawText = await file.text();
+          const parsed = JSON.parse(rawText) as Record<string, unknown>;
+          // Авто-распознавание Watabou GeoJSON (feywall.json / blood_lodge.json)
+          if (parsed && parsed.type === 'FeatureCollection' && Array.isArray(parsed.features)) {
+            if (this.cb.onImportWatabou) {
+              this.cb.onImportWatabou(rawText, file.name);
+              return;
+            }
+          }
+          const cfg = parsed as Partial<CityConfig>;
+          Object.assign(this.config, DEFAULT_CONFIG, cfg, {
             enabledBuildings: {
               ...DEFAULT_ENABLED_BUILDINGS,
-              ...(parsed.enabledBuildings ?? {}),
+              ...(cfg.enabledBuildings ?? {}),
             },
             landmarkCounts: {
               ...DEFAULT_LANDMARK_COUNTS,
-              ...(parsed.landmarkCounts ?? {}),
+              ...(cfg.landmarkCounts ?? {}),
             },
           });
           this.config.hasWalls = this.config.wallType !== 'none';
@@ -1144,13 +1199,36 @@ export class ControlsPanel {
           this.sync();
           this.cb.onChange('geometry', true);
         } catch {
-          alert('Не удалось прочитать JSON-конфиг.');
+          alert('Не удалось прочитать JSON-файл.');
         }
       });
       inp.click();
     });
 
-    row.append(btnReset, btnSave, btnLoad);
+    const btnWatabou = document.createElement('button');
+    btnWatabou.className = 'watabou-btn';
+    btnWatabou.textContent = 'Импорт Watabou JSON';
+    btnWatabou.title = 'Загрузить GeoJSON из Watabou MFCG (feywall.json) или Village Generator (blood_lodge.json)';
+    btnWatabou.addEventListener('click', () => {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = '.json,.geojson';
+      inp.addEventListener('change', async () => {
+        const file = inp.files?.[0];
+        if (!file) return;
+        try {
+          const rawText = await file.text();
+          if (this.cb.onImportWatabou) {
+            this.cb.onImportWatabou(rawText, file.name);
+          }
+        } catch (err) {
+          alert(err instanceof Error ? err.message : 'Ошибка импорта Watabou JSON.');
+        }
+      });
+      inp.click();
+    });
+
+    row.append(btnReset, btnSave, btnLoad, btnWatabou);
     parent.appendChild(row);
   }
 }

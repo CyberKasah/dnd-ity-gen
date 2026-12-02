@@ -419,9 +419,9 @@ export function generateRoads(
   const W = config.gridWidth;
   const H = config.gridHeight;
 
-  const mainW = clamp(config.mainRoadWidth, 2.2, 5.2);
-  const streetW = clamp(config.streetWidth, 1.4, mainW * 0.92);
-  const alleyW = clamp(config.alleyWidth, 0.95, streetW * 0.9);
+  const mainW = clamp(config.mainRoadWidth, 1.8, 4.4);
+  const streetW = clamp(config.streetWidth, 1.25, mainW * 0.88);
+  const alleyW = clamp(config.alleyWidth, 0.85, streetW * 0.86);
 
   const cityCenter = polyCentroid(wallInnerPoly);
   const bounds = polyBounds(wallInnerPoly);
@@ -656,7 +656,294 @@ export function generateRoads(
   // ОСНОВНАЯ ГЕНЕРАЦИЯ СЕТИ ПО КАЖДОМУ ИЗ 7 АЛГОРИТМОВ
   // =========================================================================
 
-  if (config.layout === 'grid') {
+  if (config.layout === 'mfcg_wards') {
+    // === 0. СРЕДНЕВЕКОВЫЕ КВАРТАЛЫ (WATABOU MFCG + ЧИСТЫЕ УЛОЧКИ И ПЕРЕУЛКИ):
+    // 1) Строим единую Lloyd-релаксированную сетку кварталов-вардов по всему городу (включая оба берега!).
+    // 2) Главные тракты от ворот к Главной площади и между воротами идут СТРОГО ПО РЁБРАМ кварталов (Dijkstra)
+    //    и плавно сглаживаются — 0 косых резов и 0 пустых треугольных огрызков!
+    // 3) Оставшиеся рёбра кварталов формируют гармоничную сетку улиц, а крупные кварталы получают
+    //    1 чистый внутренний переулок вдоль длинной оси, сохраняя плотность и читаемость.
+    const wardSpacing = clamp(24 - config.streetDensity * 8.0 + landmarkBonus * 0.8, 15.5, 27.5);
+    const bDom = polyBounds(streetDomain);
+    const wardSeeds: Vec2[] = [];
+
+    // Фиксируем семена вокруг площадей, чтобы площади естественно вписывались в узлы сетки
+    for (const pl of plazas) {
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2 + rng.range(-0.12, 0.12);
+        const pt = add(pl.center, { x: Math.cos(a) * (pl.radius + wardSpacing * 0.48), y: Math.sin(a) * (pl.radius + wardSpacing * 0.48) });
+        if (
+          pointInPoly(pt, streetDomain) &&
+          !isInWater(pt, river, sea) &&
+          !citKeepOuts.some((ko) => pointInPoly(pt, ko)) &&
+          !wardSeeds.some((s) => dist(s, pt) < wardSpacing * 0.72)
+        ) {
+          wardSeeds.push(pt);
+        }
+      }
+    }
+
+    // Органический Poisson-диск по всему сухому городу (через оба берега, но не в воде/замке)
+    for (let att = 0; att < 540; att++) {
+      const pt: Vec2 = { x: rng.range(bDom.minX, bDom.maxX), y: rng.range(bDom.minY, bDom.maxY) };
+      if (!pointInPoly(pt, streetDomain)) continue;
+      if (isInWater(pt, river, sea)) continue;
+      if (citKeepOuts.some((ko) => pointInPoly(pt, ko))) continue;
+      if (wardSeeds.some((s) => dist(s, pt) < wardSpacing * 0.82)) continue;
+      wardSeeds.push(pt);
+    }
+
+    if (wardSeeds.length >= 4) {
+      const computeCells = (pts: Vec2[]) =>
+        pts.map((s, i) => {
+          let cell = streetDomain.slice();
+          for (let j = 0; j < pts.length; j++) {
+            if (i === j) continue;
+            cell = clipPolygonByHalfPlane(cell, mid(s, pts[j]), norm(sub(s, pts[j])));
+            if (cell.length < 3) break;
+          }
+          return cleanPoly(cell, 0.12);
+        });
+
+      // 3 итерации релаксации Ллойда -> мягкие, соразмерные, гармоничные кварталы!
+      let curSeeds = wardSeeds;
+      for (let it = 0; it < 3; it++) {
+        const cs = computeCells(curSeeds);
+        curSeeds = curSeeds.map((s, idx) => {
+          if (cs[idx].length < 3) return s;
+          const nextPt = lerp(s, polyCentroid(cs[idx]), 0.68);
+          if (
+            pointInPoly(nextPt, streetDomain) &&
+            !isInWater(nextPt, river, sea) &&
+            !citKeepOuts.some((ko) => pointInPoly(nextPt, ko))
+          ) {
+            return nextPt;
+          }
+          return s;
+        });
+      }
+      const cells = computeCells(curSeeds);
+
+      // Собираем единый планарный граф вершин и рёбер кварталов
+      const gVerts: Vec2[] = [];
+      const findOrAddV = (p: Vec2): number => {
+        for (let i = 0; i < gVerts.length; i++) {
+          if (dist(gVerts[i], p) < 0.95) return i;
+        }
+        gVerts.push(p);
+        return gVerts.length - 1;
+      };
+
+      interface WardEdge {
+        u: number;
+        v: number;
+        len: number;
+        crossesRiver: boolean;
+        hitsCit: boolean;
+        isMain: boolean;
+        keep: boolean;
+      }
+      const wEdges: WardEdge[] = [];
+      const adj: number[][] = [];
+      const seen = new Set<string>();
+      const domEdges = polyEdges(streetDomain);
+
+      for (const cell of cells) {
+        if (cell.length < 3) continue;
+        for (const [a, bPt] of polyEdges(cell)) {
+          if (dist(a, bPt) < 2.4) continue;
+          const m = mid(a, bPt);
+          // Пропускаем внешнюю границу вдоль самой городской стены
+          if (domEdges.some(([d1, d2]) => pointToSegmentDist(m, d1, d2) < 0.95)) continue;
+
+          const u = findOrAddV(a);
+          const v = findOrAddV(bPt);
+          if (u === v) continue;
+          const key = u < v ? `${u}|${v}` : `${v}|${u}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+
+          while (adj.length < gVerts.length) adj.push([]);
+          const hitsCit = segmentCrossesAnyPoly(gVerts[u], gVerts[v], citKeepOuts);
+          const crossesRiver = segmentCrossesWater(gVerts[u], gVerts[v], river, null);
+          const hitsSea = sea !== null && (pointInPoly(m, sea.waterPoly) || pointInPoly(gVerts[u], sea.waterPoly) || pointInPoly(gVerts[v], sea.waterPoly));
+          if (hitsSea || hitsCit) continue;
+
+          const idx = wEdges.length;
+          wEdges.push({
+            u,
+            v,
+            len: dist(gVerts[u], gVerts[v]),
+            crossesRiver,
+            hitsCit,
+            isMain: false,
+            keep: !crossesRiver, // Через реку пускаем ТОЛЬКО нужные маршрутные мосты!
+          });
+          adj[u].push(idx);
+          adj[v].push(idx);
+        }
+      }
+
+      const nearestVertex = (pt: Vec2): number => {
+        let best = -1;
+        let bd = Infinity;
+        for (let i = 0; i < gVerts.length; i++) {
+          if ((adj[i]?.length ?? 0) === 0) continue;
+          const d = dist(gVerts[i], pt);
+          if (d < bd) {
+            bd = d;
+            best = i;
+          }
+        }
+        return best;
+      };
+
+      // Прокладываем главные тракты (Dijkstra) между каждыми воротами и Главной площадью,
+      // плюс к вторичным площадям и между противоположными воротами (как в Watabou MFCG!)
+      const routeMainOnGraph = (s: number, g: number): number[] => {
+        if (s < 0 || g < 0 || s === g) return [];
+        const Nv = gVerts.length;
+        const dArr = new Float32Array(Nv).fill(1e9);
+        const pE = new Int32Array(Nv).fill(-1);
+        const vis = new Uint8Array(Nv);
+        dArr[s] = 0;
+        for (let it = 0; it < Nv; it++) {
+          let u = -1;
+          let best = 1e9;
+          for (let k = 0; k < Nv; k++) {
+            if (!vis[k] && dArr[k] < best) {
+              best = dArr[k];
+              u = k;
+            }
+          }
+          if (u === -1 || u === g) break;
+          vis[u] = 1;
+          for (const eIdx of adj[u] ?? []) {
+            const e = wEdges[eIdx];
+            const v = e.u === u ? e.v : e.u;
+            if (vis[v]) continue;
+            // Существующие главные тракты притягивают потоки (как реальные магистрали!), а лишние мосты штрафуются
+            const riverPen = e.crossesRiver ? (e.isMain ? 4.0 : 28.0) : 0;
+            const reuseMult = e.isMain ? 0.52 : 1.0;
+            const cost = e.len * reuseMult + riverPen;
+            if (dArr[u] + cost < dArr[v]) {
+              dArr[v] = dArr[u] + cost;
+              pE[v] = eIdx;
+            }
+          }
+        }
+        if (pE[g] === -1) return [];
+        const pathEdges: number[] = [];
+        let cur = g;
+        let guard = 0;
+        while (cur !== s && guard++ < Nv) {
+          const eIdx = pE[cur];
+          if (eIdx < 0) break;
+          pathEdges.push(eIdx);
+          cur = wEdges[eIdx].u === cur ? wEdges[eIdx].v : wEdges[eIdx].u;
+        }
+        return pathEdges;
+      };
+
+      const hubV = nearestVertex(hubPt);
+      const gateVs = entries.map((e) => ({ ent: e, v: nearestVertex(e.inner) }));
+      const plazaVs = plazas.map((p) => ({ pl: p, v: nearestVertex(p.center) }));
+
+      for (const gv of gateVs) {
+        const pEdges = routeMainOnGraph(gv.v, hubV);
+        for (const eIdx of pEdges) {
+          wEdges[eIdx].isMain = true;
+          wEdges[eIdx].keep = true;
+        }
+        // Плавно стыкуем ворота к вершине графа
+        if (gv.v >= 0 && dist(gv.ent.inner, gVerts[gv.v]) > 0.6) {
+          pushRoad('main', mainW, [gv.ent.inner, gVerts[gv.v]], false, true);
+        }
+      }
+
+      // Соединяем вторичные площади с главной и со вторыми ближайшими воротами (0 тупиковых площадей!)
+      for (let i = 0; i < plazaVs.length; i++) {
+        const pv = plazaVs[i];
+        if (pv.v >= 0 && dist(pv.pl.center, gVerts[pv.v]) > 0.6) {
+          pushRoad('main', mainW * 0.94, [pv.pl.center, gVerts[pv.v]], false, true);
+        }
+        if (i > 0) {
+          for (const eIdx of routeMainOnGraph(pv.v, hubV)) {
+            wEdges[eIdx].isMain = true;
+            wEdges[eIdx].keep = true;
+          }
+          // И тянем сквозную ветку от вторичной площади к ближайшим воротам
+          const nearG = gateVs
+            .slice()
+            .sort((a, b) => dist(a.ent.gate, pv.pl.center) - dist(b.ent.gate, pv.pl.center))[0];
+          if (nearG) {
+            for (const eIdx of routeMainOnGraph(pv.v, nearG.v)) {
+              wEdges[eIdx].isMain = true;
+              wEdges[eIdx].keep = true;
+            }
+          }
+        }
+      }
+
+      // Обрезаем случайные тупиковые обрывки графа (степень вершины < 2)
+      let pruned = true;
+      while (pruned) {
+        pruned = false;
+        const deg = new Int32Array(gVerts.length);
+        for (const e of wEdges) {
+          if (!e.keep) continue;
+          deg[e.u]++;
+          deg[e.v]++;
+        }
+        for (const e of wEdges) {
+          if (!e.keep || e.isMain) continue;
+          if (deg[e.u] < 2 || deg[e.v] < 2) {
+            e.keep = false;
+            pruned = true;
+          }
+        }
+      }
+
+      // Выдаём чистые главные дороги и второстепенные улицы (со слабым сглаживанием)
+      for (const e of wEdges) {
+        if (!e.keep) continue;
+        const pA = gVerts[e.u];
+        const pB = gVerts[e.v];
+        const tier: Road['tier'] = e.isMain ? 'main' : 'street';
+        const w = e.isMain ? mainW : streetW;
+        pushRoad(tier, w, [pA, pB], false, e.crossesRiver);
+      }
+
+      // Внутри крупных кварталов добавляем по 1 аккуратному переулку (`alley`), чтобы сохранить уютную сетку переулков!
+      if (config.alleyDensity > 0.12) {
+        const obsNow: Polygon[] = [
+          ...roads.map((r) => r.polygon),
+          ...plazas.map((p) => p.polygon),
+          ...citKeepOuts,
+          ...(river ? river.bankPolys : []),
+          ...(sea ? [sea.waterPoly] : []),
+        ];
+        const dryWards = diffPolys([streetDomain], obsNow);
+        const alleyThreshold = clamp(560 - config.alleyDensity * 220 + landmarkBonus * 22, 300, 620);
+
+        for (const ward of dryWards) {
+          if (polyArea(ward) < alleyThreshold) continue;
+          const { center, axis, spanMajor, spanMinor } = computePrincipalAxis(ward);
+          if (spanMajor < 21 || spanMinor < 14) continue;
+          const cutDir = rotate(perp(axis), rng.range(-0.08, 0.08));
+          const chord = sliceLineThroughPoly(ward, center, cutDir);
+          if (!chord || dist(chord[0], chord[1]) < 9.5) continue;
+
+          const dir = norm(sub(chord[1], chord[0]));
+          const pA = add(chord[0], scale(dir, -0.7));
+          const pB = add(chord[1], scale(dir, 0.7));
+          const pieces = diffPolys([ward], [polylineToRibbon([pA, pB], alleyW * 0.5)]);
+          if (pieces.length < 2 || pieces.some((sw) => polyArea(sw) < 135)) continue;
+          pushRoad('alley', alleyW, [pA, pB], false, false);
+        }
+      }
+    }
+  } else if (config.layout === 'grid') {
     // === 1. РЕГУЛЯРНАЯ СЕТКА: НИКАКИХ ДИАГОНАЛЕЙ! Ворота стыкуются ортогонально (90°) ===
     const step = clamp(23 - config.streetDensity * 7.5 + landmarkBonus, 15.0, 27.0);
     const landZones = getDryDomains(streetDomain);
@@ -1375,8 +1662,82 @@ export function generateRoads(
     pushRoad('main', Math.max(streetW, mainW * 0.88), [gPos, approach, bestPt], false, true);
   }
 
-  if (river && config.riverMode !== 'edge' && config.maxBridges > 0) {
+  // --- ГАРАНТИЯ: НИ ОДНА ПЛОЩАДЬ НЕ МОЖЕТ БЫТЬ ТУПИКОМ (минимум 2 разнонаправленных выезда!) ---
+  for (const pl of plazas) {
+    const exitAngles: number[] = [];
+    const probeR = pl.radius + 3.2;
+
+    for (const r of roads) {
+      const hit = nearestOnPolyline(pl.center, r.points);
+      if (hit.dist > pl.radius + 2.5) continue;
+      // Собираем направления выходов дороги за периметр площади
+      for (const pt of r.points) {
+        const d = dist(pt, pl.center);
+        if (d >= pl.radius * 0.85 && d <= probeR + 2.5) {
+          const ang = angleOf(sub(pt, pl.center));
+          if (
+            !exitAngles.some(
+              (ea) => Math.abs(Math.atan2(Math.sin(ang - ea), Math.cos(ang - ea))) < 0.75
+            )
+          ) {
+            exitAngles.push(ang);
+          }
+        }
+      }
+    }
+
+    // Если у площади < 2 полноценных сквозных выходов — прокладываем чистый сквозной выход
+    // в противоположную сторону до ближайшей другой дороги (или ворот)!
+    if (exitAngles.length < 2) {
+      const awayAng = exitAngles.length === 1 ? exitAngles[0] + Math.PI : 0;
+      const awayDir: Vec2 = { x: Math.cos(awayAng), y: Math.sin(awayAng) };
+
+      let bestTarget: Vec2 | null = null;
+      let bestScore = Infinity;
+
+      for (const r of roads) {
+        if (nearestOnPolyline(pl.center, r.points).dist < pl.radius + 2.0) continue;
+        for (let i = 0; i < r.points.length; i += 2) {
+          const cand = r.points[i];
+          if (!pointInPoly(cand, wallInnerPoly)) continue;
+          const d = dist(pl.center, cand);
+          if (d < pl.radius + 6.0 || d > 52) continue;
+          const dirTo = norm(sub(cand, pl.center));
+          const align = dot(dirTo, awayDir);
+          if (align < -0.1) continue;
+          if (segmentCrossesAnyPoly(pl.center, cand, citKeepOuts)) continue;
+          const crossWater = segmentCrossesWater(pl.center, cand, river, sea);
+          const score = d - align * 12 + (crossWater ? 26 : 0);
+          if (score < bestScore) {
+            bestScore = score;
+            bestTarget = cand;
+          }
+        }
+      }
+
+      if (bestTarget) {
+        pushRoad('street', streetW * 1.06, [pl.center, bestTarget], false, true);
+      } else {
+        // Запасной вариант: до ближайших ворот в противоположном секторе
+        const farEntry = entries
+          .slice()
+          .sort((a, b) => dot(norm(sub(b.inner, pl.center)), awayDir) - dot(norm(sub(a.inner, pl.center)), awayDir))[0];
+        if (farEntry && !segmentCrossesAnyPoly(pl.center, farEntry.inner, citKeepOuts)) {
+          pushRoad('street', streetW * 1.06, [pl.center, farEntry.inner], false, true);
+        }
+      }
+    }
+  }
+
+  // --- СТРОГАЯ ЛОГИКА МОСТОВ:
+  // Шаг 1: Сначала строим РОВНО по 1 мосту на каждое фактическое пересечение дороги с рекой!
+  let riverBridges = buildExactBridgesFromRoads(roads, river, sea);
+
+  // Шаг 2: ТОЛЬКО если ползунок `maxBridges` допускает дополнительные переправы —
+  // добавляем связующие мосты через крупные необслуживаемые острова!
+  if (river && config.riverMode !== 'edge' && riverBridges.length < config.maxBridges) {
     for (const isl of river.islandPolys) {
+      if (riverBridges.length >= config.maxBridges) break;
       if (polyArea(isl) < 42) continue;
       const ic = polyCentroid(isl);
       if (!pointInPoly(ic, wallInnerPoly)) continue;
@@ -1400,11 +1761,10 @@ export function generateRoads(
       const bB = findBank(scale(crossDir, -1));
       if (bA && bB && !segmentCrossesAnyPoly(bA, bB, citKeepOuts)) {
         pushRoad('street', streetW * 1.05, [bA, ic, bB], false, true);
+        riverBridges = buildExactBridgesFromRoads(roads, river, sea);
       }
     }
   }
-
-  const riverBridges = buildExactBridgesFromRoads(roads, river, sea);
 
   const junctionDisks = roadNodes
     .filter((n) => n.kind !== 'plaza')

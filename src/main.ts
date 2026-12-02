@@ -1,5 +1,6 @@
 import './style.css';
 import { generateCity } from './generators/city';
+import { importWatabouGeoJSON } from './generators/watabou_import';
 import { buildPreviewBuffer, exportCityPNG } from './render/renderer';
 import {
   DEFAULT_CONFIG,
@@ -177,15 +178,21 @@ function updateHud(): void {
   );
   const landmarksCount = city.buildings.filter((b) => b.isLandmark).length;
   const manorsCount = city.buildings.filter((b) => b.type === 'manor').length;
+  const dryDockCount = city.sea?.dryDocks?.length ?? city.sea?.shipyardSlots.length ?? 0;
   const portTag = city.sea
-    ? ` • Порт (${city.sea.piers.length} пирс., ${city.sea.ships.length} суд., верфи: ${city.sea.shipyardSlots.length})`
+    ? ` • Порт (${city.sea.piers.length} пирс., ${city.sea.ships.length} суд., доки: ${dryDockCount})`
     : '';
   const citTag = city.citadels.length > 0 ? ` • Замков: ${city.citadels.length}` : '';
+  const srcTag = city.importedSourceName
+    ? `Watabou: ${city.importedSourceName}`
+    : city.isVillageStyle
+      ? `Деревня • Сид ${seed}`
+      : `Сид ${seed}`;
   const outW = W * pxPerCell;
   const outH = H * pxPerCell;
   const heavyWarn = outW * outH > 9600 * 7200 ? ' ⚠ тяжёлый PNG' : '';
   hudInfo.textContent =
-    `Сид ${seed} • ${W}×${H} кл.${citTag}${portTag} • Домов: ${city.buildings.length} (знаковых: ${landmarksCount}, особн.: ${manorsCount}, комн.: ${totalRooms}) • PNG: ${outW}×${outH}px${heavyWarn}`;
+    `${srcTag} • ${W}×${H} кл.${citTag}${portTag} • Домов: ${city.buildings.length} (знаковых: ${landmarksCount}, особн.: ${manorsCount}, комн.: ${totalRooms}) • PNG: ${outW}×${outH}px${heavyWarn}`;
 }
 
 function runRebuild(kind: ChangeKind, refit = false): void {
@@ -228,6 +235,28 @@ function scheduleRebuild(kind: ChangeKind, refit = false): void {
 
 const controls = new ControlsPanel(controlsRoot, config, {
   onChange: (kind, refit) => scheduleRebuild(kind, refit),
+  onImportWatabou: (rawJson, fileName) => {
+    try {
+      const imported = importWatabouGeoJSON(rawJson, fileName, config);
+      city = imported;
+      // Синхронизируем размеры и базовые флаги в панели настроек под импортированную карту
+      config.gridWidth = imported.config.gridWidth;
+      config.gridHeight = imported.config.gridHeight;
+      config.wallType = imported.config.wallType;
+      config.hasWalls = imported.config.hasWalls;
+      config.riverMode = imported.config.riverMode;
+      config.seaSide = imported.config.seaSide;
+      config.showContours = imported.config.showContours;
+      config.hillStrength = imported.config.hillStrength;
+      controls.sync();
+
+      const buffer = buildPreviewBuffer(city);
+      viewport.setData(buffer, config, true, city);
+      updateHud();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Не удалось импортировать Watabou GeoJSON.');
+    }
+  },
 });
 
 btnFit.addEventListener('click', () => viewport.fit());

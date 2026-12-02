@@ -926,25 +926,77 @@ export function generateStreetProps(
     }
   }
 
-  // --- 0.5. БОЛЬШОЙ ПОРТ: верфи со строящимися кораблями, портовые краны, штабеля брёвен и грузы на пирсах! ---
+  // --- 0.5. БОЛЬШОЙ ПОРТ v8: строящиеся корпуса внутри сухих доков, лес, краны и грузы на настилах/пирсах! ---
   if (sea) {
-    for (const slot of sea.shipyardSlots) {
-      props.push({
-        kind: 'shipyard_hull',
-        pos: slot.pos,
-        w: slot.length,
-        h: slot.width,
-        angle: slot.angle,
-      });
-      // Штабель корабельного леса рядом со стапелем верфи
-      const sideN = perp({ x: Math.cos(slot.angle), y: Math.sin(slot.angle) });
-      props.push({
-        kind: 'timber_pile',
-        pos: add(slot.pos, scale(sideN, slot.width * 0.5 + 1.6)),
-        w: 2.6,
-        h: 1.2,
-        angle: slot.angle + 0.08,
-      });
+    const dryDocks = sea.dryDocks ?? [];
+    if (dryDocks.length > 0) {
+      for (let dIdx = 0; dIdx < dryDocks.length; dIdx++) {
+        const dd = dryDocks[dIdx];
+        const dockDir: Vec2 = { x: Math.cos(dd.angle), y: Math.sin(dd.angle) };
+        const dockSide = perp(dockDir);
+
+        // Строящийся остов корабля лежит СТРОГО ВНУТРИ углублённого сухого дока!
+        if (dd.hasHull) {
+          props.push({
+            kind: 'shipyard_hull',
+            pos: add(dd.pos, scale(dockDir, 0.25)),
+            w: dd.length * 0.82,
+            h: dd.width * 0.66,
+            angle: dd.angle,
+          });
+        }
+
+        // Штабеля корабельного леса и бочки смолы на боковых помостах сухого дока
+        const timberSide = dIdx % 2 === 0 ? -1 : 1;
+        props.push({
+          kind: 'timber_pile',
+          pos: add(
+            add(dd.pos, scale(dockDir, -0.4)),
+            scale(dockSide, timberSide * (dd.width * 0.5 + 2.35))
+          ),
+          w: 2.6,
+          h: 1.15,
+          angle: dd.angle + rng.range(-0.08, 0.08),
+        });
+        props.push({
+          kind: 'barrel',
+          pos: add(
+            add(dd.pos, scale(dockDir, -dd.length * 0.5 - 0.7)),
+            scale(dockSide, -timberSide * (dd.width * 0.3))
+          ),
+          w: 0.74,
+          h: 0.74,
+          angle: 0,
+        });
+        props.push({
+          kind: 'crate',
+          pos: add(
+            add(dd.pos, scale(dockDir, -dd.length * 0.5 - 0.75)),
+            scale(dockSide, -timberSide * (dd.width * 0.3) + 0.95)
+          ),
+          w: 0.78,
+          h: 0.78,
+          angle: dd.angle,
+        });
+      }
+    } else {
+      for (const slot of sea.shipyardSlots) {
+        props.push({
+          kind: 'shipyard_hull',
+          pos: slot.pos,
+          w: slot.length,
+          h: slot.width,
+          angle: slot.angle,
+        });
+        const sideN = perp({ x: Math.cos(slot.angle), y: Math.sin(slot.angle) });
+        props.push({
+          kind: 'timber_pile',
+          pos: add(slot.pos, scale(sideN, slot.width * 0.5 + 1.6)),
+          w: 2.6,
+          h: 1.2,
+          angle: slot.angle + 0.08,
+        });
+      }
     }
 
     for (const cr of sea.craneSpots) {
@@ -955,6 +1007,26 @@ export function generateStreetProps(
         h: 1.4,
         angle: cr.angle,
       });
+    }
+
+    // Ящики и бочки вдоль ступенчатых деревянных причалов-настилов
+    if (streetD > 0.1) {
+      for (const bw of sea.boardwalks ?? []) {
+        const bc = polyCentroid(bw.polygon);
+        const bDir: Vec2 = { x: Math.cos(bw.angle), y: Math.sin(bw.angle) };
+        for (const off of [-1.8, 1.8]) {
+          if (!rng.chance(0.72 * streetD)) continue;
+          const p = add(bc, scale(bDir, off));
+          if (!pointInPoly(p, bw.polygon)) continue;
+          props.push({
+            kind: rng.chance(0.55) ? 'crate' : 'barrel',
+            pos: p,
+            w: 0.72,
+            h: 0.72,
+            angle: bw.angle + rng.range(-0.18, 0.18),
+          });
+        }
+      }
     }
 
     if (streetD > 0.1) {
@@ -1295,7 +1367,13 @@ export function generateStreetProps(
     for (let attempt = 0; attempt < targetOutside * 6 && placedOut < targetOutside; attempt++) {
       const pos: Vec2 = { x: rng.range(1.0, W - 1.0), y: rng.range(1.0, H - 1.0) };
       if (config.hasWalls && config.wallType !== 'none' && pointInPoly(pos, wallOuterPoly)) continue;
-      if (sea && pointInPoly(pos, sea.quayPoly)) continue;
+      if (sea) {
+        if (pointInPoly(pos, sea.quayPoly)) continue;
+        if ((sea.dryDocks ?? []).some((dd) => pointInPoly(pos, dd.basinPoly) || pointInPoly(pos, dd.wallPoly))) {
+          continue;
+        }
+        if ((sea.boardwalks ?? []).some((bw) => pointInPoly(pos, bw.polygon))) continue;
+      }
       if (
         isOnAnyRoad(pos, 0.8) ||
         isInWaterOrMoat(pos) ||

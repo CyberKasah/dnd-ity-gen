@@ -2,10 +2,12 @@ import { RNG } from '../core/rng';
 import { diffPolys, offsetPoly, pointInPoly, polyBounds } from '../core/poly';
 import { add, angleOf, clamp, dist, norm, perp, scale, sub } from '../core/vec';
 import type {
+  BoardwalkSegment,
   Bridge,
   CitadelData,
   CityBlock,
   CityData,
+  DryDockSlot,
   FarmField,
   HeightMapData,
   OuterDefenseData,
@@ -100,6 +102,42 @@ function createLushGrassPattern(
   const pat = ctx.createPattern(c, 'repeat');
   if (!pat) return null;
   const s = 10.5 / size;
+  pat.setTransform(new DOMMatrix().scale(s, s));
+  return pat;
+}
+
+/** Спокойная матовая луговая палитра для деревень (стиль Blood Lodge) */
+function createVillageMeadowPattern(
+  ctx: CanvasRenderingContext2D,
+  seed: number
+): CanvasPattern | null {
+  const size = 260;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d')!;
+  const rng = new RNG(seed ^ 0x44b10d);
+
+  g.fillStyle = '#7e9e67';
+  g.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 36; i++) {
+    const x = rng.range(0, size);
+    const y = rng.range(0, size);
+    const r = rng.range(24, 62);
+    const warm = rng.chance(0.5);
+    const grad = g.createRadialGradient(x, y, 2, x, y, r);
+    grad.addColorStop(0, warm ? 'rgba(156, 184, 118, 0.22)' : 'rgba(92, 128, 74, 0.20)');
+    grad.addColorStop(1, 'rgba(126, 158, 103, 0)');
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  const pat = ctx.createPattern(c, 'repeat');
+  if (!pat) return null;
+  const s = 14.0 / size;
   pat.setTransform(new DOMMatrix().scale(s, s));
   return pat;
 }
@@ -219,7 +257,8 @@ function renderElevationRelief(
   ctx: CanvasRenderingContext2D,
   hm: HeightMapData,
   hillStrength: number,
-  showContours: boolean
+  showContours: boolean,
+  isVillage = false
 ): void {
   if (hillStrength <= 0.04) return;
 
@@ -324,18 +363,29 @@ function renderElevationRelief(
         }
       }
 
-      // Мягкая подложка-уступ для верхних ярусов холма
-      if (isMajor) {
-        ctx.strokeStyle = `rgba(30, 26, 18, ${(0.18 * strength).toFixed(3)})`;
-        ctx.lineWidth = 0.55;
+      if (isVillage) {
+        // Пунктирные деликатные изолинии рельефа в стиле Blood Lodge
+        ctx.setLineDash([0.32, 0.72]);
+        ctx.strokeStyle = isMajor
+          ? `rgba(44, 66, 38, ${(0.34 * strength).toFixed(3)})`
+          : `rgba(220, 236, 198, ${(0.28 * strength).toFixed(3)})`;
+        ctx.lineWidth = isMajor ? 0.15 : 0.12;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        // Мягкая подложка-уступ для верхних ярусов холма
+        if (isMajor) {
+          ctx.strokeStyle = `rgba(30, 26, 18, ${(0.18 * strength).toFixed(3)})`;
+          ctx.lineWidth = 0.55;
+          ctx.stroke();
+        }
+
+        ctx.strokeStyle = isMajor
+          ? `rgba(46, 36, 22, ${(0.32 * strength).toFixed(3)})`
+          : `rgba(44, 38, 26, ${(0.18 * strength).toFixed(3)})`;
+        ctx.lineWidth = isMajor ? 0.16 : 0.11;
         ctx.stroke();
       }
-
-      ctx.strokeStyle = isMajor
-        ? `rgba(46, 36, 22, ${(0.32 * strength).toFixed(3)})`
-        : `rgba(44, 38, 26, ${(0.18 * strength).toFixed(3)})`;
-      ctx.lineWidth = isMajor ? 0.16 : 0.11;
-      ctx.stroke();
     }
   }
 
@@ -427,32 +477,60 @@ function renderFarmFields(ctx: CanvasRenderingContext2D, fields: FarmField[]): v
   }
 }
 
-function renderSuburbDirtRoads(ctx: CanvasRenderingContext2D, suburbRoads: Road[]): void {
+function renderSuburbDirtRoads(
+  ctx: CanvasRenderingContext2D,
+  suburbRoads: Road[],
+  isVillage = false
+): void {
   if (suburbRoads.length === 0) return;
 
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  ctx.strokeStyle = 'rgba(84, 72, 48, 0.48)';
-  for (const r of suburbRoads) {
-    traceRoadLine(ctx, r);
-    ctx.lineWidth = r.width + 0.65;
-    ctx.stroke();
-  }
+  if (isVillage) {
+    // Светлые, читаемые просёлочные дороги в стиле Blood Lodge с мягкой травяной кромкой
+    ctx.strokeStyle = 'rgba(72, 92, 54, 0.42)';
+    for (const r of suburbRoads) {
+      traceRoadLine(ctx, r);
+      ctx.lineWidth = r.width + 0.55;
+      ctx.stroke();
+    }
 
-  ctx.strokeStyle = '#ad966b';
-  for (const r of suburbRoads) {
-    traceRoadLine(ctx, r);
-    ctx.lineWidth = r.width;
-    ctx.stroke();
-  }
+    ctx.strokeStyle = '#d6cca6';
+    for (const r of suburbRoads) {
+      traceRoadLine(ctx, r);
+      ctx.lineWidth = r.width;
+      ctx.stroke();
+    }
 
-  ctx.strokeStyle = 'rgba(218, 200, 158, 0.48)';
-  for (const r of suburbRoads) {
-    traceRoadLine(ctx, r);
-    ctx.lineWidth = Math.max(0.55, r.width * 0.42);
-    ctx.stroke();
+    ctx.strokeStyle = 'rgba(246, 240, 214, 0.62)';
+    for (const r of suburbRoads) {
+      traceRoadLine(ctx, r);
+      ctx.lineWidth = Math.max(0.45, r.width * 0.46);
+      ctx.stroke();
+    }
+  } else {
+    ctx.strokeStyle = 'rgba(84, 72, 48, 0.48)';
+    for (const r of suburbRoads) {
+      traceRoadLine(ctx, r);
+      ctx.lineWidth = r.width + 0.65;
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = '#ad966b';
+    for (const r of suburbRoads) {
+      traceRoadLine(ctx, r);
+      ctx.lineWidth = r.width;
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = 'rgba(218, 200, 158, 0.48)';
+    for (const r of suburbRoads) {
+      traceRoadLine(ctx, r);
+      ctx.lineWidth = Math.max(0.55, r.width * 0.42);
+      ctx.stroke();
+    }
   }
 
   ctx.restore();
@@ -763,6 +841,213 @@ function renderHarborShips(
 }
 
 /**
+ * УГЛУБЛЁННЫЕ П-ОБРАЗНЫЕ СУХИЕ ДОКИ-ЭЛЛИНГИ (по референсу Reclusive Cartographer):
+ * - Углублённая чаша с деревянно-земляным стапелем, плавно уходящая под бирюзовую воду со стороны моря.
+ * - П-образный приподнятый деревянный помост с досками, сваями и тенью по трём сторонам.
+ */
+function renderHarborDryDocks(
+  ctx: CanvasRenderingContext2D,
+  dryDocks: DryDockSlot[],
+  shadowIntensity: number
+): void {
+  for (const dd of dryDocks) {
+    const hl = dd.length * 0.5;
+    const hw = dd.width * 0.5;
+    const rim = 1.45;
+
+    ctx.save();
+    ctx.translate(dd.pos.x, dd.pos.y);
+    ctx.rotate(dd.angle);
+
+    // 1. Углублённая чаша дока (земляно-дощатый спуск к воде + вход бирюзовой воды у открытого края)
+    const basinGrad = ctx.createLinearGradient(-hl, 0, hl + 1.0, 0);
+    basinGrad.addColorStop(0.0, '#6a563d');
+    basinGrad.addColorStop(0.58, '#7c674a');
+    basinGrad.addColorStop(0.84, '#4e8a8a');
+    basinGrad.addColorStop(1.0, '#2a859c');
+    ctx.fillStyle = basinGrad;
+    ctx.fillRect(-hl, -hw, dd.length + 1.0, dd.width);
+
+    // Продольные направляющие рельсы спуска корабля на воду
+    ctx.fillStyle = '#4e351c';
+    ctx.fillRect(-hl + 0.4, -hw * 0.48, dd.length + 0.2, 0.26);
+    ctx.fillRect(-hl + 0.4, hw * 0.48 - 0.26, dd.length + 0.2, 0.26);
+
+    // Поперечные деревянные слип-брусья внутри чаши
+    ctx.strokeStyle = 'rgba(46, 28, 14, 0.42)';
+    ctx.lineWidth = 0.14;
+    for (let x = -hl + 0.7; x < hl + 0.3; x += 0.82) {
+      ctx.beginPath();
+      ctx.moveTo(x, -hw + 0.25);
+      ctx.lineTo(x, hw - 0.25);
+      ctx.stroke();
+    }
+
+    // Внутренняя тень от стен сухого дока (создаёт реальную глубину ямы!)
+    if (shadowIntensity > 0.02) {
+      ctx.fillStyle = `rgba(14, 10, 6, ${(0.42 * shadowIntensity).toFixed(3)})`;
+      ctx.fillRect(-hl, -hw, dd.length + 0.6, 0.55);
+      ctx.fillRect(-hl, -hw, 0.65, dd.width);
+    }
+
+    // 2. П-образный приподнятый деревянный помост вокруг 3 сторон дока
+    ctx.beginPath();
+    ctx.moveTo(-hl - rim, -hw - rim);
+    ctx.lineTo(hl + 0.5, -hw - rim);
+    ctx.lineTo(hl + 0.5, -hw);
+    ctx.lineTo(-hl, -hw);
+    ctx.lineTo(-hl, hw);
+    ctx.lineTo(hl + 0.5, hw);
+    ctx.lineTo(hl + 0.5, hw + rim);
+    ctx.lineTo(-hl - rim, hw + rim);
+    ctx.closePath();
+
+    ctx.fillStyle = '#8b6239';
+    ctx.fill();
+
+    // Текстура досок на помостах
+    ctx.save();
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(42, 24, 10, 0.46)';
+    ctx.lineWidth = 0.065;
+    for (let x = -hl - rim; x <= hl + 0.6; x += 0.38) {
+      ctx.beginPath();
+      ctx.moveTo(x, -hw - rim);
+      ctx.lineTo(x, hw + rim);
+      ctx.stroke();
+    }
+    for (let y = -hw - rim; y <= hw + rim; y += 0.42) {
+      ctx.beginPath();
+      ctx.moveTo(-hl - rim, y);
+      ctx.lineTo(-hl, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    ctx.strokeStyle = '#241409';
+    ctx.lineWidth = 0.11;
+    ctx.stroke();
+
+    // Деревянные сваи по углам и вдоль открытых бортов сухого дока
+    ctx.fillStyle = '#472c14';
+    ctx.strokeStyle = '#1c1006';
+    ctx.lineWidth = 0.06;
+    const pilings: [number, number][] = [
+      [-hl - rim, -hw - rim],
+      [-hl - rim, hw + rim],
+      [hl + 0.45, -hw - rim],
+      [hl + 0.45, -hw],
+      [hl + 0.45, hw],
+      [hl + 0.45, hw + rim],
+      [0, -hw],
+      [0, hw],
+      [-hl, -hw],
+      [-hl, hw],
+    ];
+    for (const [px, py] of pilings) {
+      ctx.beginPath();
+      ctx.arc(px, py, 0.21, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Небольшая лесенка спуска со стороны воды внутрь дока
+    ctx.fillStyle = '#a87d4e';
+    ctx.fillRect(hl - 1.1, hw - 0.15, 0.9, 0.55);
+    ctx.strokeRect(hl - 1.1, hw - 0.15, 0.9, 0.55);
+
+    ctx.restore();
+  }
+}
+
+/**
+ * СТУПЕНЧАТЫЕ ДЕРЕВЯННЫЕ ПРИЧАЛЫ-НАСТИЛЫ СО СПУСКАМИ (по референсу Neutral Party):
+ */
+function renderHarborBoardwalks(
+  ctx: CanvasRenderingContext2D,
+  boardwalks: BoardwalkSegment[],
+  shadowIntensity: number
+): void {
+  for (const bw of boardwalks) {
+    if (bw.polygon.length < 3) continue;
+
+    ctx.save();
+    if (shadowIntensity > 0.02) {
+      ctx.save();
+      ctx.translate(0.28, 0.34);
+      tracePoly(ctx, bw.polygon);
+      ctx.fillStyle = `rgba(8, 22, 32, ${(0.42 * shadowIntensity).toFixed(3)})`;
+      ctx.fill();
+      ctx.restore();
+    }
+
+    tracePoly(ctx, bw.polygon);
+    ctx.fillStyle = '#997044';
+    ctx.fill();
+
+    // Доски поперёк настила
+    ctx.save();
+    ctx.clip();
+    const bb = polyBounds(bw.polygon);
+    const cx = (bb.minX + bb.maxX) * 0.5;
+    const cy = (bb.minY + bb.maxY) * 0.5;
+    const span = Math.hypot(bb.w, bb.h) * 0.6;
+    ctx.translate(cx, cy);
+    ctx.rotate(bw.angle);
+    ctx.strokeStyle = 'rgba(44, 26, 12, 0.45)';
+    ctx.lineWidth = 0.06;
+    for (let x = -span; x <= span; x += 0.36) {
+      ctx.beginPath();
+      ctx.moveTo(x, -span);
+      ctx.lineTo(x, span);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    tracePoly(ctx, bw.polygon);
+    ctx.strokeStyle = '#26170a';
+    ctx.lineWidth = 0.1;
+    ctx.stroke();
+
+    // Сваи по углам настила
+    ctx.fillStyle = '#4a2e16';
+    for (const p of bw.polygon) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 0.19, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Каменная/деревянная лестница-спуск с каменного променада на деревянный причал!
+    if (bw.stairsEdge) {
+      const [sA, sB] = bw.stairsEdge;
+      const sLen = dist(sA, sB);
+      const sAng = angleOf(sub(sB, sA));
+      const sMid = { x: (sA.x + sB.x) * 0.5, y: (sA.y + sB.y) * 0.5 };
+      ctx.save();
+      ctx.translate(sMid.x, sMid.y);
+      ctx.rotate(sAng);
+      ctx.fillStyle = '#c4baa8';
+      ctx.strokeStyle = '#2b2620';
+      ctx.lineWidth = 0.07;
+      ctx.fillRect(-sLen * 0.5, -0.5, sLen, 1.0);
+      ctx.strokeRect(-sLen * 0.5, -0.5, sLen, 1.0);
+      ctx.strokeStyle = 'rgba(46, 38, 30, 0.55)';
+      ctx.lineWidth = 0.055;
+      for (const sy of [-0.25, 0, 0.25]) {
+        ctx.beginPath();
+        ctx.moveTo(-sLen * 0.5, sy);
+        ctx.lineTo(sLen * 0.5, sy);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+}
+
+/**
  * БОЛЬШАЯ ПОРТОВАЯ ГАВАНЬ v7:
  * - НИКАКОЙ резкой разделительной линии между рекой и морем!
  * - Глубинный морской градиент начинается абсолютно прозрачным (alpha = 0) от берега
@@ -848,11 +1133,14 @@ function renderSeaDetails(
   ctx.setLineDash([]);
   ctx.restore();
 
-  // 2. Широкая каменная портовая набережная (честно разрезана булевым `diffPolys` по руслу реки!)
+  // 2. Широкая каменная портовая набережная (вырезаем устье реки И чаши сухих доков!)
   if (sea.quayPoly.length >= 3) {
-    const riverClips = river ? river.waterPolys : [];
+    const quayClips: Polygon[] = [
+      ...(river ? river.waterPolys : []),
+      ...(sea.dryDocks ?? []).map((dd) => dd.basinPoly),
+    ];
     const quayPieces =
-      riverClips.length > 0 ? diffPolys([sea.quayPoly], riverClips) : [sea.quayPoly];
+      quayClips.length > 0 ? diffPolys([sea.quayPoly], quayClips) : [sea.quayPoly];
 
     for (const piece of quayPieces) {
       if (piece.length < 3) continue;
@@ -873,7 +1161,13 @@ function renderSeaDetails(
     }
   }
 
-  // 3. Пирсы и корабли поверх воды
+  // 3. Углублённые П-образные сухие доки, ступенчатые деревянные причалы, пирсы и корабли!
+  if (sea.dryDocks && sea.dryDocks.length > 0) {
+    renderHarborDryDocks(ctx, sea.dryDocks, shadowIntensity);
+  }
+  if (sea.boardwalks && sea.boardwalks.length > 0) {
+    renderHarborBoardwalks(ctx, sea.boardwalks, shadowIntensity);
+  }
   renderHarborPiers(ctx, sea.piers, shadowIntensity);
   renderHarborShips(ctx, sea.ships, shadowIntensity);
 }
@@ -1488,7 +1782,7 @@ function renderRoadsOverLandAndIslands(
   const hasWater = city.unifiedWater.length > 0;
 
   if (!hasDryMoat && !hasWater) {
-    renderSuburbDirtRoads(ctx, city.suburbRoads);
+    renderSuburbDirtRoads(ctx, city.suburbRoads, Boolean(city.isVillageStyle));
     renderSeamlessPavedNetwork(ctx, city, rng);
     return;
   }
@@ -1509,7 +1803,7 @@ function renderRoadsOverLandAndIslands(
   }
 
   ctx.clip('evenodd');
-  renderSuburbDirtRoads(ctx, city.suburbRoads);
+  renderSuburbDirtRoads(ctx, city.suburbRoads, Boolean(city.isVillageStyle));
   renderSeamlessPavedNetwork(ctx, city, rng);
   ctx.restore();
 }
@@ -1531,9 +1825,12 @@ export function renderTerrain(
   } = city.config;
   const rng = new RNG(seed ^ 0x1942ab);
   const isWalled = hasWalls && wallType !== 'none';
+  const isVillage = Boolean(city.isVillageStyle);
 
-  // 1. Единая живая трава на всю карту (для городов БЕЗ стен — никаких резких бурых восьмиугольников!)
-  ctx.fillStyle = createLushGrassPattern(ctx, seed) ?? textures.grass ?? '#5c7d41';
+  // 1. Живая трава (или спокойный матовый луг Blood Lodge для деревни!)
+  ctx.fillStyle = isVillage
+    ? createVillageMeadowPattern(ctx, seed) ?? '#7e9e67'
+    : createLushGrassPattern(ctx, seed) ?? textures.grass ?? '#5c7d41';
   ctx.fillRect(0, 0, W, H);
 
   // 2. Поля и сады за городом
@@ -1559,7 +1856,7 @@ export function renderTerrain(
   }
 
   // 6. Реальная 3D-светотень холмов и склонов + топографические изолинии!
-  renderElevationRelief(ctx, city.heightMap, hillStrength, showContours);
+  renderElevationRelief(ctx, city.heightMap, hillStrength, showContours, isVillage);
 
   // 7. Плацы ВСЕХ цитаделей
   for (const cit of city.citadels) {

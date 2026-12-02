@@ -1220,6 +1220,18 @@ export function generateSuburbsAndEstates(
       }
     }
     if (sea) {
+      for (const dd of sea.dryDocks ?? []) {
+        if (
+          intersectPolys(poly, dd.basinPoly).length > 0 ||
+          intersectPolys(poly, dd.wallPoly).length > 0 ||
+          dist(polyCentroid(poly), dd.pos) < Math.max(dd.length, dd.width) * 0.65
+        ) {
+          return false;
+        }
+      }
+      for (const bw of sea.boardwalks ?? []) {
+        if (intersectPolys(poly, bw.polygon).length > 0) return false;
+      }
       for (const slot of sea.shipyardSlots) {
         if (dist(polyCentroid(poly), slot.pos) < slot.length * 0.72) return false;
       }
@@ -1251,7 +1263,7 @@ export function generateSuburbsAndEstates(
     return r;
   };
 
-  // --- 0. БОЛЬШОЙ ПОРТОВЫЙ РАЙОН: склады, мастерские верфи, доковые лавки и трактир моряков ---
+  // --- 0. ПЛОТНЫЙ ПОРТОВЫЙ РАЙОН: склады, верфь-мастерские, доковые лавки и таверна моряков ---
   if (sea && sea.coastLine.length >= 8) {
     const seaOut: Vec2 =
       sea.side === 'south'
@@ -1264,25 +1276,38 @@ export function generateSuburbsAndEstates(
     const seaIn = scale(seaOut, -1);
     const alongCoast = perp(seaOut);
 
-    const qStart = Math.floor(sea.coastLine.length * 0.13);
-    const qEnd = Math.ceil(sea.coastLine.length * 0.87);
+    const qStart = Math.floor(sea.coastLine.length * 0.11);
+    const qEnd = Math.ceil(sea.coastLine.length * 0.89);
     const harborSpan = sea.coastLine.slice(qStart, qEnd + 1);
 
-    // Проходим вдоль всей портовой бухты, плотно застраивая тыльную сторону Портового проспекта (~11.6 кл. от воды)
     let dockSeq = 0;
+    let placedDockTavern = false;
+
     for (let i = 1; i < harborSpan.length - 1; i++) {
       const coastPt = harborSpan[i];
       const nextPt = harborSpan[Math.min(harborSpan.length - 1, i + 1)];
       const tang = norm(sub(nextPt, coastPt));
       const dir = dot(tang, alongCoast) >= 0 ? tang : scale(tang, -1);
 
-      const isWarehouse = dockSeq % 3 !== 2;
-      const w = isWarehouse ? rng.range(7.8, 10.6) : rng.range(5.4, 7.2);
-      const d = isWarehouse ? rng.range(4.8, 6.2) : rng.range(4.6, 5.6);
+      const nearDryDock = (sea.dryDocks ?? []).some((dd) => dist(dd.pos, coastPt) < 12.5);
+      const wantTavern =
+        !placedDockTavern && dockSeq >= 2 && config.enabledBuildings.tavern && !nearDryDock;
+      const isWarehouse = !wantTavern && (nearDryDock || dockSeq % 3 !== 2);
 
-      // Пробуем 3 отступа за Портовым проспектом (11.4 / 12.2 / 13.0 кл. от кромки воды)
+      const w = wantTavern
+        ? rng.range(7.8, 9.2)
+        : isWarehouse
+          ? rng.range(7.2, 9.8)
+          : rng.range(5.0, 6.8);
+      const d = wantTavern
+        ? rng.range(5.4, 6.4)
+        : isWarehouse
+          ? rng.range(4.6, 6.0)
+          : rng.range(4.4, 5.4);
+
+      // Плотная посадка прямо за Портовым проспектом (~11.0..12.6 кл. от кромки воды)
       let placedDock = false;
-      for (const distIn of [11.4, 12.2, 13.0]) {
+      for (const distIn of [11.0, 11.7, 12.5]) {
         const p0 = add(coastPt, scale(seaIn, distIn));
         const p1 = add(p0, scale(dir, w));
         const p2 = add(p1, scale(seaIn, d));
@@ -1291,36 +1316,52 @@ export function generateSuburbsAndEstates(
 
         if (!isFreeOutside(poly, true)) continue;
 
-        const bType: BuildingType = isWarehouse
-          ? config.enabledBuildings.warehouse
-            ? 'warehouse'
-            : 'shop'
-          : config.enabledBuildings.shop
-            ? 'shop'
-            : 'house';
+        const bType: BuildingType = wantTavern
+          ? 'tavern'
+          : isWarehouse
+            ? config.enabledBuildings.warehouse
+              ? 'warehouse'
+              : 'shop'
+            : config.enabledBuildings.shop
+              ? 'shop'
+              : 'house';
 
         subLots.push({
           footprint: poly,
           frontEdge: [p0, p1],
           rotation: normalizeAngle(angleOf(dir)),
           type: bType,
-          residentialTier: 'common',
-          wallStyle: isWarehouse ? 'stone' : 'timber',
-          roofColor: isWarehouse ? '#4b5a6b' : '#85583a',
+          residentialTier: bType === 'tavern' ? 'merchant' : 'common',
+          wallStyle: isWarehouse || bType === 'tavern' ? 'stone' : 'timber',
+          roofColor:
+            bType === 'tavern'
+              ? '#8c3b2e'
+              : isWarehouse
+                ? '#4b5a6b'
+                : rng.pick(['#85583a', '#785038', '#5e656e']),
           districtId: harborDist.id,
           blockId: 'harbor_docks',
+          isLandmark: bType === 'tavern',
           awningEdge:
-            bType === 'shop' ? [lerp(p0, p1, 0.16), lerp(p0, p1, 0.84)] : undefined,
+            bType === 'shop' || bType === 'tavern'
+              ? [lerp(p0, p1, 0.14), lerp(p0, p1, 0.86)]
+              : undefined,
           awningColor:
-            bType === 'shop' ? rng.pick(['#355f8f', '#a63b32', '#b0862e']) : undefined,
+            bType === 'tavern'
+              ? '#9c352d'
+              : bType === 'shop'
+                ? rng.pick(['#355f8f', '#a63b32', '#b0862e'])
+                : undefined,
         });
-        const pad = offsetPoly(poly, -0.75);
+        // Компактный зазор между портовыми складами (0.45 кл.) — единый плотный портовый фасад!
+        const pad = offsetPoly(poly, -0.45);
         occupied.push(pad.length >= 3 ? pad : poly);
+        if (bType === 'tavern') placedDockTavern = true;
         dockSeq++;
         placedDock = true;
         break;
       }
-      if (placedDock) i++; // пропускаем шаг, чтобы склады стояли аккуратно с небольшим проходом
+      if (placedDock && w > 7.5) i++;
     }
   }
 

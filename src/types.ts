@@ -21,13 +21,15 @@ export type CityShape =
   | 'rectangle';
 
 export type CityLayout =
+  | 'mfcg_wards'
   | 'organic'
+  | 'grid'
   | 'radial'
   | 'linear'
   | 'chaotic'
-  | 'grid'
   | 'voronoi'
-  | 'desire_paths';
+  | 'desire_paths'
+  | 'village_bl';
 
 export type BuildingMode = 'frontage' | 'chaotic' | 'dense_row';
 export type RoofMode = 'interiors_all' | 'landmarks_open' | 'roofs_all';
@@ -257,7 +259,7 @@ export const DEFAULT_CONFIG: CityConfig = {
   seed: 42107,
   scale: 'large',
   cityShape: 'organic',
-  layout: 'organic',
+  layout: 'mfcg_wards',
   gridWidth: 220,
   gridHeight: 150,
   pxPerCell: 48,
@@ -308,9 +310,9 @@ export const DEFAULT_CONFIG: CityConfig = {
   hasRingRoad: false,
   roadCurviness: 0.36,
   roadSmoothing: 0.72,
-  mainRoadWidth: 3.4,
-  streetWidth: 2.1,
-  alleyWidth: 1.35,
+  mainRoadWidth: 2.6,
+  streetWidth: 1.75,
+  alleyWidth: 1.15,
   streetDensity: 0.55,
   alleyDensity: 0.35,
 
@@ -424,6 +426,22 @@ export interface ShipyardSlot {
   width: number;
 }
 
+export interface DryDockSlot {
+  pos: Vec2;
+  angle: number;
+  length: number;
+  width: number;
+  basinPoly: Polygon;
+  wallPoly: Polygon;
+  hasHull: boolean;
+}
+
+export interface BoardwalkSegment {
+  polygon: Polygon;
+  angle: number;
+  stairsEdge?: Segment;
+}
+
 export interface SeaData {
   side: SeaSide;
   waterPoly: Polygon;
@@ -434,6 +452,8 @@ export interface SeaData {
   piers: Pier[];
   ships: Ship[];
   shipyardSlots: ShipyardSlot[];
+  dryDocks?: DryDockSlot[];
+  boardwalks?: BoardwalkSegment[];
   craneSpots: { pos: Vec2; angle: number }[];
   harborBeacons: Tower[];
 }
@@ -697,4 +717,6 @@ export interface CityData {
   blocks: CityBlock[];
   buildings: Building[];
   streetProps: PropItem[];
+  isVillageStyle?: boolean;
+  importedSourceName?: string;
 }

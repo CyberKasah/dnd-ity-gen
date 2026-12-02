@@ -459,8 +459,11 @@ export function generateLots(
       staticClips.push(bPad.length >= 3 ? bPad : bs.polygon);
     }
   }
-  if (sea && sea.beachPoly.length >= 3) {
-    staticClips.push(sea.beachPoly);
+  if (sea) {
+    if (sea.beachPoly.length >= 3) staticClips.push(sea.beachPoly);
+    for (const dd of sea.dryDocks ?? []) {
+      staticClips.push(dd.basinPoly, dd.wallPoly);
+    }
   }
   if (river) {
     for (const bp of river.bankPolys) {
@@ -480,10 +483,12 @@ export function generateLots(
   const maxS = Math.max(minS + 1.8, config.maxHouseSize);
   const effectiveGap =
     config.buildingMode === 'dense_row'
-      ? Math.min(0.28, config.buildingGap)
-      : config.buildingMode === 'chaotic'
-        ? Math.max(0.85, config.buildingGap * 1.1)
-        : clamp(config.buildingGap, 0.38, 2.4);
+      ? Math.min(0.26, config.buildingGap)
+      : config.layout === 'mfcg_wards'
+        ? clamp(config.buildingGap * 0.62, 0.28, 1.35)
+        : config.buildingMode === 'chaotic'
+          ? Math.max(0.85, config.buildingGap * 1.1)
+          : clamp(config.buildingGap, 0.38, 2.4);
   const minArea = Math.max(15, minS * minS * 0.56);
 
   interface PreparedBlock {
@@ -792,7 +797,7 @@ export function generateLots(
           const rawDir = norm(sub(pEnd, pStart));
           const rawAngle = angleOf(rawDir);
           const normAngle = normalizeHouseAngle(rawAngle);
-          const isNearOrtho = Math.abs(normAngle) < 0.16;
+          const isNearOrtho = config.layout === 'mfcg_wards' ? Math.abs(normAngle) < 0.06 : Math.abs(normAngle) < 0.16;
 
           let dir = rawDir;
           let rot = normAngle;
@@ -803,13 +808,14 @@ export function generateLots(
           }
           const inward = perp(dir);
 
+          const baseSb = config.layout === 'mfcg_wards' ? 0.14 : 0.22;
           const sizeAttempts: [number, number, number][] = [
-            [Math.round(chordLen * 2) / 2, Math.round(targetD * 2) / 2, 0.25],
-            [Math.round(chordLen * 2) / 2, Math.round(targetD * 0.78 * 2) / 2, 0.3],
-            [Math.round(chordLen * 0.85 * 2) / 2, Math.round(targetD * 0.75 * 2) / 2, 0.4],
-            [Math.round(chordLen * 0.8 * 2) / 2, minDepth, 0.5],
-            [Math.max(4.0, Math.round(localMin * 0.85 * 2) / 2), minDepth, 0.65],
-            [Math.max(4.0, Math.round(localMin * 0.78 * 2) / 2), 3.8, 0.8],
+            [Math.round(chordLen * 2) / 2, Math.round(targetD * 2) / 2, baseSb],
+            [Math.round(chordLen * 2) / 2, Math.round(targetD * 0.8 * 2) / 2, baseSb + 0.06],
+            [Math.round(chordLen * 0.88 * 2) / 2, Math.round(targetD * 0.76 * 2) / 2, baseSb + 0.12],
+            [Math.round(chordLen * 0.8 * 2) / 2, minDepth, baseSb + 0.2],
+            [Math.max(3.8, Math.round(localMin * 0.84 * 2) / 2), minDepth, baseSb + 0.32],
+            [Math.max(3.6, Math.round(localMin * 0.74 * 2) / 2), 3.7, baseSb + 0.45],
           ];
 
           let placedW = 0;

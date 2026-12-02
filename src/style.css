@@ -462,3 +462,15 @@ button.accent:hover:not(:disabled) {
   display: flex;
   gap: 6px;
 }
+
+button.watabou-btn {
+  background: linear-gradient(135deg, #2b6cb0 0%, #5b45a8 100%);
+  border-color: #6c5ce7;
+  color: #f4f7ff;
+  width: 100%;
+  margin-top: 2px;
+}
+
+button.watabou-btn:hover:not(:disabled) {
+  background: linear-gradient(135deg, #357ec7 0%, #6d55c2 100%);
+}

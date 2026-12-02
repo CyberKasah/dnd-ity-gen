@@ -2048,6 +2048,82 @@ function drawDoorAndWindowOpenings(
   }
 }
 
+/**
+ * СРОСШИЕСЯ РОЩИ ДЕРЕВЬЕВ В СТИЛЕ BLOOD LODGE:
+ * Рисует все деревья в 4 общих прохода (единая мягкая тень -> общий тёмный контур силуэта рощи ->
+ * насыщенная хвойно-лиственная крона -> освещённые с СЗ макушки), создавая цельные рощи вместо
+ * разбросанных одинаковых зелёных шариков!
+ */
+function renderMergedTreeGroves(
+  ctx: CanvasRenderingContext2D,
+  trees: PropItem[],
+  shadowIntensity: number
+): void {
+  if (trees.length === 0) return;
+
+  // Проход 1: Единая мягкая отбрасываемая тень всей рощи на ЮВ
+  if (shadowIntensity > 0.02) {
+    ctx.save();
+    ctx.fillStyle = `rgba(22, 36, 20, ${(0.34 * shadowIntensity).toFixed(3)})`;
+    ctx.beginPath();
+    for (const tr of trees) {
+      const r = tr.w * 0.5;
+      ctx.moveTo(tr.pos.x + r * 0.28 + r, tr.pos.y + r * 0.34);
+      ctx.arc(tr.pos.x + r * 0.28, tr.pos.y + r * 0.34, r * 1.02, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Проход 2: Общий тёмный контур силуэта сросшейся рощи (внутренние перекрытия скроются в Проходе 3!)
+  ctx.save();
+  ctx.fillStyle = '#1d2d22';
+  ctx.beginPath();
+  for (const tr of trees) {
+    const r = tr.w * 0.5 + 0.16;
+    ctx.moveTo(tr.pos.x + r, tr.pos.y);
+    ctx.arc(tr.pos.x, tr.pos.y, r, 0, Math.PI * 2);
+  }
+  ctx.fill();
+  ctx.restore();
+
+  // Проход 3: Основная плотная тёмно-зелёная масса кроны
+  ctx.save();
+  for (const tr of trees) {
+    const r = tr.w * 0.5;
+    const toneIdx = Math.abs(Math.round(tr.pos.x * 7 + tr.pos.y * 13)) % 3;
+    ctx.fillStyle = toneIdx === 0 ? '#3f6349' : toneIdx === 1 ? '#476d4f' : '#395a43';
+    ctx.beginPath();
+    ctx.arc(tr.pos.x, tr.pos.y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Проход 4: Солнечные СЗ-верхушки и лёгкие дуги-блики листвы
+  ctx.save();
+  for (const tr of trees) {
+    const r = tr.w * 0.5;
+    const toneIdx = Math.abs(Math.round(tr.pos.x * 11 + tr.pos.y * 5)) % 2;
+    ctx.fillStyle = toneIdx === 0 ? '#5c845d' : '#689164';
+    ctx.beginPath();
+    ctx.arc(tr.pos.x - r * 0.16, tr.pos.y - r * 0.18, r * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(148, 186, 128, 0.34)';
+    ctx.beginPath();
+    ctx.arc(tr.pos.x - r * 0.26, tr.pos.y - r * 0.28, r * 0.38, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Тонкий штрих кроны по теневому краю
+    ctx.strokeStyle = 'rgba(24, 42, 28, 0.34)';
+    ctx.lineWidth = 0.08;
+    ctx.beginPath();
+    ctx.arc(tr.pos.x, tr.pos.y, r * 0.88, 0.2, 1.85);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 export function renderBuildingsAndProps(
   ctx: CanvasRenderingContext2D,
   city: CityData,
@@ -2222,8 +2298,11 @@ export function renderBuildingsAndProps(
       drawProp(ctx, pr, shadow);
     }
   }
-  for (const pr of city.streetProps) {
-    if (pr.kind === 'tree') {
+  const trees = city.streetProps.filter((pr) => pr.kind === 'tree');
+  if (city.isVillageStyle && trees.length > 0) {
+    renderMergedTreeGroves(ctx, trees, shadow);
+  } else {
+    for (const pr of trees) {
       drawProp(ctx, pr, shadow);
     }
   }

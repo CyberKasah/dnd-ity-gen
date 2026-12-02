@@ -164,24 +164,77 @@ export function renderDistrictsOverlay(
       ctx.fillText(label, c.x, c.y + 0.05);
     }
 
+    // Авто-раздвижка подписей районов (таблички [ЗН], [НК] и т.д. больше НИКОГДА не ложатся друг на друга!)
     ctx.font = '700 2.15px Inter, sans-serif';
+    interface LabelBox {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      title: string;
+      strokeColor: string;
+    }
+    const boxes: LabelBox[] = [];
     for (const d of city.districts) {
       if (d.buildingIds.length === 0 && d.blockIds.length === 0) continue;
       const title = `[${d.code}] ${d.name}`;
       const tw = ctx.measureText(title).width + 2.2;
-      const th = 3.2;
+      boxes.push({
+        x: d.center.x,
+        y: d.center.y,
+        w: tw,
+        h: 3.2,
+        title,
+        strokeColor: d.strokeColor,
+      });
+    }
 
-      ctx.fillStyle = 'rgba(18, 22, 28, 0.88)';
+    const { gridWidth: W, gridHeight: H } = city.config;
+    const padGap = 0.9;
+    for (let iter = 0; iter < 18; iter++) {
+      let moved = false;
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i];
+          const b = boxes[j];
+          const ox = (a.w + b.w) * 0.5 + padGap - Math.abs(a.x - b.x);
+          const oy = (a.h + b.h) * 0.5 + padGap - Math.abs(a.y - b.y);
+          if (ox > 0 && oy > 0) {
+            moved = true;
+            // Раздвигаем по оси минимального перекрытия (обычно по вертикали — чище читается!)
+            if (oy <= ox * 0.85) {
+              const sgn = a.y <= b.y ? -1 : 1;
+              const push = oy * 0.52;
+              a.y += sgn * push;
+              b.y -= sgn * push;
+            } else {
+              const sgn = a.x <= b.x ? -1 : 1;
+              const push = ox * 0.52;
+              a.x += sgn * push;
+              b.x -= sgn * push;
+            }
+            a.x = Math.max(a.w * 0.5 + 1.5, Math.min(W - a.w * 0.5 - 1.5, a.x));
+            a.y = Math.max(a.h * 0.5 + 1.5, Math.min(H - a.h * 0.5 - 1.5, a.y));
+            b.x = Math.max(b.w * 0.5 + 1.5, Math.min(W - b.w * 0.5 - 1.5, b.x));
+            b.y = Math.max(b.h * 0.5 + 1.5, Math.min(H - b.h * 0.5 - 1.5, b.y));
+          }
+        }
+      }
+      if (!moved) break;
+    }
+
+    for (const lb of boxes) {
+      ctx.fillStyle = 'rgba(18, 22, 28, 0.9)';
       ctx.beginPath();
-      ctx.roundRect(d.center.x - tw * 0.5, d.center.y - th * 0.5, tw, th, 0.55);
+      ctx.roundRect(lb.x - lb.w * 0.5, lb.y - lb.h * 0.5, lb.w, lb.h, 0.55);
       ctx.fill();
 
-      ctx.strokeStyle = d.strokeColor;
+      ctx.strokeStyle = lb.strokeColor;
       ctx.lineWidth = 0.22;
       ctx.stroke();
 
       ctx.fillStyle = '#f4f6fa';
-      ctx.fillText(title, d.center.x, d.center.y + 0.1);
+      ctx.fillText(lb.title, lb.x, lb.y + 0.1);
     }
 
     ctx.restore();

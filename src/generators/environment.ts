@@ -36,7 +36,9 @@ import {
   sub,
 } from '../core/vec';
 import type {
+  BoardwalkSegment,
   CityConfig,
+  DryDockSlot,
   FarmField,
   Gate,
   MoatType,
@@ -254,6 +256,8 @@ export function generateSea(
     piers: [],
     ships: [],
     shipyardSlots: [],
+    dryDocks: [],
+    boardwalks: [],
     craneSpots: [],
     harborBeacons: [],
   };
@@ -417,25 +421,131 @@ export function populateSeaHarbor(
     }
   }
 
-  // Стапели верфи (СТРОГО НА СУХОЙ КАМЕННОЙ НАБЕРЕЖНОЙ — НИКОГДА В ВОДЕ РЕКИ!)
-  for (const idx of dryCoastIndices) {
-    if (shipyardSlots.length >= 2) break;
-    const coastPt = quaySpan[idx];
-    const slipPos = add(coastPt, scale(seaIn, 4.2));
-    if (!pointInPoly(slipPos, sea.quayPoly)) continue;
-    if (pointInPoly(slipPos, sea.waterPoly)) continue;
-    if (isNearRiver(slipPos, 6.5) || isNearRiver(coastPt, 6.5)) continue;
-    if (piers.some((pr) => dist(pr.start, slipPos) < 8.5)) continue;
-    if (craneSpots.some((cr) => dist(cr.pos, slipPos) < 6.5)) continue;
-    if (shipyardSlots.some((sl) => dist(sl.pos, slipPos) < 16.0)) continue;
+  // --- УГЛУБЛЁННЫЕ П-ОБРАЗНЫЕ СУХИЕ ДОКИ-ЭЛЛИНГИ (врезаны в каменную набережную и открыты прямо в море!) ---
+  const dryDocks: DryDockSlot[] = [];
+  const dockAngle = angleOf(seaOut);
+  const dockPerp = perp(seaOut);
 
-    shipyardSlots.push({
-      pos: slipPos,
-      angle: angleOf(seaOut),
-      length: 6.8,
-      width: 2.8,
+  for (const idx of dryCoastIndices) {
+    if (dryDocks.length >= 2) break;
+    const coastPt = quaySpan[idx];
+    const dockLen = 8.4;
+    const dockWid = 4.4;
+    const slipCenter = add(coastPt, scale(seaIn, dockLen * 0.44));
+
+    if (!pointInPoly(slipCenter, sea.quayPoly)) continue;
+    if (isNearRiver(slipCenter, 7.5) || isNearRiver(coastPt, 7.2)) continue;
+    if (piers.some((pr) => dist(pr.start, slipCenter) < 9.5)) continue;
+    if (dryDocks.some((dd) => dist(dd.pos, slipCenter) < 18.0)) continue;
+
+    // Внутренняя углублённая чаша дока (открыта в сторону seaOut к воде!)
+    const hl = dockLen * 0.5;
+    const hw = dockWid * 0.5;
+    const basinLocal: Vec2[] = [
+      { x: -hl, y: -hw },
+      { x: hl + 1.0, y: -hw },
+      { x: hl + 1.0, y: hw },
+      { x: -hl, y: hw },
+    ];
+    const basinPoly = ensurePositiveWinding(
+      basinLocal.map((p) => add(slipCenter, rotate(p, dockAngle)))
+    );
+
+    // П-образный деревянный/каменный помост-стена вокруг 3 сторон сухого дока
+    const rim = 1.45;
+    const wallLocal: Vec2[] = [
+      { x: -hl - rim, y: -hw - rim },
+      { x: hl + 0.5, y: -hw - rim },
+      { x: hl + 0.5, y: -hw },
+      { x: -hl, y: -hw },
+      { x: -hl, y: hw },
+      { x: hl + 0.5, y: hw },
+      { x: hl + 0.5, y: hw + rim },
+      { x: -hl - rim, y: hw + rim },
+    ];
+    const wallPoly = ensurePositiveWinding(
+      wallLocal.map((p) => add(slipCenter, rotate(p, dockAngle)))
+    );
+
+    const hasHull = dryDocks.length === 0 || rng.chance(0.75);
+    dryDocks.push({
+      pos: slipCenter,
+      angle: dockAngle,
+      length: dockLen,
+      width: dockWid,
+      basinPoly,
+      wallPoly,
+      hasHull,
     });
+
+    // Кран на боковой стенке сухого дока (смотрит внутрь дока на строящийся корабль!)
+    const craneSide = dryDocks.length % 2 === 1 ? 1 : -1;
+    const cranePt = add(
+      add(slipCenter, scale(seaOut, 0.8)),
+      scale(dockPerp, craneSide * (hw + rim * 0.65))
+    );
+    craneSpots.push({
+      pos: cranePt,
+      angle: angleOf(scale(dockPerp, -craneSide)) + rng.range(-0.2, 0.2),
+    });
+
+    // Сразу синхронизируем shipyardSlots для учёта в расстановке штабелей брёвен и исключения наездов
+    if (hasHull) {
+      shipyardSlots.push({
+        pos: slipCenter,
+        angle: dockAngle,
+        length: dockLen * 0.86,
+        width: dockWid * 0.72,
+      });
+    }
   }
+
+  // --- СТУПЕНЧАТЫЕ ДЕРЕВЯННЫЕ ПРИЧАЛЬНЫЕ НАСТИЛЫ ВДОЛЬ КРОМКИ ВОДЫ (между пирсами и доками) ---
+  const boardwalks: BoardwalkSegment[] = [];
+  let bwRun: Vec2[] = [];
+  const flushBoardwalk = () => {
+    if (bwRun.length >= 2) {
+      const a = bwRun[0];
+      const b = bwRun[bwRun.length - 1];
+      const segLen = dist(a, b);
+      if (segLen >= 4.5) {
+        const dir = norm(sub(b, a));
+        const ang = angleOf(dir);
+        const bwW = 2.05;
+        const c = add(lerp(a, b, 0.5), scale(seaOut, 0.35));
+        const hl = segLen * 0.5;
+        const hw = bwW * 0.5;
+        const localRect: Vec2[] = [
+          { x: -hl, y: -hw },
+          { x: hl, y: -hw },
+          { x: hl, y: hw },
+          { x: -hl, y: hw },
+        ];
+        const poly = ensurePositiveWinding(localRect.map((p) => add(c, rotate(p, ang))));
+        const stairsMid = add(c, scale(seaIn, hw));
+        const stairsEdge: Segment = [
+          add(stairsMid, scale(dir, -1.2)),
+          add(stairsMid, scale(dir, 1.2)),
+        ];
+        boardwalks.push({ polygon: poly, angle: ang, stairsEdge });
+      }
+    }
+    bwRun = [];
+  };
+
+  for (let i = 1; i < quaySpan.length - 1; i++) {
+    const pt = quaySpan[i];
+    const blocked =
+      isNearRiver(pt, 5.2) ||
+      piers.some((pr) => dist(pr.start, pt) < pr.width * 0.65 + 2.2) ||
+      dryDocks.some((dd) => dist(dd.pos, pt) < dd.width * 0.8 + 4.0);
+    if (blocked) {
+      flushBoardwalk();
+    } else {
+      bwRun.push(pt);
+    }
+  }
+  flushBoardwalk();
 
   // Маячные башни на концах каменных молов
   const harborBeacons: Tower[] = [];
@@ -461,6 +571,8 @@ export function populateSeaHarbor(
   sea.piers = piers;
   sea.ships = ships;
   sea.shipyardSlots = shipyardSlots;
+  sea.dryDocks = dryDocks;
+  sea.boardwalks = boardwalks;
   sea.craneSpots = craneSpots;
   sea.harborBeacons = harborBeacons;
 }

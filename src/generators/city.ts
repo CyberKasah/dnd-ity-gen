@@ -16,9 +16,15 @@ import { generatePlazas } from './plazas';
 import { generateStreetProps, populateBuildingProps } from './props';
 import { generateRoads } from './roads';
 import { generateHeightMap } from './terrain_height';
+import { generateVillageCity } from './village';
 import { alignInnerWallGatesToRoads, generateWalls } from './walls';
 
 export function generateCity(rawConfig: CityConfig): CityData {
+  // Отдельный движок открытой деревни в стиле Blood Lodge!
+  if (rawConfig.layout === 'village_bl') {
+    return generateVillageCity(rawConfig);
+  }
+
   const baseConfig: CityConfig = {
     ...rawConfig,
     hasWalls: rawConfig.wallType !== 'none',
