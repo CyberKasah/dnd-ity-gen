@@ -8,6 +8,7 @@ import {
   polyBounds,
   polyCentroid,
   polyEdges,
+  polyPerimeter,
   rectPoly,
   unionPolys,
 } from '../core/poly';
@@ -515,31 +516,63 @@ export function generateBuildingInterior(
       }
     }
 
-    const minRoomArea = tier === 'noble' ? 4.2 : tier === 'merchant' ? 4.6 : 5.2;
-    for (let guard = 0; guard < 20 && roomPolys.length > 1; guard++) {
-      const smallIdx = roomPolys.findIndex((p) => polyArea(p) < minRoomArea);
-      if (smallIdx === -1) break;
+    // Склеиваем как слишком маленькие комнаты, так и узкие треугольные обрезки
+    // (актуально для трапециевидных и скошенных OBB-домов в стиле Watabou!)
+    const minRoomArea = tier === 'noble' ? 4.4 : tier === 'merchant' ? 4.8 : 5.4;
+    const isSliverOrTiny = (p: Polygon): boolean => {
+      const a = polyArea(p);
+      if (a < minRoomArea) return true;
+      const perim = polyPerimeter(p);
+      // Гидравлический радиус (2 * area / perimeter) < 0.78 => слишком узкий коридор-щепка (< 1.56 кл.)
+      if (perim > 0.1 && (2 * a) / perim < 0.78) return true;
+      const pb = polyBounds(p);
+      if (Math.min(pb.w, pb.h) < 1.85) return true;
+      return false;
+    };
 
-      let bestNeighbor = -1;
-      let bestLen = 0;
-      for (let j = 0; j < roomPolys.length; j++) {
-        if (j === smallIdx) continue;
-        const shared = findBestSharedWall(roomPolys[smallIdx], roomPolys[j]);
-        if (shared && dist(shared[0], shared[1]) > bestLen) {
-          bestLen = dist(shared[0], shared[1]);
-          bestNeighbor = j;
+    const unmergeable = new Set<number>();
+    for (let guard = 0; guard < 28 && roomPolys.length > 1; guard++) {
+      let targetIdx = -1;
+      let smallestScore = Infinity;
+      for (let i = 0; i < roomPolys.length; i++) {
+        if (unmergeable.has(i)) continue;
+        if (!isSliverOrTiny(roomPolys[i])) continue;
+        const a = polyArea(roomPolys[i]);
+        if (a < smallestScore) {
+          smallestScore = a;
+          targetIdx = i;
         }
       }
+      if (targetIdx === -1) break;
 
-      if (bestNeighbor === -1) break;
-      const merged = unionPolys([roomPolys[smallIdx], roomPolys[bestNeighbor]]);
-      if (merged.length !== 1) break;
+      // Перебираем соседей по убыванию длины общей стены (не бросаем цикл при одном неудачном union!)
+      const candidates: { j: number; len: number }[] = [];
+      for (let j = 0; j < roomPolys.length; j++) {
+        if (j === targetIdx) continue;
+        const shared = findBestSharedWall(roomPolys[targetIdx], roomPolys[j]);
+        if (shared) {
+          candidates.push({ j, len: dist(shared[0], shared[1]) });
+        }
+      }
+      candidates.sort((a, b) => b.len - a.len);
 
-      const hi = Math.max(smallIdx, bestNeighbor);
-      const lo = Math.min(smallIdx, bestNeighbor);
-      roomPolys.splice(hi, 1);
-      roomPolys.splice(lo, 1);
-      roomPolys.push(merged[0]);
+      let didMerge = false;
+      for (const cand of candidates) {
+        const merged = unionPolys([roomPolys[targetIdx], roomPolys[cand.j]]);
+        if (merged.length === 1 && polyArea(merged[0]) > 1.0) {
+          const hi = Math.max(targetIdx, cand.j);
+          const lo = Math.min(targetIdx, cand.j);
+          roomPolys.splice(hi, 1);
+          roomPolys.splice(lo, 1);
+          roomPolys.push(merged[0]);
+          unmergeable.clear();
+          didMerge = true;
+          break;
+        }
+      }
+      if (!didMerge) {
+        unmergeable.add(targetIdx);
+      }
     }
   }
 
@@ -571,7 +604,7 @@ export function generateBuildingInterior(
       if (seg) {
         const l = dist(seg[0], seg[1]);
         innerWallsLocal.push(seg);
-        if (l >= 1.2) links.push({ i, j, seg, len: l });
+        if (l >= 0.92) links.push({ i, j, seg, len: l });
       }
     }
   }
@@ -637,27 +670,74 @@ export function generateBuildingInterior(
       ? 1.9
       : 1.1;
 
+  const isEdgeBlockedByNeighbor = (e1Local: Vec2, e2Local: Vec2): boolean => {
+    if (neighborFootprints.length === 0) return false;
+    const d = norm(sub(e2Local, e1Local));
+    let outN = scale(perp(d), -1);
+    const m = mid(e1Local, e2Local);
+    if (pointInPoly(add(m, scale(outN, 0.25)), localFootprint)) {
+      outN = scale(outN, -1);
+    }
+    const probeW = toWorld(add(m, scale(outN, 0.72)));
+    return neighborFootprints.some((nf) => pointInPoly(probeW, nf));
+  };
+
   let entranceRoomIdx = 0;
   let bestFrontSeg: Segment = [frontA, frontB];
   let bestFrontLen = 0;
 
-  for (let r = 0; r < roomPolys.length; r++) {
-    if (authoredRoles && (authoredRoles[r] === 'kitchen' || authoredRoles[r] === 'bathroom')) {
-      continue;
+  const frontBlocked = isEdgeBlockedByNeighbor(frontA, frontB);
+  const frontMidRef = mid(frontA, frontB);
+
+  if (!frontBlocked) {
+    for (let r = 0; r < roomPolys.length; r++) {
+      if (authoredRoles && (authoredRoles[r] === 'kitchen' || authoredRoles[r] === 'bathroom')) {
+        continue;
+      }
+      for (const [r1, r2] of polyEdges(roomPolys[r])) {
+        const shared = sharedEdgeSegment(frontA, frontB, r1, r2, 0.35);
+        if (shared && dist(shared[0], shared[1]) > bestFrontLen) {
+          bestFrontLen = dist(shared[0], shared[1]);
+          bestFrontSeg = shared;
+          entranceRoomIdx = r;
+        }
+      }
     }
-    for (const [r1, r2] of polyEdges(roomPolys[r])) {
-      const shared = sharedEdgeSegment(frontA, frontB, r1, r2, 0.3);
-      if (shared && dist(shared[0], shared[1]) > bestFrontLen) {
-        bestFrontLen = dist(shared[0], shared[1]);
-        bestFrontSeg = shared;
-        entranceRoomIdx = r;
+  }
+
+  // Если исходный фасад перекрыт соседним домом в плотной OBB-застройке (или не совпал со стеной комнаты),
+  // выбираем лучшую ОТКРЫТУЮ наружную стену дома, выходящую на переулок, улицу или двор!
+  if (bestFrontLen < 0.9) {
+    const outerLocal = polyEdges(localFootprint);
+    let bestScore = -Infinity;
+    for (const [o1, o2] of outerLocal) {
+      if (dist(o1, o2) < 1.2) continue;
+      const blocked = isEdgeBlockedByNeighbor(o1, o2);
+      for (let r = 0; r < roomPolys.length; r++) {
+        if (authoredRoles && (authoredRoles[r] === 'kitchen' || authoredRoles[r] === 'bathroom')) {
+          continue;
+        }
+        for (const [r1, r2] of polyEdges(roomPolys[r])) {
+          const shared = sharedEdgeSegment(o1, o2, r1, r2, 0.32);
+          if (!shared) continue;
+          const sl = dist(shared[0], shared[1]);
+          if (sl < 0.95) continue;
+          const proximity = -dist(mid(shared[0], shared[1]), frontMidRef) * 0.25;
+          const score = (blocked ? -50 : 20) + Math.min(sl, 5.5) * 1.4 + proximity;
+          if (score > bestScore) {
+            bestScore = score;
+            bestFrontLen = sl;
+            bestFrontSeg = shared;
+            entranceRoomIdx = r;
+          }
+        }
       }
     }
   }
 
   const entMidLocal = mid(bestFrontSeg[0], bestFrontSeg[1]);
   const entDir = norm(sub(bestFrontSeg[1], bestFrontSeg[0]));
-  const finalEntW = Math.min(entW, dist(bestFrontSeg[0], bestFrontSeg[1]) * 0.65);
+  const finalEntW = Math.min(entW, Math.max(0.7, dist(bestFrontSeg[0], bestFrontSeg[1]) * 0.62));
   doorsLocal.push({
     a: add(entMidLocal, scale(entDir, -finalEntW * 0.5)),
     b: add(entMidLocal, scale(entDir, finalEntW * 0.5)),

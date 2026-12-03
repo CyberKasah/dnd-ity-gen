@@ -257,6 +257,18 @@ export class ControlsPanel {
 
     // --- 1. Масштаб, форма, алгоритм улиц и рельеф ---
     const gMap = this.makeGroup('Масштаб, форма и алгоритм улиц', true);
+    this.addCheckbox(
+      gMap,
+      'Только рельеф, море и реки (без стен, дорог и домов, W)',
+      'riversOnlyMode',
+      'geometry'
+    );
+    this.addCheckbox(
+      gMap,
+      'Режим планировки: рельеф, вода, улицы и районы (U)',
+      'streetsOnlyMode',
+      'geometry'
+    );
     this.addScaleSelect(gMap);
     this.addSelect(
       gMap,
@@ -318,26 +330,63 @@ export class ControlsPanel {
     const gEnv = this.makeGroup('Порт / море, реки и поля', true);
     this.addSeaSideSelect(gEnv);
     this.addRange(gEnv, 'Количество пирсов в гавани', 'pierCount', 1, 6, 1, 'geometry');
-    this.addRiverModeSelect(gEnv);
+    this.addCheckbox(
+      gEnv,
+      'Портовые мосты через устье (отдельно от городских)',
+      'portBridgesEnabled',
+      'geometry'
+    );
     this.addSelect(
       gEnv,
-      'Стиль реки (гидрология)',
-      'riverStyle',
+      'Стиль портовых мостов',
+      'portBridgeStyle',
       [
-        { value: 'meander', label: 'Равнинная (плавные меандры)' },
-        { value: 'braided', label: 'Разветвлённая (чистые протоки и острова)' },
-        { value: 'delta', label: 'Дельта (веер рукавов к морю / выходу)' },
-        { value: 'canal', label: 'Судоходный канал (каменные берега)' },
+        { value: 'stone', label: 'Каменный (в тон набережной)' },
+        { value: 'wood', label: 'Деревянный (портовый настил)' },
       ],
       'geometry'
     );
-    this.addRange(gEnv, 'Ширина русла реки', 'riverWidth', 2.8, 10.2, 0.2, 'geometry');
-    this.addRange(gEnv, 'Островов / проток (0–3)', 'riverSplits', 0, 3, 1, 'geometry');
+    this.addRiverModeSelect(gEnv);
+    this.addSelect(
+      gEnv,
+      'Вид реки',
+      'riverStyle',
+      [
+        { value: 'meander', label: 'Извилистая равнинная (меандры)' },
+        { value: 'anastomosing', label: 'Архипелаг речных островов' },
+        { value: 'delta', label: 'Дельта (веер рукавов / устье в море)' },
+        { value: 'braided', label: 'Горные каскады и водопады' },
+        { value: 'canal', label: 'Судоходный канал (прямой)' },
+      ],
+      'geometry'
+    );
+    const rerollRiverRow = document.createElement('div');
+    rerollRiverRow.className = 'preset-row';
+    const btnNewRiver = document.createElement('button');
+    btnNewRiver.textContent = '🎲 Новая случайная река';
+    btnNewRiver.style.width = '100%';
+    btnNewRiver.addEventListener('click', () => {
+      this.config.riverSeedOffset = ((this.config.riverSeedOffset ?? 0) + 1 + Math.floor(Math.random() * 97)) % 100000;
+      this.cb.onChange('geometry', false);
+    });
+    rerollRiverRow.appendChild(btnNewRiver);
+    gEnv.appendChild(rerollRiverRow);
+
+    this.addRange(gEnv, 'Ширина русла реки', 'riverWidth', 3.6, 16.0, 0.4, 'geometry');
+    this.addRange(gEnv, 'Островов в реке (0 = без островов)', 'riverSplits', 0, 3, 1, 'geometry');
     this.addRange(gEnv, 'Количество притоков (0–3)', 'riverTributaries', 0, 3, 1, 'geometry');
-    this.addRange(gEnv, 'Плавность / число излучин', 'riverBends', 1, 4, 1, 'geometry');
-    this.addRange(gEnv, 'Сила изгибов (меандры)', 'riverCurviness', 0.05, 1.0, 0.05, 'geometry');
+    this.addRange(gEnv, 'Сила изгибов (извилистость)', 'riverCurviness', 0.05, 1.0, 0.05, 'geometry');
     this.addRange(gEnv, 'Поворот реки (0 = авто)', 'riverAngle', -90, 90, 5, 'geometry');
-    this.addRange(gEnv, 'Макс. количество мостов', 'maxBridges', 0, 8, 1, 'geometry');
+    this.addRange(
+      gEnv,
+      'Доп. городские мосты (0 = по 1 на пару берегов)',
+      'extraRiverBridges',
+      0,
+      4,
+      1,
+      'geometry'
+    );
+    this.addRange(gEnv, 'Макс. количество мостов города', 'maxBridges', 0, 10, 1, 'geometry');
     this.addCheckbox(gEnv, 'Поля и сады за стенами', 'hasFields', 'geometry');
     this.addRange(gEnv, 'Плотность полей', 'fieldDensity', 0, 1, 0.05, 'geometry');
 
@@ -1042,7 +1091,8 @@ export class ControlsPanel {
     const fmt = (v: number) => (step < 1 ? v.toFixed(step < 0.1 ? 2 : 1) : String(Math.round(v)));
 
     const syncVal = () => {
-      const v = this.config[key] as number;
+      const raw = this.config[key] as number | undefined;
+      const v = typeof raw === 'number' && !Number.isNaN(raw) ? raw : min;
       input.value = String(v);
       val.textContent = fmt(v);
     };
@@ -1117,7 +1167,8 @@ export class ControlsPanel {
     }
 
     const syncVal = () => {
-      select.value = String(this.config[key]);
+      const raw = this.config[key];
+      select.value = raw !== undefined ? String(raw) : (options[0]?.value ?? '');
     };
     syncVal();
     this.updaters.push(syncVal);

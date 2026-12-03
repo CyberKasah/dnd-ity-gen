@@ -1,6 +1,8 @@
+import polygonClipping from 'polygon-clipping';
 import { RNG } from '../core/rng';
 import {
   circlePoly,
+  cleanPoly,
   diffPolys,
   ensurePositiveWinding,
   intersectPolys,
@@ -66,6 +68,7 @@ export interface LotsResult {
   suburbRoads: Road[];
   outsideBuildingPolys: Polygon[];
   keptRoads: Road[];
+  alleyPaving: PolygonWithHoles[];
 }
 
 const SHOP_AWNING_COLORS = ['#a63b32', '#355f8f', '#b0862e', '#3c7349', '#7d4473'];
@@ -404,6 +407,370 @@ function wallStyleForType(
   return tier === 'merchant' && rng.chance(0.5) ? 'stone' : 'timber';
 }
 
+type PCRing = [number, number][];
+type PCPoly = PCRing[];
+
+const snapPC = (v: number): number => Math.round(v * 1000) / 1000;
+
+function polyToPC(poly: Polygon): PCPoly {
+  if (poly.length < 3) return [];
+  const ring: PCRing = poly.map((p) => [snapPC(p.x), snapPC(p.y)]);
+  ring.push([ring[0][0], ring[0][1]]);
+  return [ring];
+}
+
+function pcToPWHList(mp: polygonClipping.MultiPolygon): PolygonWithHoles[] {
+  const out: PolygonWithHoles[] = [];
+  for (const poly of mp) {
+    if (!poly[0] || poly[0].length < 4) continue;
+    const outer = ensurePositiveWinding(
+      cleanPoly(
+        poly[0].slice(0, -1).map(([x, y]) => ({ x, y })),
+        0.06
+      )
+    );
+    if (outer.length < 3 || polyArea(outer) < 0.8) continue;
+    const holes: Polygon[] = [];
+    for (let h = 1; h < poly.length; h++) {
+      const hole = ensurePositiveWinding(
+        cleanPoly(
+          poly[h].slice(0, -1).map(([x, y]) => ({ x, y })),
+          0.06
+        )
+      );
+      if (hole.length >= 3 && polyArea(hole) > 0.8) holes.push(hole);
+    }
+    out.push({ outer, holes });
+  }
+  return out;
+}
+
+function fastUnionPC(polys: Polygon[]): polygonClipping.MultiPolygon {
+  const valid = polys.map(polyToPC).filter((p) => p.length > 0);
+  if (valid.length === 0) return [];
+  let queue: polygonClipping.MultiPolygon[] = [];
+  const batchSize = 24;
+  for (let i = 0; i < valid.length; i += batchSize) {
+    const slice = valid.slice(i, i + batchSize);
+    queue.push(slice.length === 1 ? [slice[0]] : polygonClipping.union(slice[0], ...slice.slice(1)));
+  }
+  while (queue.length > 1) {
+    const next: polygonClipping.MultiPolygon[] = [];
+    for (let i = 0; i < queue.length; i += 2) {
+      if (i + 1 < queue.length) {
+        next.push(polygonClipping.union(queue[i], queue[i + 1]));
+      } else {
+        next.push(queue[i]);
+      }
+    }
+    queue = next;
+  }
+  return queue[0] ?? [];
+}
+
+/**
+ * БЕЗДЫРНОЕ БУЛЕВО ВЫЧИТАНИЕ (ФИКС БАГА ДОМОВ ВНУТРИ ЗАМКА!):
+ * Обычный `diffPolys` отбрасывает внутренние дыры, из-за чего цитадель или площадь посреди
+ * крупного квартала просто исчезала и застраивалась обычными домами!
+ * Эта функция честно сохраняет все дыры: если у полигона есть дыра, она аккуратно разрезает
+ * его через центр дыры на 2–4 чистых простых под-полигона ВОКРУГ дыры (0% внутри замка, 100% вокруг него!).
+ */
+function splitPwhAroundHoles(pwh: PolygonWithHoles, depth = 0): Polygon[] {
+  if (pwh.holes.length === 0 || depth >= 5) {
+    return polyArea(pwh.outer) > 8 ? [pwh.outer] : [];
+  }
+
+  // Берём самую крупную дыру и режем исходный полигон-с-дырами пополам через её центр
+  const biggestHole = pwh.holes.slice().sort((a, b) => polyArea(b) - polyArea(a))[0];
+  const hc = polyCentroid(biggestHole);
+  const bb = polyBounds(pwh.outer);
+  const pad = 4.0;
+
+  // Режем поперёк более длинной стороны исходного полигона (или чередуем оси)
+  const cutVertical = depth % 2 === 0 ? bb.w >= bb.h : bb.h > bb.w;
+  const halfA: Polygon = cutVertical
+    ? ensurePositiveWinding(rectPoly(bb.minX - pad, bb.minY - pad, hc.x - bb.minX + pad, bb.h + pad * 2))
+    : ensurePositiveWinding(rectPoly(bb.minX - pad, bb.minY - pad, bb.w + pad * 2, hc.y - bb.minY + pad));
+  const halfB: Polygon = cutVertical
+    ? ensurePositiveWinding(rectPoly(hc.x, bb.minY - pad, bb.maxX - hc.x + pad, bb.h + pad * 2))
+    : ensurePositiveWinding(rectPoly(bb.minX - pad, hc.y, bb.w + pad * 2, bb.maxY - hc.y + pad));
+
+  const rings: PCRing[] = [];
+  const oRing: PCRing = pwh.outer.map((p) => [snapPC(p.x), snapPC(p.y)]);
+  oRing.push([oRing[0][0], oRing[0][1]]);
+  rings.push(oRing);
+  for (const h of pwh.holes) {
+    if (h.length < 3) continue;
+    const hr: PCRing = h.map((p) => [snapPC(p.x), snapPC(p.y)]);
+    hr.push([hr[0][0], hr[0][1]]);
+    rings.push(hr);
+  }
+  const srcPC: PCPoly = rings;
+
+  const out: Polygon[] = [];
+  for (const half of [halfA, halfB]) {
+    try {
+      const mp = polygonClipping.intersection(srcPC, polyToPC(half));
+      const pieces = pcToPWHList(mp);
+      for (const piece of pieces) {
+        if (piece.holes.length === 0) {
+          if (polyArea(piece.outer) > 8) out.push(piece.outer);
+        } else {
+          out.push(...splitPwhAroundHoles(piece, depth + 1));
+        }
+      }
+    } catch {
+      // ignore degenerate split
+    }
+  }
+  return out;
+}
+
+function diffPolysPreserveHoles(subjects: Polygon[], clips: Polygon[]): Polygon[] {
+  const validSubj = subjects.filter((p) => p.length >= 3 && polyArea(p) > 4);
+  if (validSubj.length === 0) return [];
+  const validClips = clips.filter((p) => p.length >= 3 && polyArea(p) > 0.5);
+  if (validClips.length === 0) return validSubj;
+
+  try {
+    const subjPC = fastUnionPC(validSubj);
+    const clipPC = fastUnionPC(validClips);
+    if (subjPC.length === 0) return [];
+    const diffMP = clipPC.length > 0 ? polygonClipping.difference(subjPC, clipPC) : subjPC;
+    const pwhList = pcToPWHList(diffMP);
+    const out: Polygon[] = [];
+    for (const pwh of pwhList) {
+      if (pwh.holes.length === 0) {
+        if (polyArea(pwh.outer) > 8) out.push(pwh.outer);
+      } else {
+        out.push(...splitPwhAroundHoles(pwh, 0));
+      }
+    }
+    return out;
+  } catch {
+    return diffPolys(validSubj, validClips);
+  }
+}
+
+interface MinOBB {
+  angle: number;
+  dirU: Vec2;
+  dirV: Vec2;
+  uMin: number;
+  uMax: number;
+  vMin: number;
+  vMax: number;
+  uSpan: number;
+  vSpan: number;
+}
+
+/** Точный OBB минимальной площади (ориентирован строго по рёбрам квартала, как в Watabou MFCG!) */
+function computeMinOBB(poly: Polygon): MinOBB {
+  let bestArea = Infinity;
+  let best: MinOBB = {
+    angle: 0,
+    dirU: { x: 1, y: 0 },
+    dirV: { x: 0, y: 1 },
+    uMin: 0,
+    uMax: 1,
+    vMin: 0,
+    vMax: 1,
+    uSpan: 1,
+    vSpan: 1,
+  };
+
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    if (dist(a, b) < 0.25) continue;
+    const dirU = norm(sub(b, a));
+    const dirV = perp(dirU);
+
+    let uMin = Infinity;
+    let uMax = -Infinity;
+    let vMin = Infinity;
+    let vMax = -Infinity;
+    for (const p of poly) {
+      const u = dot(p, dirU);
+      const v = dot(p, dirV);
+      if (u < uMin) uMin = u;
+      if (u > uMax) uMax = u;
+      if (v < vMin) vMin = v;
+      if (v > vMax) vMax = v;
+    }
+    const uSpan = uMax - uMin;
+    const vSpan = vMax - vMin;
+    const area = uSpan * vSpan;
+    if (area < bestArea) {
+      bestArea = area;
+      best = { angle: angleOf(dirU), dirU, dirV, uMin, uMax, vMin, vMax, uSpan, vSpan };
+    }
+  }
+  return best;
+}
+
+function uvBoxPoly(dirU: Vec2, dirV: Vec2, u0: number, u1: number, v0: number, v1: number): Polygon {
+  const pt = (u: number, v: number): Vec2 => add(scale(dirU, u), scale(dirV, v));
+  return ensurePositiveWinding([pt(u0, v0), pt(u1, v0), pt(u1, v1), pt(u0, v1)]);
+}
+
+/**
+ * Режет полигон на 2 части вдоль заданной оси OBB (с зазором `gap`) с гарантией чистых полигонов.
+ */
+function splitPolyAlongOBB(
+  poly: Polygon,
+  obb: MinOBB,
+  cutAlongU: boolean,
+  cutCoord: number,
+  gap: number
+): Polygon[] {
+  const pad = 4.0;
+  const halfGap = gap * 0.5;
+  let boxA: Polygon;
+  let boxB: Polygon;
+
+  if (cutAlongU) {
+    boxA = uvBoxPoly(obb.dirU, obb.dirV, obb.uMin - pad, cutCoord - halfGap, obb.vMin - pad, obb.vMax + pad);
+    boxB = uvBoxPoly(obb.dirU, obb.dirV, cutCoord + halfGap, obb.uMax + pad, obb.vMin - pad, obb.vMax + pad);
+  } else {
+    boxA = uvBoxPoly(obb.dirU, obb.dirV, obb.uMin - pad, obb.uMax + pad, obb.vMin - pad, cutCoord - halfGap);
+    boxB = uvBoxPoly(obb.dirU, obb.dirV, obb.uMin - pad, obb.uMax + pad, cutCoord + halfGap, obb.vMax + pad);
+  }
+
+  const out: Polygon[] = [];
+  for (const p of intersectPolys(poly, boxA)) {
+    const c = simplifyPoly(cleanPoly(p, 0.08), 0.08);
+    if (c.length >= 3 && polyArea(c) > 4.0) out.push(ensurePositiveWinding(c));
+  }
+  for (const p of intersectPolys(poly, boxB)) {
+    const c = simplifyPoly(cleanPoly(p, 0.08), 0.08);
+    if (c.length >= 3 && polyArea(c) > 4.0) out.push(ensurePositiveWinding(c));
+  }
+  return out;
+}
+
+/**
+ * Шаг 1 MFCG-нарезки: дробит крупный макро-квартал на плотные кварталы-инсулы (`insulas`)
+ * с мощёными переулками-проходами (`alleyGap`) между ними!
+ */
+function subdivideMacroWardIntoInsulas(
+  poly: Polygon,
+  targetArea: number,
+  maxSpan: number,
+  alleyGap: number,
+  depth: number,
+  rng: RNG,
+  out: Polygon[]
+): void {
+  const area = polyArea(poly);
+  if (area < 32) return;
+
+  const obb = computeMinOBB(poly);
+  const longSpan = Math.max(obb.uSpan, obb.vSpan);
+  const shortSpan = Math.min(obb.uSpan, obb.vSpan);
+
+  if (
+    depth >= 5 ||
+    (area <= targetArea && longSpan <= maxSpan) ||
+    longSpan < 14.5 ||
+    shortSpan < 6.8
+  ) {
+    out.push(poly);
+    return;
+  }
+
+  const cutAlongU = obb.uSpan >= obb.vSpan;
+  const lo = cutAlongU ? obb.uMin : obb.vMin;
+  const hi = cutAlongU ? obb.uMax : obb.vMax;
+  const t = rng.range(0.4, 0.6);
+  const cutCoord = lo + (hi - lo) * t;
+
+  const pieces = splitPolyAlongOBB(poly, obb, cutAlongU, cutCoord, alleyGap);
+  if (pieces.length < 2) {
+    out.push(poly);
+    return;
+  }
+  for (const p of pieces) {
+    subdivideMacroWardIntoInsulas(p, targetArea, maxSpan, alleyGap, depth + 1, rng, out);
+  }
+}
+
+/**
+ * Шаг 2 MFCG-нарезки: рекурсивная OBB-субдивизия квартала/полосы в плотные дома-многоугольники,
+ * на 100% повторяющие кривизну и углы улиц, стен и набережных (как в rainy_vale.json / feywall.json)!
+ */
+function subdivideInsulaIntoHousesOBB(
+  poly: Polygon,
+  minHouseArea: number,
+  maxHouseArea: number,
+  minSide: number,
+  maxSide: number,
+  wallGap: number,
+  depth: number,
+  rng: RNG,
+  out: Polygon[]
+): void {
+  const area = polyArea(poly);
+  if (area < minHouseArea) return;
+
+  const obb = computeMinOBB(poly);
+  const longSpan = Math.max(obb.uSpan, obb.vSpan);
+  const shortSpan = Math.min(obb.uSpan, obb.vSpan);
+
+  // Отбрасываем слишком узкие обрезки-иголки (< 3.45 кл.) и сильно вогнутые артефакты
+  if (shortSpan < 3.45) return;
+  const fillRatio = area / Math.max(1e-4, obb.uSpan * obb.vSpan);
+
+  const shouldStop =
+    depth >= 6 ||
+    (area <= maxHouseArea && longSpan <= maxSide) ||
+    longSpan < minSide * 1.85;
+
+  if (shouldStop) {
+    if (fillRatio >= 0.48 && shortSpan >= 3.55 && area >= minHouseArea) {
+      const clean = simplifyPoly(cleanPoly(poly, 0.1), 0.1);
+      if (clean.length >= 4 && clean.length <= 8 && polyArea(clean) >= minHouseArea) {
+        out.push(ensurePositiveWinding(clean));
+      }
+    }
+    return;
+  }
+
+  // Выбираем более длинную сторону OBB (иногда немного смещаем линию разреза для живого средневекового ритма!)
+  const cutAlongU = obb.uSpan >= obb.vSpan;
+  const lo = cutAlongU ? obb.uMin : obb.vMin;
+  const hi = cutAlongU ? obb.uMax : obb.vMax;
+  const span = hi - lo;
+
+  // Гарантируем, что обе половинки будут не уже minSide
+  const safeMargin = Math.min(0.42, (minSide * 0.92) / Math.max(1, span));
+  const t = rng.range(Math.max(0.34, safeMargin), Math.min(0.66, 1 - safeMargin));
+  const cutCoord = lo + span * t;
+
+  const pieces = splitPolyAlongOBB(poly, obb, cutAlongU, cutCoord, wallGap);
+  if (pieces.length < 2) {
+    if (fillRatio >= 0.5 && shortSpan >= 3.6 && area >= minHouseArea) {
+      out.push(poly);
+    }
+    return;
+  }
+
+  for (const p of pieces) {
+    subdivideInsulaIntoHousesOBB(
+      p,
+      minHouseArea,
+      maxHouseArea,
+      minSide,
+      maxSide,
+      wallGap,
+      depth + 1,
+      rng,
+      out
+    );
+  }
+}
+
 export function generateLots(
   config: CityConfig,
   wallInnerPoly: Polygon,
@@ -424,7 +791,7 @@ export function generateLots(
   rng: RNG
 ): LotsResult {
   const isUnwalled = !config.hasWalls || config.wallType === 'none';
-  const wallSetback = isUnwalled ? 0.6 : 1.8;
+  const wallSetback = isUnwalled ? 0.6 : 1.18;
   const innerZone = offsetPoly(wallInnerPoly, wallSetback);
   const buildableBase = innerZone.length >= 3 ? innerZone : wallInnerPoly;
   const cityCenter = polyCentroid(wallInnerPoly);
@@ -483,12 +850,10 @@ export function generateLots(
   const maxS = Math.max(minS + 1.8, config.maxHouseSize);
   const effectiveGap =
     config.buildingMode === 'dense_row'
-      ? Math.min(0.26, config.buildingGap)
-      : config.layout === 'mfcg_wards'
-        ? clamp(config.buildingGap * 0.62, 0.28, 1.35)
-        : config.buildingMode === 'chaotic'
-          ? Math.max(0.85, config.buildingGap * 1.1)
-          : clamp(config.buildingGap, 0.38, 2.4);
+      ? clamp(Math.max(1.0, config.buildingGap), 1.0, 1.35)
+      : config.buildingMode === 'chaotic'
+        ? Math.max(1.15, config.buildingGap * 1.15)
+        : clamp(Math.max(1.15, config.buildingGap), 1.15, 2.4);
   const minArea = Math.max(15, minS * minS * 0.56);
 
   interface PreparedBlock {
@@ -506,16 +871,22 @@ export function generateLots(
         roadClips.push(exp.length >= 3 ? exp : r.polygon);
       }
     }
-    const rawBlocks = diffPolys([buildableBase], [...staticClips, ...roadClips]);
+    const rawBlocks = diffPolysPreserveHoles([buildableBase], [...staticClips, ...roadClips]);
     if (river && river.islandPolys.length > 0) {
       const islClips = [
         ...activeRoads.map((r) => offsetPoly(r.polygon, -kerb)).filter((p) => p.length >= 3),
         ...plazas.map((p) => offsetPoly(p.polygon, -kerb)).filter((p) => p.length >= 3),
       ];
       for (const isl of river.islandPolys) {
+        // Застраиваем речной остров ТОЛЬКО если к нему реально ведёт дорога с мостом (никаких отрезанных домиков!)
+        const islandHasRoad = activeRoads.some((r) =>
+          r.points.some((p) => pointInPoly(p, isl))
+        );
+        if (!islandHasRoad) continue;
+
         const innerIsl = offsetPoly(isl, 1.0);
         if (innerIsl.length >= 3 && polyArea(innerIsl) > 28) {
-          const islBlocks = diffPolys([innerIsl], islClips);
+          const islBlocks = diffPolysPreserveHoles([innerIsl], islClips);
           for (const ib of islBlocks) rawBlocks.push(ib);
         }
       }
@@ -620,10 +991,57 @@ export function generateLots(
   const keptRoads = activeRoads;
   const lots: BuildingLot[] = [...lmRes.lots];
   const blocks: CityBlock[] = [];
+  const privateCourtyardsMFCG: Polygon[] = [];
   const anyBgEnabled =
     config.enabledBuildings.house ||
     config.enabledBuildings.shop ||
     config.enabledBuildings.warehouse;
+
+  // ЖЕЛЕЗНАЯ ЗАЩИТА v12: НИ ОДИН ДОМ НИ ПРИ КАКИХ УСЛОВИЯХ НЕ МОЖЕТ ПОПАСТЬ В ЦИТАДЕЛЬ, БАШНЮ, ВОДУ ИЛИ СТЕНУ!
+  const citadelKeepOutPolys: Polygon[] = citadels.map((cit) => {
+    const pad = offsetPoly(cit.outerPoly, -1.55);
+    return pad.length >= 3 ? pad : cit.outerPoly;
+  });
+
+  const isClearOfProtectedZones = (poly: Polygon): boolean => {
+    const pts: Vec2[] = [...poly, polyCentroid(poly)];
+    for (const [e1, e2] of polyEdges(poly)) pts.push(mid(e1, e2));
+
+    for (let i = 0; i < citadels.length; i++) {
+      const cit = citadels[i];
+      const ko = citadelKeepOutPolys[i];
+      for (const p of pts) {
+        if (pointInPoly(p, ko) || pointInPoly(p, cit.outerPoly)) return false;
+      }
+      if (intersectPolys(poly, ko).length > 0) return false;
+      for (const ct of cit.towers) {
+        if (pts.some((p) => dist(p, ct.center) < ct.radius + 1.1)) return false;
+      }
+    }
+
+    for (const t of towers) {
+      if (pts.some((p) => dist(p, t.center) < t.radius + 1.15)) return false;
+    }
+
+    if (river) {
+      for (const p of pts) {
+        if (
+          river.waterPolys.some((wp) => pointInPoly(p, wp)) ||
+          river.bankPolys.some((bp) => pointInPoly(p, bp))
+        ) {
+          return false;
+        }
+      }
+    }
+
+    if (sea) {
+      for (const p of pts) {
+        if (pointInPoly(p, sea.waterPoly) || pointInPoly(p, sea.beachPoly)) return false;
+      }
+    }
+
+    return true;
+  };
 
   // --- ЭТАП 2: Фоновая застройка кварталов (с социальной дифференциацией от лачуг до богатых домов!) ---
   for (const pb of prepared) {
@@ -655,6 +1073,7 @@ export function generateLots(
       if (area < minArea) return false;
       if (!isPolyStrictlyInside(housePoly, blockPoly)) return false;
       if (!isClearOfRoadsAndPlazas(housePoly, keptRoads, plazas)) return false;
+      if (!isClearOfProtectedZones(housePoly)) return false;
       if (overlapsAny(housePoly, occupiedPolys)) return false;
 
       const c = polyCentroid(housePoly);
@@ -717,7 +1136,221 @@ export function generateLots(
       return true;
     };
 
-    if (anyBgEnabled && config.buildingMode === 'chaotic') {
+    const useObbSubdivision =
+      anyBgEnabled && config.buildingMode !== 'chaotic' && config.layout !== 'chaotic';
+
+    if (useObbSubdivision) {
+      // === ЕДИНАЯ OBB-НАРЕЗКА КВАРТАЛОВ ДЛЯ ВСЕХ ПЛАНИРОВОК (mfcg_wards, organic, grid, radial, linear, voronoi, desire_paths):
+      // 1) Вычитаем знаковые здания с проходом >= 1.35 клетки вокруг них.
+      // 2) Режем крупные кварталы на инсулы с полноценными мощёными переулками (~2.1–2.8 кл. = 10–14 фт).
+      // 3) Крупные инсулы образуют кварталы-каре с зелёным двориком внутри; остальные делятся OBB-нарезкой
+      //    с ГАРАНТИРОВАННЫМ ИГРОВЫМ ПРОХОДОМ >= 1.10 клетки (5+ фт) между КАЖДОЙ парой соседних домов!
+      const isOrthoLayout = config.layout === 'grid' || config.layout === 'linear';
+
+      const landmarkClips = blockLots
+        .flatMap((l) => (l.yardPoly ? [l.footprint, l.yardPoly] : [l.footprint]))
+        .map((p) => {
+          const ex = offsetPoly(p, -1.4);
+          return ex.length >= 3 ? ex : p;
+        });
+
+      const freeWardPieces =
+        landmarkClips.length > 0 ? diffPolysPreserveHoles([blockPoly], landmarkClips) : [blockPoly];
+
+      const insulas: Polygon[] = [];
+      const alleyGap = clamp(Math.max(2.05, config.alleyWidth * 1.55), 2.05, 2.85);
+      const targetInsulaArea = clamp(
+        (isOrthoLayout ? 480 : 440) - config.alleyDensity * 165,
+        240,
+        460
+      );
+      const maxInsulaSpan = clamp(31 - config.alleyDensity * 7.0, 21, 32);
+
+      for (const piece of freeWardPieces) {
+        if (polyArea(piece) < minArea * 1.25) continue;
+        subdivideMacroWardIntoInsulas(
+          piece,
+          targetInsulaArea,
+          maxInsulaSpan,
+          alleyGap,
+          0,
+          rng,
+          insulas
+        );
+      }
+
+      const houseMinArea = isSlumDist ? Math.max(15, minArea * 0.85) : Math.max(18, minArea * 0.95);
+      const houseMaxArea = isSlumDist
+        ? 36
+        : district.type === 'noble' || district.type === 'market'
+          ? 66
+          : 50;
+      const houseMinSide = isSlumDist ? 3.85 : 4.25;
+      const houseMaxSide = isSlumDist ? 7.4 : district.type === 'noble' ? 10.4 : 8.8;
+      // МИНИМУМ 1 ПОЛНАЯ КЛЕТКА D&D (1.05–1.65 кл.) между домами, чтобы персонаж мог свободно пройти!
+      const wallGap =
+        config.buildingMode === 'dense_row'
+          ? clamp(Math.max(1.02, config.buildingGap), 1.02, 1.32)
+          : clamp(Math.max(1.15, config.buildingGap), 1.15, 1.85);
+
+      const commitMfcgHouse = (hPoly: Polygon): void => {
+        const area = polyArea(hPoly);
+        if (area < houseMinArea) return;
+        const c = polyCentroid(hPoly);
+        if (isUnwalled) {
+          const edgeFrac = dist(c, cityCenter) / Math.max(1, cityMaxR);
+          if (edgeFrac > 0.72 && rng.chance((edgeFrac - 0.72) * 2.1)) return;
+        }
+        if (overlapsAny(hPoly, occupiedPolys)) return;
+        if (!isClearOfRoadsAndPlazas(hPoly, keptRoads, plazas)) return;
+        if (!isClearOfProtectedZones(hPoly)) return;
+
+        // Входная дверь смотрит на ближайшую главную дорогу или на внешнюю сторону инсулы
+        const frontEdge = findNearestStreetEdgeOfHouse(hPoly, keptRoads, plazas);
+        const obb = computeMinOBB(hPoly);
+        const rot = normalizeHouseAngle(obb.angle);
+
+        const nearMainPlaza =
+          plazas.length > 0 && dist(c, plazas[0].center) < plazas[0].radius + 13.0;
+        const nearHarbor =
+          sea !== null && nearestOnPolyline(c, sea.coastLine).dist < 22.0;
+
+        const type = chooseBackgroundType(config, district, area, nearMainPlaza, nearHarbor, rng);
+        if (!type) return;
+
+        const resTier = pickResidentialTier(district, area, rng);
+        let awningEdge: Segment | undefined;
+        let awningColor: string | undefined;
+        if (type === 'shop' && dist(frontEdge[0], frontEdge[1]) >= 2.6) {
+          awningEdge = [
+            lerp(frontEdge[0], frontEdge[1], 0.16),
+            lerp(frontEdge[0], frontEdge[1], 0.84),
+          ];
+          awningColor = rng.pick(SHOP_AWNING_COLORS);
+        }
+
+        const roofColor =
+          resTier === 'noble' || resTier === 'merchant'
+            ? rng.pick(ROOF_PALETTE_RICH)
+            : rng.pick(ROOF_PALETTE_POOR);
+
+        const lot: BuildingLot = {
+          footprint: hPoly,
+          frontEdge,
+          rotation: rot,
+          type,
+          residentialTier: resTier,
+          wallStyle: wallStyleForType(type, resTier, rng),
+          roofColor,
+          districtId: district.id,
+          blockId,
+          awningEdge,
+          awningColor,
+        };
+        blockLots.push(lot);
+        lots.push(lot);
+        const padH = offsetPoly(hPoly, -Math.max(0.48, wallGap * 0.45));
+        occupiedPolys.push(padH.length >= 3 ? padH : hPoly);
+      };
+
+      for (let insIdx = 0; insIdx < insulas.length; insIdx++) {
+        const ins = insulas[insIdx];
+        const insArea = polyArea(ins);
+        const obb = computeMinOBB(ins);
+        const minDim = Math.min(obb.uSpan, obb.vSpan);
+
+        // КВАРТАЛ-КАРЕ С ЗЕЛЁНЫМ ДВОРИКОМ (как на скрине rainy_vale.json!)
+        let builtCourtyardRing = false;
+        if (insArea >= 185 && minDim >= 14.2 && rng.chance(0.58)) {
+          const ringDepth = rng.range(4.5, 5.6);
+          const u0 = obb.uMin + ringDepth;
+          const u1 = obb.uMax - ringDepth;
+          const v0 = obb.vMin + ringDepth;
+          const v1 = obb.vMax - ringDepth;
+
+          if (u1 - u0 >= 4.4 && v1 - v0 >= 4.4) {
+            const rawYard = uvBoxPoly(obb.dirU, obb.dirV, u0, u1, v0, v1);
+            const safeIn = offsetPoly(ins, 3.6);
+            const yardClipped = safeIn.length >= 3 ? intersectPolys(rawYard, safeIn) : [];
+            const yardPoly = yardClipped.sort((a, b) => polyArea(b) - polyArea(a))[0];
+
+            if (yardPoly && polyArea(yardPoly) >= 16) {
+              builtCourtyardRing = true;
+              privateCourtyardsMFCG.push(yardPoly);
+
+              // Создаём отдельный CityBlock под этот зелёный дворик (чтобы props.ts поставил колодец, кусты и грядки!)
+              const yardBeds: Polygon[] = [];
+              const innerYard = offsetPoly(yardPoly, 0.9);
+              if (innerYard.length >= 3 && polyArea(innerYard) > 10 && rng.chance(0.55)) {
+                const yb = polyBounds(innerYard);
+                const bw = Math.min(2.8, yb.w * 0.55);
+                const bh = Math.min(1.6, yb.h * 0.42);
+                const bc = polyCentroid(innerYard);
+                const bed = rectPoly(bc.x - bw * 0.5, bc.y - bh * 0.5, bw, bh).map((p) =>
+                  rotateAround(p, bc, obb.angle)
+                );
+                if (bed.every((p) => pointInPoly(p, innerYard))) yardBeds.push(bed);
+              }
+              blocks.push({
+                id: `${blockId}_yard_${insIdx}`,
+                districtId: district.id,
+                polygon: ins,
+                courtyardPoly: yardPoly,
+                paths: [],
+                fences: [],
+                gardenBeds: yardBeds,
+              });
+
+              // Нарезаем периметр каре на 4 чистых полосы без дыр -> OBB-нарезка каждой полосы на дома!
+              const pad = 4.0;
+              const gapH = wallGap * 0.55;
+              const stripBoxes: Polygon[] = [
+                uvBoxPoly(obb.dirU, obb.dirV, obb.uMin - pad, obb.uMax + pad, obb.vMin - pad, v0 - gapH),
+                uvBoxPoly(obb.dirU, obb.dirV, obb.uMin - pad, obb.uMax + pad, v1 + gapH, obb.vMax + pad),
+                uvBoxPoly(obb.dirU, obb.dirV, obb.uMin - pad, u0 - gapH, v0 + gapH, v1 - gapH),
+                uvBoxPoly(obb.dirU, obb.dirV, u1 + gapH, obb.uMax + pad, v0 + gapH, v1 - gapH),
+              ];
+
+              const ringHouses: Polygon[] = [];
+              for (const sb of stripBoxes) {
+                for (const strip of intersectPolys(ins, sb)) {
+                  if (polyArea(strip) < houseMinArea) continue;
+                  subdivideInsulaIntoHousesOBB(
+                    strip,
+                    houseMinArea,
+                    houseMaxArea,
+                    houseMinSide,
+                    houseMaxSide,
+                    wallGap,
+                    0,
+                    rng,
+                    ringHouses
+                  );
+                }
+              }
+              for (const hp of ringHouses) commitMfcgHouse(hp);
+            }
+          }
+        }
+
+        // Если не каре — плотная OBB-субдивизия всей инсулы на прижатые друг к другу дома!
+        if (!builtCourtyardRing) {
+          const insHouses: Polygon[] = [];
+          subdivideInsulaIntoHousesOBB(
+            ins,
+            houseMinArea,
+            houseMaxArea,
+            houseMinSide,
+            houseMaxSide,
+            wallGap,
+            0,
+            rng,
+            insHouses
+          );
+          for (const hp of insHouses) commitMfcgHouse(hp);
+        }
+      }
+    } else if (anyBgEnabled && config.buildingMode === 'chaotic') {
       const b = polyBounds(blockPoly);
       const blockArea = polyArea(blockPoly);
       const attempts = Math.min(
@@ -880,6 +1513,19 @@ export function generateLots(
       if (l.yardPoly) allUsedInBlock.push(l.yardPoly);
     }
 
+    if (useObbSubdivision) {
+      blocks.push({
+        id: blockId,
+        districtId: district.id,
+        polygon: blockPoly,
+        courtyardPoly: [],
+        paths: [],
+        fences: [],
+        gardenBeds: [],
+      });
+      continue;
+    }
+
     const remaining = diffPolys([blockPoly], allUsedInBlock);
     let courtyardPoly: Polygon = [];
     let maxCourtArea = 0;
@@ -994,5 +1640,54 @@ export function generateLots(
     if (s.yardPoly) outsideBuildingPolys.push(s.yardPoly);
   }
 
-  return { blocks, lots, suburbRoads: subRes.suburbRoads, outsideBuildingPolys, keptRoads };
+  // ЕДИНОЕ МОЩЕНИЕ УЛОЧЕК, ПЕРЕУЛКОВ И 1-КЛЕТОЧНЫХ ПРОХОДОВ ДЛЯ ВСЕХ ПЛАНИРОВОК ГОРОДА!
+  // (замкнутые зелёные дворики-каре, дворы кварталов, сады особняков, замки и вода вычитаются -> остаются зелёными!)
+  let alleyPaving: PolygonWithHoles[] = [];
+  if (lots.length > 0) {
+    try {
+      const innerHouses = lots
+        .filter(
+          (l) =>
+            l.blockId !== 'suburb_gate' &&
+            l.blockId !== 'suburb_lane' &&
+            !l.blockId.startsWith('suburb_estate')
+        )
+        .map((l) => offsetPoly(l.footprint, -2.05))
+        .filter((p) => p.length >= 3);
+
+      let streetPC = fastUnionPC(innerHouses);
+      const clipIn = offsetPoly(wallInnerPoly, 0.3);
+      if (clipIn.length >= 3 && streetPC.length > 0) {
+        const allowPolys: Polygon[] = [clipIn];
+        if (sea && sea.harborZonePoly.length >= 3) allowPolys.push(sea.harborZonePoly);
+        streetPC = polygonClipping.intersection(streetPC, fastUnionPC(allowPolys));
+      }
+
+      const cutPolys: Polygon[] = [
+        ...privateCourtyardsMFCG,
+        ...blocks
+          .filter((blk) => blk.courtyardPoly.length >= 3 && !blk.id.includes('_yard_'))
+          .map((blk) => blk.courtyardPoly),
+        ...lots.filter((l) => l.yardPoly && l.yardPoly.length >= 3).map((l) => l.yardPoly!),
+        ...citadels.map((c) => c.outerPoly),
+        ...(sea ? [sea.waterPoly] : []),
+        ...(river ? [...river.waterPolys, ...river.bankPolys] : []),
+      ];
+      if (cutPolys.length > 0 && streetPC.length > 0) {
+        streetPC = polygonClipping.difference(streetPC, fastUnionPC(cutPolys));
+      }
+      alleyPaving = pcToPWHList(streetPC);
+    } catch {
+      alleyPaving = [];
+    }
+  }
+
+  return {
+    blocks,
+    lots,
+    suburbRoads: subRes.suburbRoads,
+    outsideBuildingPolys,
+    keptRoads,
+    alleyPaving,
+  };
 }

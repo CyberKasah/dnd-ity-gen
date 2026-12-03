@@ -82,6 +82,7 @@ export function renderDistrictsOverlay(
   selectedBuilding: Building | null = null
 ): void {
   const showAll = city.config.showDistricts;
+  const isStreetsOnly = Boolean(city.config.streetsOnlyMode);
   if (!showAll && !selectedDistrictId && !selectedBuilding) return;
 
   const districtById = new Map(city.districts.map((d) => [d.id, d]));
@@ -95,12 +96,12 @@ export function renderDistrictsOverlay(
     ctx.save();
     tracePoly(ctx, blk.polygon);
     ctx.fillStyle = d.color;
-    ctx.globalAlpha = isHot ? 1.0 : 0.72;
+    ctx.globalAlpha = isHot ? 1.0 : isStreetsOnly ? 0.95 : 0.72;
     ctx.fill();
 
     ctx.strokeStyle = d.strokeColor;
-    ctx.lineWidth = isHot ? 0.55 : 0.28;
-    ctx.globalAlpha = isHot ? 0.95 : 0.65;
+    ctx.lineWidth = isHot ? 0.58 : isStreetsOnly ? 0.34 : 0.28;
+    ctx.globalAlpha = isHot ? 0.98 : isStreetsOnly ? 0.85 : 0.65;
     ctx.stroke();
     ctx.restore();
   }
@@ -116,9 +117,7 @@ export function renderDistrictsOverlay(
       ctx.fill();
       ctx.strokeStyle = harborDist.strokeColor;
       ctx.lineWidth = isHot ? 0.55 : 0.3;
-      ctx.setLineDash([1.2, 0.7]);
       ctx.stroke();
-      ctx.setLineDash([]);
       ctx.restore();
     }
   }

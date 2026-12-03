@@ -1,15 +1,16 @@
-import polygonClipping from 'polygon-clipping';
 import { RNG } from '../core/rng';
 import {
-  circlePoly,
   cleanPoly,
   ensurePositiveWinding,
   offsetPoly,
+  pointInPoly,
   polyArea,
-  polyBounds,
+  polyCentroid,
   polyEdges,
+  polyPerimeter,
   smoothPolyChaikin,
 } from '../core/poly';
+import { polylineLength, resamplePolyline } from '../core/spline';
 import {
   add,
   angleOf,
@@ -17,6 +18,7 @@ import {
   dist,
   dot,
   lerp,
+  mid,
   norm,
   perp,
   rotate,
@@ -34,15 +36,15 @@ import type {
   OuterDefenseData,
   Polygon,
   PolygonWithHoles,
+  RiverData,
   Road,
-  SeaSide,
+  SeaData,
   Tower,
   TowerShape,
   Vec2,
 } from '../types';
 
 export interface WallsResult {
-  effectiveMoatType: MoatType;
   wallOutline: Polygon;
   wallInnerPoly: Polygon;
   wallOuterPoly: Polygon;
@@ -51,127 +53,12 @@ export interface WallsResult {
   gates: Gate[];
   moatPoly: PolygonWithHoles[];
   moatBridges: Bridge[];
+  effectiveMoatType: MoatType;
   innerWall: InnerWallData | null;
   outerDefense: OuterDefenseData | null;
 }
 
-type PCRing = [number, number][];
-type PCPoly = PCRing[];
-
-const snap = (v: number): number => Math.round(v * 1000) / 1000;
-
-function toPC(poly: Polygon): PCPoly {
-  if (poly.length < 3) return [];
-  const ring: PCRing = poly.map((p) => [snap(p.x), snap(p.y)]);
-  ring.push([ring[0][0], ring[0][1]]);
-  return [ring];
-}
-
-export function resolveEffectiveMoatType(config: CityConfig): MoatType {
-  if (!config.hasWalls || config.wallType === 'none' || config.moatType === 'none') {
-    return 'none';
-  }
-  const hasWaterSource = config.riverMode !== 'none' || config.seaSide !== 'none';
-  if (!hasWaterSource && config.moatType === 'water') return 'dry';
-  if (hasWaterSource && config.moatType === 'dry') return 'water';
-  return config.moatType;
-}
-
-function seaOutwardVector(side: SeaSide): Vec2 | null {
-  if (side === 'south') return { x: 0, y: 1 };
-  if (side === 'north') return { x: 0, y: -1 };
-  if (side === 'east') return { x: 1, y: 0 };
-  if (side === 'west') return { x: -1, y: 0 };
-  return null;
-}
-
-function diffMoatWithRoundedOuter(
-  outers: Polygon[],
-  inners: Polygon[],
-  smoothLevel: number
-): PolygonWithHoles[] {
-  const vOut = outers.filter((p) => p.length >= 3);
-  const vIn = inners.filter((p) => p.length >= 3);
-  if (vOut.length === 0) return [];
-  try {
-    const uOut =
-      vOut.length === 1
-        ? [toPC(vOut[0])]
-        : polygonClipping.union(toPC(vOut[0]), ...vOut.slice(1).map(toPC));
-    const res =
-      vIn.length === 0
-        ? uOut
-        : polygonClipping.difference(uOut, ...vIn.map(toPC));
-
-    const effSmooth = Math.max(0.55, smoothLevel);
-    const outerIters = effSmooth > 0.65 ? 3 : 2;
-    const innerIters = effSmooth > 0.6 ? 2 : 1;
-    const ratio = 0.2 + effSmooth * 0.06;
-
-    const out: PolygonWithHoles[] = [];
-    for (const poly of res) {
-      if (!poly[0] || poly[0].length < 4) continue;
-      let outer = ensurePositiveWinding(
-        cleanPoly(
-          poly[0].slice(0, -1).map(([x, y]) => ({ x, y })),
-          0.12
-        )
-      );
-      if (outer.length < 3 || polyArea(outer) < 1) continue;
-      outer = smoothPolyChaikin(outer, outerIters, ratio);
-
-      const holes: Polygon[] = [];
-      for (let h = 1; h < poly.length; h++) {
-        let hole = ensurePositiveWinding(
-          cleanPoly(
-            poly[h].slice(0, -1).map(([x, y]) => ({ x, y })),
-            0.12
-          )
-        );
-        if (hole.length < 3 || polyArea(hole) <= 1) continue;
-        hole = smoothPolyChaikin(hole, innerIters, ratio * 0.85);
-        holes.push(hole);
-      }
-      out.push({ outer, holes });
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-function pickTowerShape(
-  towerShape: TowerShape,
-  isPalisade: boolean,
-  rng: RNG,
-  isCorner: boolean
-): 'round' | 'square' {
-  if (isPalisade) return 'square';
-  if (towerShape === 'round') return 'round';
-  if (towerShape === 'square') return 'square';
-  return isCorner ? 'round' : rng.chance(0.55) ? 'square' : 'round';
-}
-
-function buildBastion(center: Vec2, outDir: Vec2, size: number): Bastion {
-  const ang = angleOf(outDir);
-  const local: Vec2[] = [
-    { x: -size * 0.45, y: -size * 0.72 },
-    { x: size * 0.48, y: -size * 1.02 },
-    { x: size * 1.65, y: 0 },
-    { x: size * 0.48, y: size * 1.02 },
-    { x: -size * 0.45, y: size * 0.72 },
-  ];
-  const world = ensurePositiveWinding(local.map((p) => add(center, rotate(p, ang))));
-  const inner = offsetPoly(world, Math.max(0.65, size * 0.24));
-  return {
-    center,
-    polygon: world,
-    innerPoly: inner.length >= 3 ? inner : world,
-    angle: ang,
-  };
-}
-
-function makeBridgePoly(center: Vec2, angle: number, length: number, width: number): Polygon {
+function makeRectPoly(center: Vec2, angle: number, length: number, width: number): Polygon {
   const hl = length * 0.5;
   const hw = width * 0.5;
   const local: Vec2[] = [
@@ -183,520 +70,207 @@ function makeBridgePoly(center: Vec2, angle: number, length: number, width: numb
   return ensurePositiveWinding(local.map((p) => add(center, rotate(p, angle))));
 }
 
-function buildMassiveVaubanRavelin(
-  wallPoint: Vec2,
-  outDir: Vec2,
-  offsetDist: number,
-  size: number
-): Bastion {
-  const ang = angleOf(outDir);
-  const center = add(wallPoint, scale(outDir, offsetDist));
-
-  const local: Vec2[] = [
-    { x: -size * 0.62, y: -size * 1.45 },
-    { x: size * 0.22, y: -size * 1.25 },
-    { x: size * 1.38, y: 0 },
-    { x: size * 0.22, y: size * 1.25 },
-    { x: -size * 0.62, y: size * 1.45 },
-    { x: -size * 0.28, y: size * 0.55 },
-    { x: -size * 0.28, y: -size * 0.55 },
-  ];
-  const world = ensurePositiveWinding(local.map((p) => add(center, rotate(p, ang))));
-  const inner = offsetPoly(world, Math.max(0.95, size * 0.24));
-
-  const gorgePt = add(center, scale(outDir, -size * 0.28));
-  const brCenter = lerp(wallPoint, gorgePt, 0.5);
-  const brLen = dist(wallPoint, gorgePt) + 1.4;
-  const brWid = 2.6;
-  const bridge: Bridge = {
-    center: brCenter,
-    angle: ang,
-    length: brLen,
-    width: brWid,
-    style: 'stone',
-    polygon: makeBridgePoly(brCenter, ang, brLen, brWid),
-  };
-
-  return {
-    center,
-    polygon: world,
-    innerPoly: inner.length >= 3 ? inner : world,
-    angle: ang,
-    bridge,
-  };
-}
-
-function buildCityContour(
+function buildCitySilhouette(
   config: CityConfig,
-  margins: { left: number; right: number; top: number; bottom: number },
+  center: Vec2,
+  rx: number,
+  ry: number,
   rng: RNG
-): { outline: Polygon; cornerIndices: Set<number> } {
-  const W = config.gridWidth;
-  const H = config.gridHeight;
-  const innerLeft = margins.left;
-  const innerRight = W - margins.right;
-  const innerTop = margins.top;
-  const innerBottom = H - margins.bottom;
-
-  const cx = (innerLeft + innerRight) * 0.5;
-  const cy = (innerTop + innerBottom) * 0.5;
-  const rx = Math.max(20, (innerRight - innerLeft) * 0.5);
-  const ry = Math.max(20, (innerBottom - innerTop) * 0.5);
-  // Для открытого города без стен используем мягкий органический силуэт, а не жёсткий многоугольник!
-  const shape = !config.hasWalls || config.wallType === 'none' ? 'organic' : config.cityShape;
-  const jitter = config.wallType === 'bastion' ? config.wallJitter * 0.28 : config.wallJitter;
-
+): Polygon {
+  const jitter = clamp(config.wallJitter, 0, 1);
+  const shape = config.cityShape;
   const pts: Vec2[] = [];
-  const cornerIndices = new Set<number>();
 
   if (shape === 'rectangle') {
-    const innerW = innerRight - innerLeft;
-    const innerH = innerBottom - innerTop;
-    const segTarget = config.wallType === 'bastion' ? 28 : 22;
-    const topSteps = Math.max(2, Math.round(innerW / segTarget));
-    const sideSteps = Math.max(2, Math.round(innerH / segTarget));
-    const jAmp = jitter * Math.min(innerW, innerH) * 0.04;
-
-    for (let i = 0; i < topSteps; i++) {
-      if (i === 0) cornerIndices.add(pts.length);
-      pts.push({
-        x: innerLeft + (innerW * i) / topSteps + (i === 0 ? 0 : rng.range(-1.2, 1.2) * jitter),
-        y: innerTop + (i === 0 ? 0 : rng.range(-jAmp, jAmp)),
-      });
+    const segs = 3;
+    const corners: Vec2[] = [
+      { x: center.x - rx, y: center.y - ry },
+      { x: center.x + rx, y: center.y - ry },
+      { x: center.x + rx, y: center.y + ry },
+      { x: center.x - rx, y: center.y + ry },
+    ];
+    for (let i = 0; i < 4; i++) {
+      const a = corners[i];
+      const b = corners[(i + 1) % 4];
+      for (let s = 0; s < segs; s++) {
+        pts.push(lerp(a, b, s / segs));
+      }
     }
-    for (let i = 0; i < sideSteps; i++) {
-      if (i === 0) cornerIndices.add(pts.length);
-      pts.push({
-        x: innerRight - (i === 0 ? 0 : rng.range(-jAmp, jAmp)),
-        y: innerTop + (innerH * i) / sideSteps + (i === 0 ? 0 : rng.range(-1.2, 1.2) * jitter),
-      });
+  } else if (
+    shape === 'triangle' ||
+    shape === 'pentagon' ||
+    shape === 'hexagon' ||
+    shape === 'octagon'
+  ) {
+    const sides =
+      shape === 'triangle' ? 3 : shape === 'pentagon' ? 5 : shape === 'hexagon' ? 6 : 8;
+    const baseAng = shape === 'triangle' ? -Math.PI * 0.5 : -Math.PI * 0.5 + Math.PI / sides;
+    const corners: Vec2[] = [];
+    for (let i = 0; i < sides; i++) {
+      const a = baseAng + (i / sides) * Math.PI * 2;
+      corners.push({ x: center.x + Math.cos(a) * rx, y: center.y + Math.sin(a) * ry });
     }
-    for (let i = 0; i < topSteps; i++) {
-      if (i === 0) cornerIndices.add(pts.length);
-      pts.push({
-        x: innerRight - (innerW * i) / topSteps - (i === 0 ? 0 : rng.range(-1.2, 1.2) * jitter),
-        y: innerBottom - (i === 0 ? 0 : rng.range(-jAmp, jAmp)),
-      });
-    }
-    for (let i = 0; i < sideSteps; i++) {
-      if (i === 0) cornerIndices.add(pts.length);
-      pts.push({
-        x: innerLeft + (i === 0 ? 0 : rng.range(-jAmp, jAmp)),
-        y: innerBottom - (innerH * i) / sideSteps - (i === 0 ? 0 : rng.range(-1.2, 1.2) * jitter),
-      });
-    }
-  } else if (shape === 'organic') {
-    const verts = clamp(Math.round((rx + ry) / 9.2), 11, 16);
-    const p2 = rng.range(0, Math.PI * 2);
-    const p3 = rng.range(0, Math.PI * 2);
-    const p4 = rng.range(0, Math.PI * 2);
-    const a2 = 0.08 + jitter * 0.08;
-    const a3 = 0.06 + jitter * 0.08;
-    const a4 = 0.03 + jitter * 0.05;
-
-    for (let i = 0; i < verts; i++) {
-      const a = (i / verts) * Math.PI * 2 + rng.range(-0.06, 0.06) * jitter;
-      const radial =
-        0.93 +
-        a2 * Math.cos(2 * a + p2) +
-        a3 * Math.cos(3 * a + p3) +
-        a4 * Math.cos(4 * a + p4);
-      pts.push({
-        x: clamp(cx + Math.cos(a) * rx * radial, innerLeft, innerRight),
-        y: clamp(cy + Math.sin(a) * ry * radial, innerTop, innerBottom),
-      });
-      if (i % 2 === 0) cornerIndices.add(i);
+    const subDiv = sides <= 5 ? 2 : 1;
+    for (let i = 0; i < sides; i++) {
+      const a = corners[i];
+      const b = corners[(i + 1) % sides];
+      for (let s = 0; s < subDiv; s++) {
+        pts.push(lerp(a, b, s / subDiv));
+      }
     }
   } else if (shape === 'oval') {
-    const verts = clamp(Math.round((rx + ry) / 9.0), 12, 16);
-    for (let i = 0; i < verts; i++) {
-      const a = (i / verts) * Math.PI * 2;
-      const rj = 1 + rng.range(-0.03, 0.03) * jitter;
+    const n = 14;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const rMod = 1 + rng.range(-0.04, 0.04) * jitter;
       pts.push({
-        x: clamp(cx + Math.cos(a) * rx * 0.98 * rj, innerLeft, innerRight),
-        y: clamp(cy + Math.sin(a) * ry * 0.98 * rj, innerTop, innerBottom),
+        x: center.x + Math.cos(a) * rx * rMod,
+        y: center.y + Math.sin(a) * ry * rMod,
       });
-      if (i % 2 === 0) cornerIndices.add(i);
     }
   } else {
-    const sides =
-      shape === 'triangle'
-        ? 3
-        : shape === 'pentagon'
-          ? 5
-          : shape === 'hexagon'
-            ? 6
-            : 8;
-
-    const baseRot =
-      shape === 'triangle'
-        ? -Math.PI * 0.5 + rng.range(-0.14, 0.14)
-        : shape === 'pentagon'
-          ? -Math.PI * 0.5
-          : shape === 'hexagon'
-            ? W >= H
-              ? 0
-              : Math.PI / 6
-            : Math.PI / 8;
-
-    const scaleX = shape === 'triangle' ? rx * 1.04 : rx * 0.99;
-    const scaleY = shape === 'triangle' ? ry * 1.06 : ry * 0.99;
-
-    const mainVerts: Vec2[] = [];
-    for (let i = 0; i < sides; i++) {
-      const a = baseRot + (i / sides) * Math.PI * 2;
-      const rj = 1 + rng.range(-0.04, 0.04) * jitter;
-      mainVerts.push({
-        x: clamp(cx + Math.cos(a) * scaleX * rj, innerLeft, innerRight),
-        y: clamp(cy + Math.sin(a) * scaleY * rj, innerTop, innerBottom),
+    const n = 14;
+    const p1 = rng.range(0, Math.PI * 2);
+    const p2 = rng.range(0, Math.PI * 2);
+    const p3 = rng.range(0, Math.PI * 2);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const wave =
+        Math.sin(a * 2 + p1) * 0.085 +
+        Math.sin(a * 3 + p2) * 0.055 +
+        Math.cos(a * 4 + p3) * 0.03;
+      const rMod = 1 + wave * (0.55 + jitter * 0.85) + rng.range(-0.035, 0.035) * jitter;
+      pts.push({
+        x: center.x + Math.cos(a) * rx * rMod,
+        y: center.y + Math.sin(a) * ry * rMod,
       });
     }
-
-    const maxSeg = config.wallType === 'bastion' ? 36 : 28;
-    for (let i = 0; i < mainVerts.length; i++) {
-      const a = mainVerts[i];
-      const b = mainVerts[(i + 1) % mainVerts.length];
-      const segLen = dist(a, b);
-      const subs = Math.max(1, Math.round(segLen / maxSeg));
-      const nOut = scale(perp(norm(sub(b, a))), -1);
-
-      cornerIndices.add(pts.length);
-      pts.push(a);
-
-      for (let s = 1; s < subs; s++) {
-        const t = s / subs;
-        const bulge = Math.sin(t * Math.PI) * jitter * 1.4;
-        pts.push(add(lerp(a, b, t), scale(nOut, bulge + rng.range(-0.6, 0.6) * jitter)));
-      }
-    }
   }
 
-  // В портовом городе выравниваем морскую сторону стены, оставляя снаружи широкую зону гавани/доков!
-  if (config.seaSide !== 'none') {
-    for (const p of pts) {
-      if (config.seaSide === 'south' && p.y > innerBottom - ry * 0.24) {
-        p.y = p.y + (innerBottom - p.y) * 0.78;
-      } else if (config.seaSide === 'north' && p.y < innerTop + ry * 0.24) {
-        p.y = p.y + (innerTop - p.y) * 0.78;
-      } else if (config.seaSide === 'east' && p.x > innerRight - rx * 0.24) {
-        p.x = p.x + (innerRight - p.x) * 0.78;
-      } else if (config.seaSide === 'west' && p.x < innerLeft + rx * 0.24) {
-        p.x = p.x + (innerLeft - p.x) * 0.78;
-      }
-    }
-  }
-
-  return { outline: ensurePositiveWinding(cleanPoly(pts, 0.65)), cornerIndices };
+  return ensurePositiveWinding(cleanPoly(pts, 0.4));
 }
 
-function buildInnerWall(
-  wallInnerPoly: Polygon,
-  outerGates: Gate[],
-  config: CityConfig,
-  rng: RNG
-): InnerWallData | null {
-  const innerType = config.hasInnerWall
-    ? config.innerWallType === 'none'
-      ? 'stone'
-      : config.innerWallType
-    : config.innerWallType;
-
-  if (innerType === 'none' || !config.hasWalls || config.wallType === 'none') return null;
-
-  const b = polyBounds(wallInnerPoly);
-  const minDim = Math.min(b.w, b.h);
-  if (minDim < 58) return null;
-
-  const inset = clamp(minDim * 0.2, 15.0, 25.0);
-  const outline = ensurePositiveWinding(cleanPoly(offsetPoly(wallInnerPoly, inset), 0.5));
-  if (outline.length < 4 || polyArea(outline) < 1100) return null;
-
-  const isPalisade = innerType === 'palisade';
-  const thickness = isPalisade ? 1.05 : innerType === 'bastion' ? 1.85 : 1.55;
-  const halfT = thickness * 0.5;
-  const innerPoly = offsetPoly(outline, halfT);
-  const outerPoly = offsetPoly(outline, -halfT);
-
-  const towers: Tower[] = [];
-  const bastions: Bastion[] = [];
-  const gates: Gate[] = [];
-  const usedEdges = new Set<number>();
-  const edges = polyEdges(outline);
-
-  const gateWidth = Math.max(config.mainRoadWidth + 0.6, 3.6);
-  const gtShape: 'round' | 'square' =
-    isPalisade ? 'square' : config.innerWallTowerShape === 'round' ? 'round' : 'square';
-
-  for (const og of outerGates) {
-    let bestIdx = -1;
-    let bestD = Infinity;
-    for (let i = 0; i < edges.length; i++) {
-      if (usedEdges.has(i)) continue;
-      const [a, e] = edges[i];
-      if (dist(a, e) < gateWidth + 2.8) continue;
-      const m = lerp(a, e, 0.5);
-      const d = dist(m, og.pos);
-      if (d < bestD) {
-        bestD = d;
-        bestIdx = i;
-      }
-    }
-    if (bestIdx === -1) continue;
-    usedEdges.add(bestIdx);
-
-    const [a, e] = edges[bestIdx];
-    const dir = norm(sub(e, a));
-    const outN = scale(perp(dir), -1);
-    const pos = lerp(a, e, 0.5);
-    const tOff = gateWidth * 0.5 + 1.0;
-
-    const lt: Tower = {
-      center: add(pos, scale(dir, -tOff)),
-      radius: isPalisade ? 1.35 : 1.55,
-      shape: gtShape,
-      angle: angleOf(dir),
-      isGatehouse: true,
-    };
-    const rt: Tower = {
-      center: add(pos, scale(dir, tOff)),
-      radius: isPalisade ? 1.35 : 1.55,
-      shape: gtShape,
-      angle: angleOf(dir),
-      isGatehouse: true,
-    };
-    towers.push(lt, rt);
-    gates.push({ pos, normal: outN, angle: angleOf(outN), width: gateWidth, leftTower: lt, rightTower: rt });
+function buildBastionAtVertex(corner: Vec2, prev: Vec2, next: Vec2, size: number): Bastion {
+  const d1 = norm(sub(prev, corner));
+  const d2 = norm(sub(next, corner));
+  let outDir = norm(scale(add(d1, d2), -1));
+  if (Math.hypot(outDir.x, outDir.y) < 0.1) {
+    outDir = perp(norm(sub(next, prev)));
   }
+  const side = perp(outDir);
+  const ang = angleOf(outDir);
 
-  for (let i = 0; i < outline.length; i++) {
-    const prev = outline[(i - 1 + outline.length) % outline.length];
-    const p = outline[i];
-    const next = outline[(i + 1) % outline.length];
-    if (gates.some((g) => dist(p, g.pos) < gateWidth + 2.6)) continue;
-    if (towers.some((t) => dist(p, t.center) < 9.5)) continue;
-    if (bastions.some((bs) => dist(p, bs.center) < 12.0)) continue;
+  const tip = add(corner, scale(outDir, size * 1.45));
+  const flankL = add(add(corner, scale(outDir, size * 0.35)), scale(side, -size * 0.92));
+  const flankR = add(add(corner, scale(outDir, size * 0.35)), scale(side, size * 0.92));
+  const baseL = add(add(corner, scale(outDir, -size * 0.45)), scale(side, -size * 0.62));
+  const baseR = add(add(corner, scale(outDir, -size * 0.45)), scale(side, size * 0.62));
 
-    const d1 = norm(sub(p, prev));
-    const d2 = norm(sub(next, p));
-    const outDir = norm(add(scale(perp(d1), -1), scale(perp(d2), -1)));
+  const polygon = ensurePositiveWinding([baseL, flankL, tip, flankR, baseR]);
+  const innerPoly = offsetPoly(polygon, 0.85);
+  return {
+    center: add(corner, scale(outDir, size * 0.45)),
+    polygon,
+    innerPoly: innerPoly.length >= 3 ? innerPoly : polygon,
+    angle: ang,
+  };
+}
 
-    if (innerType === 'bastion') {
-      bastions.push(buildBastion(p, outDir, 2.4));
-    } else {
-      towers.push({
-        center: p,
-        radius: isPalisade ? 1.35 : 1.7,
-        shape: pickTowerShape(config.innerWallTowerShape, isPalisade, rng, true),
-        angle: angleOf(norm(add(d1, d2))),
-        isGatehouse: false,
-      });
-    }
-  }
+function buildRavelinAheadOfGate(gate: Gate, moatOuterDist: number, size: number): Bastion {
+  const out = gate.normal;
+  const side = perp(out);
+  const baseCenter = add(gate.pos, scale(out, moatOuterDist + size * 0.45));
+
+  const tip = add(baseCenter, scale(out, size * 1.4));
+  const left = add(baseCenter, scale(side, -size * 1.15));
+  const right = add(baseCenter, scale(side, size * 1.15));
+  const gorge = add(baseCenter, scale(out, -size * 0.25));
+
+  const polygon = ensurePositiveWinding([left, tip, right, gorge]);
+  const innerPoly = offsetPoly(polygon, 0.9);
+  const glacisPoly = offsetPoly(polygon, -2.4);
+  const ditchOuterPoly = offsetPoly(polygon, -1.6);
 
   return {
-    wallType: innerType,
-    towerShape: config.innerWallTowerShape,
-    outline,
-    innerPoly: innerPoly.length >= 3 ? innerPoly : outline,
-    outerPoly: outerPoly.length >= 3 ? outerPoly : outline,
-    thickness,
-    towers,
-    bastions,
-    gates,
+    center: baseCenter,
+    polygon,
+    innerPoly: innerPoly.length >= 3 ? innerPoly : polygon,
+    angle: angleOf(out),
+    glacisPoly: glacisPoly.length >= 3 ? glacisPoly : undefined,
+    ditchOuterPoly: ditchOuterPoly.length >= 3 ? ditchOuterPoly : undefined,
   };
 }
 
-export function alignInnerWallGatesToRoads(
-  innerWall: InnerWallData | null,
-  roads: Road[],
-  config: CityConfig
-): void {
-  if (!innerWall || innerWall.outline.length < 3) return;
-
-  const isPalisade = innerWall.wallType === 'palisade';
-  const gtShape: 'round' | 'square' =
-    isPalisade ? 'square' : innerWall.towerShape === 'round' ? 'round' : 'square';
-
-  const newGates: Gate[] = [];
-  const mainRoads = roads.filter((r) => r.tier === 'main' || r.tier === 'street');
-  const edges = polyEdges(innerWall.outline);
-
-  for (const r of mainRoads) {
-    for (let i = 0; i < r.points.length - 1; i++) {
-      const p1 = r.points[i];
-      const p2 = r.points[i + 1];
-      for (const [wA, wB] of edges) {
-        const hit = segmentIntersection(p1, p2, wA, wB);
-        if (!hit) continue;
-        if (newGates.some((g) => dist(g.pos, hit) < 6.5)) continue;
-
-        const dir = norm(sub(wB, wA));
-        const outN = scale(perp(dir), -1);
-        const gWidth = Math.max(r.width + 0.7, config.mainRoadWidth + 0.4);
-        const tOff = gWidth * 0.5 + 0.95;
-
-        const lt: Tower = {
-          center: add(hit, scale(dir, -tOff)),
-          radius: isPalisade ? 1.3 : 1.48,
-          shape: gtShape,
-          angle: angleOf(dir),
-          isGatehouse: true,
-        };
-        const rt: Tower = {
-          center: add(hit, scale(dir, tOff)),
-          radius: isPalisade ? 1.3 : 1.48,
-          shape: gtShape,
-          angle: angleOf(dir),
-          isGatehouse: true,
-        };
-        newGates.push({
-          pos: hit,
-          normal: outN,
-          angle: angleOf(outN),
-          width: gWidth,
-          leftTower: lt,
-          rightTower: rt,
-        });
-      }
-    }
-  }
-
-  if (newGates.length > 0) {
-    innerWall.towers = innerWall.towers.filter(
-      (t) => !t.isGatehouse && !newGates.some((g) => dist(t.center, g.pos) < g.width + 2.2)
-    );
-    innerWall.bastions = innerWall.bastions.filter(
-      (bs) => !newGates.some((g) => dist(bs.center, g.pos) < g.width + 3.5)
-    );
-    for (const g of newGates) {
-      innerWall.towers.push(g.leftTower, g.rightTower);
-    }
-    innerWall.gates = newGates;
-  }
+function pickTowerShape(pref: TowerShape, isCorner: boolean): 'round' | 'square' {
+  if (pref === 'round') return 'round';
+  if (pref === 'square') return 'square';
+  return isCorner ? 'round' : 'square';
 }
 
-export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
-  const W = config.gridWidth;
-  const H = config.gridHeight;
-  const wallType = config.hasWalls ? config.wallType : 'none';
-  const effectiveMoatType = resolveEffectiveMoatType(config);
-  const hasMoat = effectiveMoatType !== 'none' && config.moatWidth > 0.5;
-  const hasOuterDef = wallType !== 'none' && config.outerDefense !== 'none';
-  const isRavelins = wallType !== 'none' && config.outerDefense === 'ravelins';
+function buildMoatRingAround(
+  outline: Polygon,
+  wallHalfT: number,
+  moatWidth: number,
+  smoothness: number
+): PolygonWithHoles[] {
+  if (outline.length < 3) return [];
+  const innerGap = wallHalfT + 1.35;
+  const rawInner = offsetPoly(outline, -innerGap);
+  const rawOuter = offsetPoly(outline, -(innerGap + moatWidth));
+  if (rawInner.length < 3 || rawOuter.length < 3) return [];
 
-  const suburbExtra =
-    config.manorPlacement !== 'inside' && config.enabledBuildings.manor ? 6.0 : 2.5;
-  const baseMinMargin =
-    wallType === 'none'
-      ? Math.max(8.0, config.wallMargin * 0.8)
-      : (hasMoat ? config.moatWidth + 5.0 : 4.5) +
-        (isRavelins ? 7.5 : hasOuterDef ? 4.5 : 0) +
-        suburbExtra;
+  const passes = smoothness > 0.55 ? 2 : smoothness > 0.2 ? 1 : 0;
+  const mInner = passes > 0 ? smoothPolyChaikin(rawInner, passes, 0.22) : rawInner;
+  const mOuter = passes > 0 ? smoothPolyChaikin(rawOuter, passes, 0.22) : rawOuter;
 
-  const landMargin = clamp(
-    Math.max(config.wallMargin, baseMinMargin),
-    baseMinMargin,
-    Math.min(W, H) * 0.26
-  );
+  return [{ outer: ensurePositiveWinding(mOuter), holes: [ensurePositiveWinding(mInner)] }];
+}
 
-  // Для портового города отдаём ~29% стороны под БОЛЬШУЮ ГАВАНЬ: море + пирсы + широкий портовый квартал (доки, верфь, склады)!
-  const seaMarginH = Math.round(H * 0.30);
-  const seaMarginW = Math.round(W * 0.29);
-  const margins = {
-    left: config.seaSide === 'west' ? Math.max(landMargin, seaMarginW) : landMargin,
-    right: config.seaSide === 'east' ? Math.max(landMargin, seaMarginW) : landMargin,
-    top: config.seaSide === 'north' ? Math.max(landMargin, seaMarginH) : landMargin,
-    bottom: config.seaSide === 'south' ? Math.max(landMargin, seaMarginH) : landMargin,
-  };
-
-  const { outline: wallOutline, cornerIndices } = buildCityContour(config, margins, rng);
-
-  if (wallType === 'none') {
-    return {
-      effectiveMoatType: 'none',
-      wallOutline,
-      wallInnerPoly: wallOutline,
-      wallOuterPoly: wallOutline,
-      towers: [],
-      bastions: [],
-      gates: [],
-      moatPoly: [],
-      moatBridges: [],
-      innerWall: null,
-      outerDefense: null,
-    };
-  }
-
-  const effThickness =
-    wallType === 'palisade'
-      ? Math.min(1.15, config.wallThickness * 0.55)
-      : wallType === 'bastion'
-        ? Math.max(2.4, config.wallThickness * 1.15)
-        : config.wallThickness;
-
-  const halfT = Math.max(0.55, effThickness * 0.5);
-  const innerCandidate = offsetPoly(wallOutline, halfT);
-  const outerCandidate = offsetPoly(wallOutline, -halfT);
-  const wallInnerPoly = innerCandidate.length >= 3 ? innerCandidate : wallOutline;
-  const wallOuterPoly = outerCandidate.length >= 3 ? outerCandidate : wallOutline;
-
-  const seaDir = seaOutwardVector(config.seaSide);
-  const isFacingSea = (outNormal: Vec2): boolean =>
-    seaDir !== null && dot(outNormal, seaDir) > 0.56;
-
-  // Наземные ворота + портовые ворота (выход из крепости прямо в портовый район!)
-  const gateCount = clamp(
-    config.cityShape === 'triangle' ? Math.min(config.gateCount, 3) : Math.round(config.gateCount),
-    2,
-    4
-  );
-  const gateWidth = Math.max(config.mainRoadWidth + 0.8, 3.8);
+function buildWallTowersAndGates(
+  outline: Polygon,
+  desiredGates: number,
+  desiredTowers: number,
+  towerShape: TowerShape,
+  towerRadius: number,
+  isBastion: boolean,
+  isPalisade: boolean,
+  seaSide: CityConfig['seaSide']
+): { towers: Tower[]; bastions: Bastion[]; gates: Gate[] } {
+  const edges = polyEdges(outline);
+  const center = polyCentroid(outline);
   const gates: Gate[] = [];
   const towers: Tower[] = [];
   const bastions: Bastion[] = [];
-  const usedEdgeIndices = new Set<number>();
 
-  const n = wallOutline.length;
-  const baseTowerR =
-    wallType === 'palisade' ? Math.min(1.9, config.towerRadius * 0.78) : config.towerRadius;
-
-  const desiredGateDirs: Vec2[] = [];
-  if (config.seaSide !== 'none' && seaDir) {
-    // 1 портовые ворота прямо к гавани + 2–3 сухопутных ворот!
-    const seaAng = angleOf(seaDir);
-    desiredGateDirs.push(seaDir);
-    const landAngles =
-      gateCount <= 2
-        ? [Math.PI]
-        : gateCount === 3
-          ? [Math.PI * 0.65, -Math.PI * 0.65]
-          : [Math.PI * 0.55, Math.PI, -Math.PI * 0.55];
-    for (const off of landAngles) {
-      desiredGateDirs.push({ x: Math.cos(seaAng + off), y: Math.sin(seaAng + off) });
-    }
-  } else {
-    const angleOffset = config.cityShape === 'triangle' ? Math.PI / 6 : 0;
-    for (let g = 0; g < gateCount; g++) {
-      const a = angleOffset + (g / gateCount) * Math.PI * 2;
-      desiredGateDirs.push({ x: Math.cos(a), y: Math.sin(a) });
-    }
+  const targetAngles: number[] = [];
+  for (let i = 0; i < desiredGates; i++) {
+    targetAngles.push(-Math.PI * 0.5 + (i / Math.max(1, desiredGates)) * Math.PI * 2);
   }
 
-  for (const targetDir of desiredGateDirs) {
+  const usedEdgeIndices = new Set<number>();
+  const gateWidth = isPalisade ? 3.2 : 3.8;
+  const gateTowerR = isPalisade ? Math.max(1.5, towerRadius * 0.72) : Math.max(1.85, towerRadius * 0.92);
+
+  for (const tAng of targetAngles) {
+    const tDir: Vec2 = { x: Math.cos(tAng), y: Math.sin(tAng) };
     let bestIdx = -1;
     let bestScore = -Infinity;
 
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < edges.length; i++) {
       if (usedEdgeIndices.has(i)) continue;
-      const a = wallOutline[i];
-      const b = wallOutline[(i + 1) % n];
-      const edgeLen = dist(a, b);
-      if (edgeLen < gateWidth + baseTowerR * 1.5) continue;
+      const [a, b] = edges[i];
+      const len = dist(a, b);
+      if (len < gateWidth + 2.8) continue;
+      const m = mid(a, b);
+      const outDir = norm(sub(m, center));
+      const align = dot(outDir, tDir);
+      let seaPen = 0;
+      if (seaSide === 'south' && outDir.y > 0.72) seaPen = 0.25;
+      if (seaSide === 'north' && outDir.y < -0.72) seaPen = 0.25;
+      if (seaSide === 'east' && outDir.x > 0.72) seaPen = 0.25;
+      if (seaSide === 'west' && outDir.x < -0.72) seaPen = 0.25;
 
-      const edgeDir = norm(sub(b, a));
-      const outNormal = scale(perp(edgeDir), -1);
-      const align = dot(outNormal, targetDir);
-      const score = align * 2.6 + Math.min(edgeLen, 28) * 0.03 + rng.range(-0.08, 0.08);
+      const score = align - seaPen + Math.min(len, 24) * 0.015;
       if (score > bestScore) {
         bestScore = score;
         bestIdx = i;
@@ -705,289 +279,493 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
 
     if (bestIdx === -1) continue;
     usedEdgeIndices.add(bestIdx);
-
-    const a = wallOutline[bestIdx];
-    const b = wallOutline[(bestIdx + 1) % n];
+    const [a, b] = edges[bestIdx];
     const edgeDir = norm(sub(b, a));
-    const outNormal = scale(perp(edgeDir), -1);
-    const pos = lerp(a, b, rng.range(0.45, 0.55));
-    const angle = angleOf(outNormal);
+    let outN = scale(perp(edgeDir), -1);
+    const gPos = mid(a, b);
+    if (dot(outN, sub(gPos, center)) < 0) outN = scale(outN, -1);
 
-    const towerOffset = gateWidth * 0.5 + baseTowerR * 0.66;
-    const gtRadius = baseTowerR * 1.04;
-    const gtShape: 'round' | 'square' =
-      wallType === 'palisade'
-        ? 'square'
-        : config.towerShape === 'round'
-          ? 'round'
-          : 'square';
-
-    const leftTower: Tower = {
-      center: add(pos, scale(edgeDir, -towerOffset)),
-      radius: gtRadius,
-      shape: gtShape,
+    const flankOff = gateWidth * 0.5 + gateTowerR * 0.78;
+    const lt: Tower = {
+      center: add(gPos, scale(edgeDir, -flankOff)),
+      radius: gateTowerR,
+      shape: 'square',
       angle: angleOf(edgeDir),
       isGatehouse: true,
     };
-    const rightTower: Tower = {
-      center: add(pos, scale(edgeDir, towerOffset)),
-      radius: gtRadius,
-      shape: gtShape,
+    const rt: Tower = {
+      center: add(gPos, scale(edgeDir, flankOff)),
+      radius: gateTowerR,
+      shape: 'square',
       angle: angleOf(edgeDir),
       isGatehouse: true,
     };
-
-    towers.push(leftTower, rightTower);
-    gates.push({ pos, normal: outNormal, angle, width: gateWidth, leftTower, rightTower });
+    towers.push(lt, rt);
+    gates.push({
+      pos: gPos,
+      normal: outN,
+      angle: angleOf(outN),
+      width: gateWidth,
+      leftTower: lt,
+      rightTower: rt,
+    });
   }
 
-  // Бастионы и башни
-  const minTowerDist = Math.max(baseTowerR * 3.2, 8.2);
-  const candidates: {
-    pos: Vec2;
-    angle: number;
-    outDir: Vec2;
-    isCorner: boolean;
-    priority: number;
-  }[] = [];
+  const n = outline.length;
+  const perim = polyPerimeter(outline);
+  const minSpacing = Math.max(9.0, perim / Math.max(4, desiredTowers + gates.length));
 
   for (let i = 0; i < n; i++) {
-    const prev = wallOutline[(i - 1 + n) % n];
-    const curr = wallOutline[i];
-    const next = wallOutline[(i + 1) % n];
-    const d1 = norm(sub(curr, prev));
-    const d2 = norm(sub(next, curr));
-    const n1 = scale(perp(d1), -1);
-    const n2 = scale(perp(d2), -1);
-    const outDir = norm(add(n1, n2));
-    const turn = Math.abs(d1.x * d2.y - d1.y * d2.x);
-    const isCorner = turn > 0.3 || cornerIndices.has(i);
+    const pt = outline[i];
+    if (gates.some((g) => dist(pt, g.pos) < g.width + gateTowerR * 1.7 + 1.5)) continue;
+    if (towers.some((t) => dist(pt, t.center) < minSpacing * 0.62)) continue;
+    if (bastions.some((bs) => dist(pt, bs.center) < minSpacing * 0.72)) continue;
 
-    candidates.push({
-      pos: curr,
-      angle: angleOf(norm(add(d1, d2))),
-      outDir,
-      isCorner,
-      priority: isCorner ? 10 + turn * 2 : 2 + rng.next(),
-    });
-
-    const edgeLen = dist(curr, next);
-    if (edgeLen > minTowerDist * 2.0 && !usedEdgeIndices.has(i)) {
-      candidates.push({
-        pos: lerp(curr, next, 0.5),
-        angle: angleOf(d2),
-        outDir: n2,
-        isCorner: false,
-        priority: 1 + rng.next(),
-      });
-    }
-  }
-
-  candidates.sort((a, b) => b.priority - a.priority);
-
-  let placed = 0;
-  for (const cand of candidates) {
-    if (placed >= config.towerCount) break;
-    if (gates.some((g) => dist(cand.pos, g.pos) < g.width * 0.5 + baseTowerR * 2.7)) continue;
-    if (towers.some((t) => dist(cand.pos, t.center) < minTowerDist)) continue;
-    if (bastions.some((bs) => dist(cand.pos, bs.center) < minTowerDist * 1.45)) continue;
-
-    if (wallType === 'bastion' && !isFacingSea(cand.outDir) && (cand.isCorner || placed < 6)) {
-      const bSize = Math.max(3.0, baseTowerR * (cand.isCorner ? 1.4 : 1.18));
-      bastions.push(buildBastion(cand.pos, cand.outDir, bSize));
+    if (isBastion) {
+      const prev = outline[(i - 1 + n) % n];
+      const next = outline[(i + 1) % n];
+      bastions.push(buildBastionAtVertex(pt, prev, next, clamp(towerRadius * 1.45, 3.2, 5.2)));
     } else {
+      const prev = outline[(i - 1 + n) % n];
+      const next = outline[(i + 1) % n];
+      const edgeAng = angleOf(sub(next, prev));
       towers.push({
-        center: cand.pos,
-        radius: baseTowerR * (cand.isCorner ? 1.08 : 0.94),
-        shape: pickTowerShape(config.towerShape, wallType === 'palisade', rng, cand.isCorner),
-        angle: cand.angle,
+        center: pt,
+        radius: isPalisade ? Math.max(1.35, towerRadius * 0.72) : towerRadius,
+        shape: isPalisade ? 'square' : pickTowerShape(towerShape, true),
+        angle: edgeAng,
         isGatehouse: false,
       });
     }
-    placed++;
   }
 
-  // Массивные равелины Вобана (только на сухопутных сторонах)
-  const ravelins: Bastion[] = [];
-  const berm = 0.85;
-  const baseMoatW = clamp(config.moatWidth, 2.2, 7.0);
-  const effectiveMoatW = isRavelins ? Math.max(baseMoatW + 3.4, 8.2) : baseMoatW;
+  return { towers, bastions, gates };
+}
 
-  if (isRavelins) {
-    const edges = polyEdges(wallOuterPoly);
-    for (const [a, e] of edges) {
-      if (dist(a, e) < 16) continue;
-      const m = lerp(a, e, 0.5);
-      const outN = scale(perp(norm(sub(e, a))), -1);
-      if (isFacingSea(outN)) continue;
-      if (gates.some((g) => dist(m, g.pos) < g.width + 6.5)) continue;
-      if (bastions.some((bs) => dist(m, bs.center) < 9.5)) continue;
+/**
+ * НЕЗАВИСИМЫЙ ГЕНЕРАТОР СТЕН, ВНУТРЕННЕГО ПОЯСА, РВА И ВНЕШНИХ УКРЕПЛЕНИЙ (v16):
+ * - Отключение основных стен (`wallType === 'none'`) НЕ отключает внутренний пояс стен, ров и укрепления!
+ * - Если внешних стен нет, но есть внутренняя стена — ров опоясывает внутреннюю стену;
+ *   если нет никаких стен — ров опоясывает внешний контур открытого города!
+ */
+export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
+  const W = config.gridWidth;
+  const H = config.gridHeight;
 
-      const ravSize = 4.6;
-      const ravOffset = hasMoat ? effectiveMoatW * 0.56 : 5.0;
-      const candCenter = add(m, scale(outN, ravOffset));
-      if (candCenter.x < 8 || candCenter.x > W - 8 || candCenter.y < 8 || candCenter.y > H - 8) {
-        continue;
-      }
-      if (ravelins.some((r) => dist(r.center, candCenter) < 22)) continue;
-      ravelins.push(buildMassiveVaubanRavelin(m, outN, ravOffset, ravSize));
+  const hasOuterWall = config.hasWalls && config.wallType !== 'none';
+  const hasInnerWall = config.hasInnerWall && config.innerWallType !== 'none';
+
+  const margin = clamp(config.wallMargin, 8, Math.min(W, H) * 0.28);
+  let minX = margin;
+  let maxX = W - margin;
+  let minY = margin;
+  let maxY = H - margin;
+
+  const seaReserve = config.moatType !== 'none' ? 0.3 : 0.25;
+  if (config.seaSide === 'south') maxY = Math.min(maxY, H * (1 - seaReserve));
+  else if (config.seaSide === 'north') minY = Math.max(minY, H * seaReserve);
+  else if (config.seaSide === 'east') maxX = Math.min(maxX, W * (1 - seaReserve));
+  else if (config.seaSide === 'west') minX = Math.max(minX, W * seaReserve);
+
+  const center: Vec2 = { x: (minX + maxX) * 0.5, y: (minY + maxY) * 0.5 };
+  const rx = Math.max(24, (maxX - minX) * 0.5);
+  const ry = Math.max(18, (maxY - minY) * 0.5);
+
+  const wallOutline = buildCitySilhouette(config, center, rx, ry, rng.fork(11));
+  const halfT = hasOuterWall ? clamp(config.wallThickness, 1.2, 4.0) * 0.5 : 0.4;
+  const wallInnerPoly = hasOuterWall ? offsetPoly(wallOutline, halfT) : wallOutline.slice();
+  const wallOuterPoly = hasOuterWall ? offsetPoly(wallOutline, -halfT) : wallOutline.slice();
+
+  const safeInner = wallInnerPoly.length >= 3 ? wallInnerPoly : wallOutline;
+  const safeOuter = wallOuterPoly.length >= 3 ? wallOuterPoly : wallOutline;
+
+  // 1. Основные внешние стены (только если wallType !== 'none')
+  let towers: Tower[] = [];
+  let bastions: Bastion[] = [];
+  let gates: Gate[] = [];
+
+  if (hasOuterWall) {
+    const built = buildWallTowersAndGates(
+      wallOutline,
+      clamp(Math.round(config.gateCount), 1, 6),
+      clamp(Math.round(config.towerCount), 4, 22),
+      config.towerShape,
+      clamp(config.towerRadius, 1.5, 4.2),
+      config.wallType === 'bastion',
+      config.wallType === 'palisade',
+      config.seaSide
+    );
+    towers = built.towers;
+    bastions = built.bastions;
+    gates = built.gates;
+  }
+
+  // 2. Внутренний пояс стен (ПОЛНОСТЬЮ НЕЗАВИСИМ ОТ ОСНОВНЫХ СТЕН!)
+  let innerWall: InnerWallData | null = null;
+  if (hasInnerWall) {
+    const iwFactor = 0.56;
+    const iwOutlineRaw = ensurePositiveWinding(
+      wallOutline.map((p) => ({
+        x: center.x + (p.x - center.x) * iwFactor,
+        y: center.y + (p.y - center.y) * iwFactor,
+      }))
+    );
+    const iwOutline = cleanPoly(iwOutlineRaw, 0.4);
+    if (iwOutline.length >= 4 && polyArea(iwOutline) > 320) {
+      const iwThick =
+        config.innerWallType === 'palisade'
+          ? 1.3
+          : config.innerWallType === 'bastion'
+            ? 2.2
+            : 1.85;
+      const iwHalf = iwThick * 0.5;
+      const iwIn = offsetPoly(iwOutline, iwHalf);
+      const iwOut = offsetPoly(iwOutline, -iwHalf);
+      const iwRad =
+        config.innerWallType === 'palisade'
+          ? 1.5
+          : clamp(config.towerRadius * 0.82, 1.55, 2.8);
+
+      const iwBuilt = buildWallTowersAndGates(
+        iwOutline,
+        0,
+        Math.max(5, Math.round(config.towerCount * 0.7)),
+        config.innerWallTowerShape,
+        iwRad,
+        config.innerWallType === 'bastion',
+        config.innerWallType === 'palisade',
+        'none'
+      );
+
+      innerWall = {
+        wallType: config.innerWallType,
+        towerShape: config.innerWallTowerShape,
+        outline: iwOutline,
+        innerPoly: iwIn.length >= 3 ? iwIn : iwOutline,
+        outerPoly: iwOut.length >= 3 ? iwOut : iwOutline,
+        thickness: iwThick,
+        towers: iwBuilt.towers,
+        bastions: iwBuilt.bastions,
+        gates: [],
+      };
     }
   }
 
-  // Ров (в портовом городе ров красиво подрезается со стороны портового района, уходя в море!)
+  // 3. Крепостной ров (работает и с основными стенами, и только с внутренней стеной, и в открытом городе!)
+  const hasWaterSource = config.riverMode !== 'none' || config.seaSide !== 'none';
+  const effectiveMoatType: MoatType =
+    config.moatType === 'water' && !hasWaterSource ? 'dry' : config.moatType;
+
   let moatPoly: PolygonWithHoles[] = [];
   const moatBridges: Bridge[] = [];
 
-  if (hasMoat) {
-    const outerParts: Polygon[] = [];
-    const innerParts: Polygon[] = [];
+  if (effectiveMoatType !== 'none') {
+    const moatW = clamp(config.moatWidth, 2.2, 8.5);
+    const moatHostOutline = !hasOuterWall && innerWall ? innerWall.outline : wallOutline;
+    const moatHostHalfT = !hasOuterWall && innerWall ? innerWall.thickness * 0.5 : halfT;
 
-    const wOut = offsetPoly(wallOuterPoly, -(berm + effectiveMoatW));
-    const wIn = offsetPoly(wallOuterPoly, -berm);
-    if (wOut.length >= 3) outerParts.push(wOut);
-    if (wIn.length >= 3) innerParts.push(wIn);
+    moatPoly = buildMoatRingAround(moatHostOutline, moatHostHalfT, moatW, config.moatSmoothness);
 
-    for (const bs of bastions) {
-      const bIn = offsetPoly(bs.polygon, -berm);
-      if (bIn.length >= 3) innerParts.push(bIn);
-
-      let maxR = 2.5;
-      for (const p of bs.polygon) {
-        const d = dist(bs.center, p);
-        if (d > maxR) maxR = d;
-      }
-      const arcCenter = add(bs.center, {
-        x: Math.cos(bs.angle) * maxR * 0.26,
-        y: Math.sin(bs.angle) * maxR * 0.26,
-      });
-      outerParts.push(circlePoly(arcCenter, maxR * 0.84 + effectiveMoatW + berm, 24));
-    }
-
-    for (const tw of towers) {
-      if (!tw.isGatehouse) {
-        outerParts.push(circlePoly(tw.center, tw.radius + effectiveMoatW + berm * 0.9, 18));
-      }
-    }
-
-    for (const rav of ravelins) {
-      const ravOut = offsetPoly(rav.polygon, -3.2);
-      if (ravOut.length >= 3) outerParts.push(ravOut);
-      const rIn = offsetPoly(rav.polygon, -0.45);
-      if (rIn.length >= 3) innerParts.push(rIn);
-    }
-
-    moatPoly = diffMoatWithRoundedOuter(outerParts, innerParts, config.moatSmoothness);
-
-    const bridgeStyle = wallType === 'palisade' ? 'wood' : 'stone';
-    for (const g of gates) {
-      const bCenter = add(g.pos, scale(g.normal, halfT + berm + effectiveMoatW * 0.5));
-      const bLen = effectiveMoatW + berm * 2 + 1.8;
-      const bWid = Math.max(2.6, g.width * 0.88);
-      moatBridges.push({
-        center: bCenter,
-        angle: g.angle,
-        length: bLen,
-        width: bWid,
-        style: bridgeStyle,
-        polygon: makeBridgePoly(bCenter, g.angle, bLen, bWid),
-      });
-    }
-
-    for (const rav of ravelins) {
-      if (rav.bridge) moatBridges.push(rav.bridge);
-    }
-  }
-
-  let outerDefense: OuterDefenseData | null = null;
-  if (hasOuterDef) {
-    const distOut = hasMoat ? effectiveMoatW + 2.6 : 3.2;
-    let baseLine = offsetPoly(wallOuterPoly, -distOut);
-    if (hasMoat && moatPoly[0]?.outer && moatPoly[0].outer.length >= 3) {
-      const shifted = offsetPoly(moatPoly[0].outer, -1.7);
-      if (shifted.length >= 3) baseLine = shifted;
-    }
-
-    const palisadeOutline = ensurePositiveWinding(cleanPoly(baseLine, 0.55));
-    const watchtowers: Tower[] = [];
-    const gateGaps: { pos: Vec2; width: number }[] = [];
-
-    const wantsOuterTowers =
-      (config.outerDefense === 'outer_palisade' || config.outerDefense === 'outer_stone') &&
-      config.outerDefenseTowerShape !== 'none';
-    const outerTShape: 'round' | 'square' =
-      config.outerDefenseTowerShape === 'round' ? 'round' : 'square';
-
-    for (const g of gates) {
-      const gapPos = add(g.pos, scale(g.normal, halfT + distOut));
-      gateGaps.push({ pos: gapPos, width: g.width + 2.4 });
-
-      if (wantsOuterTowers && !isFacingSea(g.normal)) {
-        const edgeDir = perp(g.normal);
-        const off = g.width * 0.5 + 1.75;
-        watchtowers.push(
-          {
-            center: add(gapPos, scale(edgeDir, -off)),
-            radius: 1.4,
-            shape: outerTShape,
-            angle: angleOf(edgeDir),
-            isGatehouse: true,
-          },
-          {
-            center: add(gapPos, scale(edgeDir, off)),
-            radius: 1.4,
-            shape: outerTShape,
-            angle: angleOf(edgeDir),
-            isGatehouse: true,
-          }
-        );
-      }
-    }
-
-    if (wantsOuterTowers) {
-      for (let i = 0; i < palisadeOutline.length; i++) {
-        const p = palisadeOutline[i];
-        if (gateGaps.some((gg) => dist(p, gg.pos) < gg.width + 2.5)) continue;
-        if (watchtowers.some((w) => dist(p, w.center) < 16)) continue;
-        watchtowers.push({
-          center: p,
-          radius: 1.35,
-          shape: outerTShape,
-          angle: 0,
-          isGatehouse: false,
+    if (hasOuterWall && moatPoly.length > 0) {
+      const bLen = moatW + 4.4;
+      for (const g of gates) {
+        const bCenter = add(g.pos, scale(g.normal, moatHostHalfT + 1.35 + moatW * 0.5));
+        const bWid = Math.max(g.width * 0.92, config.mainRoadWidth + 0.6);
+        const style: Bridge['style'] = config.wallType === 'palisade' ? 'wood' : 'stone';
+        moatBridges.push({
+          center: bCenter,
+          angle: angleOf(g.normal),
+          length: bLen,
+          width: bWid,
+          style,
+          polygon: makeRectPoly(bCenter, angleOf(g.normal), bLen, bWid),
         });
       }
     }
-
-    if (isRavelins && moatPoly[0]?.outer && moatPoly[0].outer.length >= 3) {
-      const sharedGlacis = offsetPoly(moatPoly[0].outer, -2.6);
-      if (sharedGlacis.length >= 3 && ravelins.length > 0) {
-        ravelins[0].glacisPoly = sharedGlacis;
-      }
-    }
-
-    outerDefense = {
-      type: config.outerDefense,
-      towerShape: config.outerDefenseTowerShape,
-      palisadeOutline,
-      watchtowers,
-      ravelins,
-      gateGaps,
-    };
   }
 
-  const innerWall = buildInnerWall(wallInnerPoly, gates, config, rng.fork(77));
+  // 4. Внешние укрепления (равелины / палисад / земляной вал)
+  let outerDefense: OuterDefenseData | null = null;
+  if (config.outerDefense !== 'none') {
+    const moatOffset = effectiveMoatType !== 'none' ? config.moatWidth + 3.0 : 2.6;
+    const hostOut = !hasOuterWall && innerWall ? innerWall.outline : wallOutline;
+    const hostHalf = !hasOuterWall && innerWall ? innerWall.thickness * 0.5 : halfT;
+
+    if (config.outerDefense === 'ravelins') {
+      const ravelins: Bastion[] = [];
+      for (const g of gates) {
+        ravelins.push(buildRavelinAheadOfGate(g, hostHalf + moatOffset, 4.4));
+      }
+      outerDefense = {
+        type: 'ravelins',
+        towerShape: config.outerDefenseTowerShape,
+        palisadeOutline: [],
+        watchtowers: [],
+        ravelins,
+        gateGaps: gates.map((g) => ({ pos: g.pos, width: g.width + 1.2 })),
+      };
+    } else {
+      const defOutlineRaw = offsetPoly(hostOut, -(hostHalf + moatOffset + 1.8));
+      if (defOutlineRaw.length >= 4) {
+        const defOutline = ensurePositiveWinding(cleanPoly(defOutlineRaw, 0.4));
+        const watchtowers: Tower[] = [];
+        if (config.outerDefenseTowerShape !== 'none') {
+          const n = defOutline.length;
+          for (let i = 0; i < n; i++) {
+            const pt = defOutline[i];
+            if (gates.some((g) => dist(pt, g.pos) < g.width + moatOffset + 3.5)) continue;
+            if (watchtowers.some((wt) => dist(pt, wt.center) < 15.0)) continue;
+            watchtowers.push({
+              center: pt,
+              radius: config.outerDefenseTowerShape === 'wood' ? 1.35 : 1.65,
+              shape: config.outerDefenseTowerShape === 'round' ? 'round' : 'square',
+              angle: angleOf(sub(defOutline[(i + 1) % n], defOutline[(i - 1 + n) % n])),
+              isGatehouse: false,
+            });
+          }
+        }
+        const gateGaps = gates.map((g) => ({
+          pos: add(g.pos, scale(g.normal, hostHalf + moatOffset + 1.8)),
+          width: g.width + 1.6,
+        }));
+        outerDefense = {
+          type: config.outerDefense,
+          towerShape: config.outerDefenseTowerShape,
+          palisadeOutline: defOutline,
+          watchtowers,
+          ravelins: [],
+          gateGaps,
+        };
+      }
+    }
+  }
 
   return {
-    effectiveMoatType,
     wallOutline,
-    wallInnerPoly,
-    wallOuterPoly,
+    wallInnerPoly: safeInner,
+    wallOuterPoly: safeOuter,
     towers,
     bastions,
     gates,
     moatPoly,
     moatBridges,
+    effectiveMoatType,
     innerWall,
     outerDefense,
   };
+}
+
+/**
+ * Прорубает реальные ворота с фланкирующими башнями во внутренней стене (`innerWall`)
+ * СТРОГО в местах, где её пересекают построенные городские дороги!
+ * При отсутствии внешних стен также строит мосты через ров на каждом пересечении дороги со рвом.
+ */
+export function alignInnerWallGatesToRoads(
+  innerWall: InnerWallData | null,
+  roads: Road[],
+  config: CityConfig,
+  moatPoly: PolygonWithHoles[] = [],
+  moatBridges: Bridge[] = []
+): void {
+  const hasOuterWall = config.hasWalls && config.wallType !== 'none';
+
+  if (innerWall && innerWall.outline.length >= 3) {
+    const center = polyCentroid(innerWall.outline);
+    const edges = polyEdges(innerWall.outline);
+    const gates: Gate[] = [];
+    const gateW = innerWall.wallType === 'palisade' ? 3.0 : 3.5;
+    const tRad = innerWall.wallType === 'palisade' ? 1.4 : clamp(config.towerRadius * 0.78, 1.5, 2.5);
+
+    const priorityRoads = [
+      ...roads.filter((r) => r.tier === 'main'),
+      ...roads.filter((r) => r.tier === 'street'),
+      ...roads.filter((r) => r.tier === 'alley'),
+    ];
+
+    for (const r of priorityRoads) {
+      if (r.points.length < 2) continue;
+      for (let i = 0; i < r.points.length - 1; i++) {
+        for (const [wA, wB] of edges) {
+          const hit = segmentIntersection(r.points[i], r.points[i + 1], wA, wB);
+          if (!hit) continue;
+          if (gates.some((g) => dist(g.pos, hit) < gateW + 4.5)) continue;
+
+          const edgeDir = norm(sub(wB, wA));
+          let outN = scale(perp(edgeDir), -1);
+          if (dot(outN, sub(hit, center)) < 0) outN = scale(outN, -1);
+
+          const w = Math.max(gateW, r.width + 0.7);
+          const off = w * 0.5 + tRad * 0.72;
+          const lt: Tower = {
+            center: add(hit, scale(edgeDir, -off)),
+            radius: tRad,
+            shape: 'square',
+            angle: angleOf(edgeDir),
+            isGatehouse: true,
+          };
+          const rt: Tower = {
+            center: add(hit, scale(edgeDir, off)),
+            radius: tRad,
+            shape: 'square',
+            angle: angleOf(edgeDir),
+            isGatehouse: true,
+          };
+          gates.push({
+            pos: hit,
+            normal: outN,
+            angle: angleOf(outN),
+            width: w,
+            leftTower: lt,
+            rightTower: rt,
+          });
+        }
+      }
+    }
+
+    const cleanTowers = innerWall.towers.filter(
+      (t) => !t.isGatehouse && !gates.some((g) => dist(t.center, g.pos) < g.width + t.radius + 1.4)
+    );
+    for (const g of gates) {
+      cleanTowers.push(g.leftTower, g.rightTower);
+    }
+    innerWall.towers = cleanTowers;
+    innerWall.gates = gates;
+  }
+
+  if (!hasOuterWall && moatPoly.length > 0) {
+    const moatRing = moatPoly[0];
+    const inMoat = (p: Vec2): boolean =>
+      pointInPoly(p, moatRing.outer) && !moatRing.holes.some((h) => pointInPoly(p, h));
+
+    for (const r of roads) {
+      if (r.points.length < 2) continue;
+      const dense = resamplePolyline(r.points, 0.4);
+      let inside = false;
+      let sIdx = 0;
+      for (let i = 0; i < dense.length; i++) {
+        const wet = inMoat(dense[i]);
+        if (wet && !inside) {
+          inside = true;
+          sIdx = Math.max(0, i - 1);
+        } else if (!wet && inside) {
+          inside = false;
+          const pA = dense[sIdx];
+          const pB = dense[i];
+          const span = dist(pA, pB);
+          if (span < 1.2 || span > 22) continue;
+          const c = mid(pA, pB);
+          if (moatBridges.some((br) => dist(br.center, c) < 4.8)) continue;
+          const ang = angleOf(sub(pB, pA));
+          const len = span + 2.6;
+          const isWood =
+            r.tier === 'dirt' ||
+            r.tier === 'alley' ||
+            (innerWall !== null && innerWall.wallType === 'palisade');
+          const wid = isWood ? Math.max(1.85, r.width + 0.45) : Math.max(2.3, r.width + 0.68);
+          moatBridges.push({
+            center: c,
+            angle: ang,
+            length: len,
+            width: wid,
+            style: isWood ? 'wood' : 'stone',
+            polygon: makeRectPoly(c, ang, len, wid),
+          });
+        }
+      }
+    }
+  }
+
+  void polylineLength;
+}
+
+
+/**
+ * Прорубает реальные ворота с фланкирующими башнями во ВНЕШНЕЙ СТЕНЕ (`outerDefense` — частокол / форбург)
+ * на КАЖДОЙ дороге (главной, просёлочной, портовой), а также вырезает разрывы над рекой
+ * и полностью убирает любые вышки, попавшие в воду, порт или ворота!
+ */
+export function alignOuterDefenseToRoadsAndWater(
+  outerDefense: OuterDefenseData | null,
+  roads: Road[],
+  river: RiverData | null,
+  sea: SeaData | null,
+  config: CityConfig
+): void {
+  if (!outerDefense || outerDefense.palisadeOutline.length < 3) return;
+
+  const outline = outerDefense.palisadeOutline;
+  const edges = polyEdges(outline);
+  const gateGaps: { pos: Vec2; width: number }[] = [];
+  const gateTowers: Tower[] = [];
+
+  const isInHarborOrWater = (pt: Vec2): boolean => {
+    if (sea) {
+      if (pointInPoly(pt, sea.waterPoly) || pointInPoly(pt, sea.beachPoly)) return true;
+      if (sea.quayPoly.length >= 3 && pointInPoly(pt, offsetPoly(sea.quayPoly, -2.8))) return true;
+    }
+    if (river && river.waterPolys.some((wp) => pointInPoly(pt, wp))) return true;
+    return false;
+  };
+
+  const tRad = outerDefense.type === 'outer_stone' ? 1.55 : 1.3;
+  const tShape: 'round' | 'square' =
+    outerDefense.towerShape === 'round' ? 'round' : 'square';
+
+  // 1. Ворота для КАЖДОЙ дороги, пересекающей внешний частокол / внешнюю стену!
+  for (const r of roads) {
+    if (r.points.length < 2) continue;
+    for (let i = 0; i < r.points.length - 1; i++) {
+      for (const [wA, wB] of edges) {
+        const hit = segmentIntersection(r.points[i], r.points[i + 1], wA, wB);
+        if (!hit) continue;
+        if (isInHarborOrWater(hit)) continue;
+        if (gateGaps.some((g) => dist(g.pos, hit) < 5.0)) continue;
+
+        const w = Math.max(r.width + 1.5, 3.4);
+        gateGaps.push({ pos: hit, width: w });
+
+        if (outerDefense.towerShape !== 'none') {
+          const edgeDir = norm(sub(wB, wA));
+          const flank = w * 0.5 + tRad * 0.85;
+          const lt = add(hit, scale(edgeDir, -flank));
+          const rt = add(hit, scale(edgeDir, flank));
+          if (!isInHarborOrWater(lt)) {
+            gateTowers.push({
+              center: lt,
+              radius: tRad,
+              shape: tShape,
+              angle: angleOf(edgeDir),
+              isGatehouse: true,
+            });
+          }
+          if (!isInHarborOrWater(rt)) {
+            gateTowers.push({
+              center: rt,
+              radius: tRad,
+              shape: tShape,
+              angle: angleOf(edgeDir),
+              isGatehouse: true,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Реку внешняя стена/частокол НЕ обрывает (чтобы не было огрызков на островках между рекой и рвом!):
+  //    внешняя стена перекрывает реку водными воротами/решёткой прямо поверх русла, как и основная каменная стена!
+
+  // 3. Фильтруем старые вышки: убираем всё, что попало в ворота, реку, море или порт!
+  const keptTowers = outerDefense.watchtowers.filter((wt) => {
+    if (wt.isGatehouse) return false;
+    if (isInHarborOrWater(wt.center)) return false;
+    if (gateGaps.some((g) => dist(wt.center, g.pos) < g.width * 0.65 + wt.radius + 1.8)) {
+      return false;
+    }
+    return true;
+  });
+
+  outerDefense.gateGaps = gateGaps;
+  outerDefense.watchtowers = [...keptTowers, ...gateTowers];
+  void config;
 }

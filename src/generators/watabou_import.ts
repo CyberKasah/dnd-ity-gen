@@ -1,3 +1,4 @@
+import polygonClipping from 'polygon-clipping';
 import { RNG } from '../core/rng';
 import {
   cleanPoly,
@@ -23,7 +24,6 @@ import {
   angleOf,
   clamp,
   dist,
-  lerp,
   mid,
   norm,
   perp,
@@ -40,11 +40,12 @@ import type {
   CityBlock,
   CityConfig,
   CityData,
-  District,
   FarmField,
   Gate,
   Pier,
+  Plaza,
   Polygon,
+  PolygonWithHoles,
   PropItem,
   ResidentialTier,
   RiverBranch,
@@ -64,6 +65,9 @@ import type { BuildingLot } from './lots';
 import { populateBuildingProps } from './props';
 import { generateHeightMap } from './terrain_height';
 
+type PCRing = [number, number][];
+type PCPoly = PCRing[];
+
 interface GeoFeature {
   type: string;
   id?: string;
@@ -80,6 +84,65 @@ interface GeoFeature {
 interface GeoCollection {
   type?: string;
   features?: GeoFeature[];
+}
+
+const snapPC = (v: number): number => Math.round(v * 1000) / 1000;
+
+function polyToPC(poly: Polygon): PCPoly {
+  if (poly.length < 3) return [];
+  const ring: PCRing = poly.map((p) => [snapPC(p.x), snapPC(p.y)]);
+  ring.push([ring[0][0], ring[0][1]]);
+  return [ring];
+}
+
+function pcToPWHList(mp: polygonClipping.MultiPolygon): PolygonWithHoles[] {
+  const out: PolygonWithHoles[] = [];
+  for (const poly of mp) {
+    if (!poly[0] || poly[0].length < 4) continue;
+    const outer = ensurePositiveWinding(
+      cleanPoly(
+        poly[0].slice(0, -1).map(([x, y]) => ({ x, y })),
+        0.06
+      )
+    );
+    if (outer.length < 3 || polyArea(outer) < 0.8) continue;
+    const holes: Polygon[] = [];
+    for (let h = 1; h < poly.length; h++) {
+      const hole = ensurePositiveWinding(
+        cleanPoly(
+          poly[h].slice(0, -1).map(([x, y]) => ({ x, y })),
+          0.06
+        )
+      );
+      if (hole.length >= 3 && polyArea(hole) > 0.8) holes.push(hole);
+    }
+    out.push({ outer, holes });
+  }
+  return out;
+}
+
+/** Быстрое бинарное булево объединение сотен полигонов без фриза браузера */
+function fastUnionPC(polys: Polygon[]): polygonClipping.MultiPolygon {
+  const valid = polys.map(polyToPC).filter((p) => p.length > 0);
+  if (valid.length === 0) return [];
+  let queue: polygonClipping.MultiPolygon[] = [];
+  const batchSize = 24;
+  for (let i = 0; i < valid.length; i += batchSize) {
+    const slice = valid.slice(i, i + batchSize);
+    queue.push(slice.length === 1 ? [slice[0]] : polygonClipping.union(slice[0], ...slice.slice(1)));
+  }
+  while (queue.length > 1) {
+    const next: polygonClipping.MultiPolygon[] = [];
+    for (let i = 0; i < queue.length; i += 2) {
+      if (i + 1 < queue.length) {
+        next.push(polygonClipping.union(queue[i], queue[i + 1]));
+      } else {
+        next.push(queue[i]);
+      }
+    }
+    queue = next;
+  }
+  return queue[0] ?? [];
 }
 
 function normalizeHouseAngle(rad: number): number {
@@ -130,13 +193,36 @@ function parseLine(raw: unknown): Vec2[] {
   return pts;
 }
 
+function parseMultiPolygonFeature(feat: GeoFeature | undefined): Polygon[] {
+  if (!feat) return [];
+  const out: Polygon[] = [];
+  if (feat.type === 'MultiPolygon' && Array.isArray(feat.coordinates)) {
+    for (const polyCoords of feat.coordinates as unknown[]) {
+      if (Array.isArray(polyCoords) && polyCoords.length > 0) {
+        const ring = parseRing(polyCoords[0]);
+        if (ring.length >= 3) out.push(ring);
+      }
+    }
+  } else if (feat.type === 'Polygon' && Array.isArray(feat.coordinates) && feat.coordinates.length > 0) {
+    const ring = parseRing((feat.coordinates as unknown[])[0]);
+    if (ring.length >= 3) out.push(ring);
+  } else if (feat.type === 'GeometryCollection' && Array.isArray(feat.geometries)) {
+    for (const g of feat.geometries) {
+      if (g.type === 'Polygon' && Array.isArray(g.coordinates) && g.coordinates.length > 0) {
+        const ring = parseRing((g.coordinates as unknown[])[0]);
+        if (ring.length >= 3) out.push(ring);
+      }
+    }
+  }
+  return out;
+}
+
 /**
- * Прямой импорт карт из Watabou GeoJSON:
- * - Поддерживает Medieval Fantasy City Generator (`generator: "mfcg"`, например `feywall.json`)
- * - Поддерживает Village Generator (`generator: "vg"`, например `blood_lodge.json`)
- * Автоматически переводит координаты в клетки 5×5 фт, строит стены/башни/ворота, цитадель,
- * реку, море, пирсы, поля, рощи деревьев и наполняет КАЖДОЕ здание интерьером, комнатами,
- * дверьми, окнами и мебелью!
+ * Прямой импорт карт из Watabou GeoJSON (v9):
+ * - Читает здания, стены, замки, главные тракты, ПЛОЩАДИ (`plazas`/`squares`), парки (`greens`),
+ *   реки, море, пирсы, поля и деревья.
+ * - АВТОМАТИЧЕСКИ ВОССТАНАВЛИВАЕТ И МОСТИТ ВСЕ ВТОРОСТЕПЕННЫЕ УЛИЦЫ И ПЕРЕУЛКИ между домами
+ *   (через векторную морфологию кварталов), сохраняя при этом замкнутые внутренние дворы зелёными!
  */
 export function importWatabouGeoJSON(
   rawJson: string,
@@ -157,17 +243,14 @@ export function importWatabouGeoJSON(
   const genKind = values?.generator ?? 'mfcg';
   const isVillage = genKind === 'vg';
 
-  // --- 1. Считываем сырые геометрии ---
-  const rawBuildings: Polygon[] = [];
-  const bFeat = byId.get('buildings');
-  if (bFeat && bFeat.type === 'MultiPolygon' && Array.isArray(bFeat.coordinates)) {
-    for (const polyCoords of bFeat.coordinates as unknown[]) {
-      if (Array.isArray(polyCoords) && polyCoords.length > 0) {
-        const ring = parseRing(polyCoords[0]);
-        if (ring.length >= 3) rawBuildings.push(ring);
-      }
-    }
-  }
+  // --- 1. Считываем все геометрии из GeoJSON ---
+  const rawBuildings = parseMultiPolygonFeature(byId.get('buildings'));
+  const rawPlazas = [
+    ...parseMultiPolygonFeature(byId.get('plazas')),
+    ...parseMultiPolygonFeature(byId.get('squares')),
+  ];
+  const rawGreens = parseMultiPolygonFeature(byId.get('greens'));
+  const rawFields = parseMultiPolygonFeature(byId.get('fields'));
 
   const rawWalls: { poly: Polygon; width: number }[] = [];
   const wFeat = byId.get('walls');
@@ -221,17 +304,6 @@ export function importWatabouGeoJSON(
     }
   }
 
-  const rawFields: Polygon[] = [];
-  const fFeat = byId.get('fields');
-  if (fFeat && fFeat.type === 'MultiPolygon' && Array.isArray(fFeat.coordinates)) {
-    for (const polyCoords of fFeat.coordinates as unknown[]) {
-      if (Array.isArray(polyCoords) && polyCoords.length > 0) {
-        const ring = parseRing(polyCoords[0]);
-        if (ring.length >= 3) rawFields.push(ring);
-      }
-    }
-  }
-
   const rawTrees: Vec2[] = [];
   const tFeat = byId.get('trees');
   if (tFeat && tFeat.type === 'MultiPoint' && Array.isArray(tFeat.coordinates)) {
@@ -250,7 +322,7 @@ export function importWatabouGeoJSON(
     rawEarth = parseRing((eFeat.coordinates as unknown[])[0]);
   }
 
-  // --- 2. Вычисляем идеальный масштаб и рамку вокруг застройки (чтобы дома были 5–11 клеток D&D!) ---
+  // --- 2. Масштаб под 5×5 фт сетку ---
   const focusPts: Vec2[] = [];
   for (const b of rawBuildings) focusPts.push(...b);
   for (const w of rawWalls) focusPts.push(...w.poly);
@@ -273,7 +345,6 @@ export function importWatabouGeoJSON(
     if (p.y > maxY) maxY = p.y;
   }
 
-  // Подбираем масштаб так, чтобы медианная сторона дома была ~6.4 клеток (32 фута), а вся карта 130–260 клеток!
   const houseSizes: number[] = rawBuildings
     .map((b) => Math.sqrt(Math.max(1, polyArea(b))))
     .sort((a, b) => a - b);
@@ -324,7 +395,7 @@ export function importWatabouGeoJSON(
   const rng = new RNG(config.seed ^ 0x51a72b);
   const heightMap = generateHeightMap(config, rng.fork(11));
 
-  // --- 3. Стены города и цитадели (если есть) ---
+  // --- 3. Стены и цитадели ---
   let wallOutline: Polygon = [];
   let wallInnerPoly: Polygon = [];
   let wallOuterPoly: Polygon = [];
@@ -350,12 +421,13 @@ export function importWatabouGeoJSON(
     if (wallOuterPoly.length < 3) wallOuterPoly = wallOutline;
     config.wallThickness = mainWall.width;
   } else {
-    wallOutline = ensurePositiveWinding(rectPoly(pad * 0.6, pad * 0.6, gridWidth - pad * 1.2, gridHeight - pad * 1.2));
+    wallOutline = ensurePositiveWinding(
+      rectPoly(pad * 0.6, pad * 0.6, gridWidth - pad * 1.2, gridHeight - pad * 1.2)
+    );
     wallInnerPoly = wallOutline;
     wallOuterPoly = wallOutline;
   }
 
-  // Вторая замкнутая стена из Watabou (walls.geometries[1]) -> это Цитадель / Замок!
   for (let wi = 1; wi < sortedWalls.length; wi++) {
     const cw = sortedWalls[wi];
     const cOut = cw.poly;
@@ -412,7 +484,7 @@ export function importWatabouGeoJSON(
     });
   }
 
-  // --- 4. Дороги ---
+  // --- 4. Главные дороги + импорт площадей (`plazas`/`squares`) ---
   const roads: Road[] = [];
   const suburbRoads: Road[] = [];
   const roadNodes: RoadNode[] = [];
@@ -421,7 +493,7 @@ export function importWatabouGeoJSON(
   for (const r of rawRoads) {
     const pts = resamplePolyline(r.pts.map(tx), 1.4);
     if (pts.length < 2 || polylineLength(pts) < 1.5) continue;
-    const w = clamp(r.width * scaleFactor, isVillage ? 1.1 : 1.7, isVillage ? 2.2 : 3.6);
+    const w = clamp(r.width * scaleFactor, isVillage ? 1.1 : 1.85, isVillage ? 2.2 : 3.5);
     const tier: Road['tier'] = isVillage ? 'dirt' : 'main';
     const road: Road = {
       id: `w_road_${rSeq++}`,
@@ -443,7 +515,24 @@ export function importWatabouGeoJSON(
     );
   }
 
-  // Находим ворота на пересечениях главных дорог со стеной + ставим угловые башни!
+  const plazas: Plaza[] = [];
+  for (let i = 0; i < rawPlazas.length; i++) {
+    const poly = ensurePositiveWinding(cleanPoly(rawPlazas[i].map(tx), 0.14));
+    if (poly.length < 3 || polyArea(poly) < 16) continue;
+    const c = polyCentroid(poly);
+    const rad = Math.sqrt(polyArea(poly) / Math.PI);
+    plazas.push({
+      id: `w_plaza_${i}`,
+      center: c,
+      radius: rad,
+      shape: 'polygon',
+      polygon: poly,
+      centerpiece: i === 0 ? 'fountain' : 'market',
+      isMainCivic: i === 0,
+    });
+  }
+
+  // Находим ворота на пересечениях главных дорог со стеной + башни
   if (mainWall) {
     const tRad = clamp((values?.towerRadius ?? 7.6) * scaleFactor, 1.5, 2.7);
     const wEdges = polyEdges(wallOutline);
@@ -485,7 +574,7 @@ export function importWatabouGeoJSON(
     }
   }
 
-  // --- 5. Реки и море (вырезаем сушу `earth` из прямоугольника карты, чтобы получить реальную бухту/море!) ---
+  // --- 5. Море и реки ---
   let sea: SeaData | null = null;
   if (rawEarth.length >= 4 && !isVillage) {
     const earthWorld = ensurePositiveWinding(cleanPoly(rawEarth.map(tx), 0.15));
@@ -508,7 +597,6 @@ export function importWatabouGeoJSON(
       const ships: Ship[] = [];
       const sailColors = ['#ebe2cc', '#b83c32', '#355e8a', '#cfa036'];
 
-      // Превращаем `planks` возле моря в настоящие деревянные пирсы с лодками!
       for (const pl of rawPlanks) {
         const pts = pl.pts.map(tx);
         const pA = pts[0];
@@ -595,14 +683,13 @@ export function importWatabouGeoJSON(
         }
       }
 
-      // Мосты из `planks` над рекой + автоматические мосты там, где дороги пересекают реку
       for (const pl of rawPlanks) {
         const pts = pl.pts.map(tx);
         const pA = pts[0];
         const pB = pts[pts.length - 1];
         const pMid = mid(pA, pB);
         if (!waterPolys.some((wp) => pointInPoly(pMid, wp))) continue;
-        const len = dist(pA, pB) + 1.4;
+        const len = dist(pA, pB) + 1.6;
         const w = clamp(pl.width * scaleFactor * 1.15, 1.8, 3.6);
         const ang = angleOf(sub(pB, pA));
         riverBridges.push({
@@ -628,7 +715,7 @@ export function importWatabouGeoJSON(
             inWet = false;
             const c = mid(dense[sIdx], dense[i]);
             if (!riverBridges.some((br) => dist(br.center, c) < 4.5)) {
-              const len = dist(dense[sIdx], dense[i]) + 2.0;
+              const len = dist(dense[sIdx], dense[i]) + 2.2;
               const ang = angleOf(sub(dense[i], dense[sIdx]));
               riverBridges.push({
                 center: c,
@@ -660,16 +747,7 @@ export function importWatabouGeoJSON(
 
   const { unifiedWater, unifiedWaterBanks } = buildUnifiedWaterPolys([], 'none', river, sea);
 
-  // --- 6. Районы ---
-  const districts = generateDistricts(config, wallInnerPoly, [], gates, rng.fork(22), sea, citadels, river);
-  const allRoads = [...roads, ...suburbRoads];
-
-  // --- 7. Превращаем ВСЕ здания из Watabou в полноценные D&D-постройки с комнатами, дверьми и мебелью! ---
-  const buildings: Building[] = [];
-  const locationCounters = new Map<string, number>();
-  const roofRich = ['#9e4638', '#485b70', '#8f5236', '#566475', '#a6573c'];
-  const roofVillage = ['#8a6342', '#7d5b3e', '#6f5a46', '#966b47', '#5a6672'];
-
+  // --- 6. Подготавливаем здания и АВТОМАТИЧЕСКИ МОСТИМ ВСЕ ВТОРОСТЕПЕННЫЕ УЛИЦЫ И ПЕРЕУЛКИ! ---
   const worldBuildings = rawBuildings
     .map((poly) => ensurePositiveWinding(cleanPoly(poly.map(tx), 0.14)))
     .filter((poly) => {
@@ -679,9 +757,108 @@ export function importWatabouGeoJSON(
       return polyArea(poly) >= 8.0;
     });
 
-  // Самое крупное здание в деревне или центре делаем знаковым (Таверна / Храм / Ратуша)
-  const areasSorted = worldBuildings.map((p, idx) => ({ idx, area: polyArea(p) })).sort((a, b) => b.area - a.area);
-  const largestIndices = new Set(areasSorted.slice(0, Math.min(3, Math.ceil(worldBuildings.length * 0.04))).map((x) => x.idx));
+  const worldGreens = rawGreens
+    .map((g) => ensurePositiveWinding(cleanPoly(g.map(tx), 0.15)))
+    .filter((g) => g.length >= 3 && polyArea(g) > 10);
+
+  let alleyPaving: PolygonWithHoles[] = [];
+  const privateCourtyards: Polygon[] = [];
+  const streetProps: PropItem[] = [];
+
+  if (!isVillage && worldBuildings.length > 0) {
+    try {
+      // Шаг А: Склеиваем стоящие вплотную дома (offset -0.82) -> находим ЗАМКНУТЫЕ ПРИВАТНЫЕ ДВОРЫ (дыры внутри кварталов)!
+      const fusedBlocksPC = fastUnionPC(
+        worldBuildings
+          .map((fp) => offsetPoly(fp, -0.82))
+          .filter((p) => p.length >= 3)
+      );
+      const fusedBlocks = pcToPWHList(fusedBlocksPC);
+
+      for (const blk of fusedBlocks) {
+        for (const hole of blk.holes) {
+          const area = polyArea(hole);
+          if (area < 5 || area > 260) continue;
+          const hc = polyCentroid(hole);
+          // Если в дыре проходит главная дорога или площадь — это площадь, НЕ закрытый двор!
+          const touchesMain =
+            roads.some((r) => nearestOnPolyline(hc, r.points).dist < r.width * 0.5 + 1.4) ||
+            plazas.some((pl) => pointInPoly(hc, pl.polygon));
+          if (!touchesMain) {
+            privateCourtyards.push(hole);
+          }
+        }
+      }
+
+      // Шаг Б: Строим сплошную зону мощения всех улиц и переулков (радиус 3.35 кл. вокруг домов ->
+      // все улицы шириной до ~6.7 клеток между кварталами полностью сливаются в единую сеть мостовых,
+      // а большие парки и луга остаются зелёными!)
+      const streetEnvelopeInputs: Polygon[] = [
+        ...worldBuildings.map((fp) => offsetPoly(fp, -3.35)).filter((p) => p.length >= 3),
+        ...plazas.map((pl) => offsetPoly(pl.polygon, -0.8)).filter((p) => p.length >= 3),
+      ];
+      let streetPC = fastUnionPC(streetEnvelopeInputs);
+
+      // Шаг В: Вычитаем замкнутые зелёные дворы, парки Watabou (`greens`), цитадели и воду!
+      const subtractions: polygonClipping.MultiPolygon[] = [];
+      const cutPolys: Polygon[] = [
+        ...privateCourtyards,
+        ...worldGreens,
+        ...citadels.map((c) => c.outerPoly),
+        ...(sea ? [sea.waterPoly] : []),
+        ...(river ? [...river.waterPolys, ...river.bankPolys] : []),
+      ];
+      if (cutPolys.length > 0) {
+        subtractions.push(fastUnionPC(cutPolys));
+      }
+      if (subtractions.length > 0 && streetPC.length > 0) {
+        streetPC = polygonClipping.difference(streetPC, ...subtractions);
+      }
+
+      alleyPaving = pcToPWHList(streetPC);
+
+      // Оживляем замкнутые зелёные дворы кустами, колодцами и редкими деревьями!
+      for (const yard of privateCourtyards) {
+        const yArea = polyArea(yard);
+        const yc = polyCentroid(yard);
+        if (yArea > 26 && rng.chance(0.45)) {
+          streetProps.push({ kind: 'well', pos: yc, w: 1.45, h: 1.45, angle: 0 });
+        } else if (yArea > 16 && rng.chance(0.65)) {
+          const isTree = yArea > 32 && rng.chance(0.42);
+          const sz = isTree ? rng.range(1.8, 2.6) : rng.range(0.95, 1.45);
+          streetProps.push({ kind: isTree ? 'tree' : 'bush', pos: yc, w: sz, h: sz, angle: rng.range(0, Math.PI * 2) });
+        }
+      }
+    } catch {
+      alleyPaving = [];
+    }
+  }
+
+  // Декор на импортированных площадях (фонтан / рынок / лавочки)
+  for (const pl of plazas) {
+    if (pl.centerpiece === 'fountain') {
+      const sz = clamp(pl.radius * 0.45, 2.0, 3.8);
+      streetProps.push({ kind: 'fountain', pos: pl.center, w: sz, h: sz, angle: 0 });
+    } else {
+      streetProps.push({ kind: 'well', pos: pl.center, w: 1.8, h: 1.8, angle: 0 });
+    }
+  }
+
+  // --- 7. Районы и интерьеры каждого здания ---
+  const districts = generateDistricts(config, wallInnerPoly, plazas, gates, rng.fork(22), sea, citadels, river);
+  const allRoads = [...roads, ...suburbRoads];
+
+  const buildings: Building[] = [];
+  const locationCounters = new Map<string, number>();
+  const roofRich = ['#9e4638', '#485b70', '#8f5236', '#566475', '#a6573c'];
+  const roofVillage = ['#8a6342', '#7d5b3e', '#6f5a46', '#966b47', '#5a6672'];
+
+  const areasSorted = worldBuildings
+    .map((p, idx) => ({ idx, area: polyArea(p) }))
+    .sort((a, b) => b.area - a.area);
+  const largestIndices = new Set(
+    areasSorted.slice(0, Math.min(4, Math.ceil(worldBuildings.length * 0.03))).map((x) => x.idx)
+  );
 
   for (let i = 0; i < worldBuildings.length; i++) {
     const fp = worldBuildings[i];
@@ -691,7 +868,6 @@ export function importWatabouGeoJSON(
     const nextNum = (locationCounters.get(distObj.id) ?? 0) + 1;
     locationCounters.set(distObj.id, nextNum);
 
-    // Ищем фасадную стену (ближайшее ребро к дороге)
     const edges = polyEdges(fp);
     let frontEdge: Segment = edges[0];
     let bestRoadD = Infinity;
@@ -718,7 +894,12 @@ export function importWatabouGeoJSON(
       bType = 'castle';
       isLandmark = true;
     } else if (largestIndices.has(i)) {
-      bType = i === areasSorted[0]?.idx ? (isVillage ? 'tavern' : 'townhall') : rng.pick(['temple', 'tavern', 'manor']);
+      bType =
+        i === areasSorted[0]?.idx
+          ? isVillage
+            ? 'tavern'
+            : 'townhall'
+          : rng.pick(['temple', 'tavern', 'manor']);
       isLandmark = true;
     } else if (nearSea && area > 28 && rng.chance(0.48)) {
       bType = 'warehouse';
@@ -768,7 +949,7 @@ export function importWatabouGeoJSON(
     buildings.push(building);
   }
 
-  // --- 8. Поля и сросшиеся рощи деревьев ---
+  // --- 8. Поля и деревья ---
   const fields: FarmField[] = [];
   for (let i = 0; i < rawFields.length; i++) {
     const poly = ensurePositiveWinding(cleanPoly(rawFields[i].map(tx), 0.12));
@@ -791,7 +972,6 @@ export function importWatabouGeoJSON(
     });
   }
 
-  const streetProps: PropItem[] = [];
   for (const tp of rawTrees) {
     const pos = tx(tp);
     if (pos.x < 1 || pos.x > gridWidth - 1 || pos.y < 1 || pos.y > gridHeight - 1) continue;
@@ -802,7 +982,10 @@ export function importWatabouGeoJSON(
   const blocks: CityBlock[] = [];
   finalizeDistrictBounds(districts, blocks, buildings);
 
-  const pavedSurface = unionPolysWithHoles(roads.map((r) => r.polygon));
+  const pavedSurface = unionPolysWithHoles([
+    ...plazas.map((p) => p.polygon),
+    ...roads.map((r) => r.polygon),
+  ]);
 
   return {
     config,
@@ -825,11 +1008,12 @@ export function importWatabouGeoJSON(
     citadel: citadels[0] ?? null,
     citadels,
     fields,
-    plazas: [],
+    plazas,
     roadNodes,
     roads,
     suburbRoads,
     pavedSurface,
+    alleyPaving,
     districts,
     blocks,
     buildings,

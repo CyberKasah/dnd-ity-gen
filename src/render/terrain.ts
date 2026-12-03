@@ -1,5 +1,5 @@
 import { RNG } from '../core/rng';
-import { diffPolys, offsetPoly, pointInPoly, polyBounds } from '../core/poly';
+import { diffPolys, offsetPoly, pointInPoly, polyArea, polyBounds } from '../core/poly';
 import { add, angleOf, clamp, dist, norm, perp, scale, sub } from '../core/vec';
 import type {
   BoardwalkSegment,
@@ -7,6 +7,7 @@ import type {
   CitadelData,
   CityBlock,
   CityData,
+  CliffLedgeSpec,
   DryDockSlot,
   FarmField,
   HeightMapData,
@@ -15,10 +16,14 @@ import type {
   Plaza,
   Polygon,
   PolygonWithHoles,
+  RiverDepthField,
+  RiverRapidSpec,
   RiverRock,
   Road,
   SeaData,
   Ship,
+  Vec2,
+  WaterfallSpec,
 } from '../types';
 import type { TexturePack } from './textures';
 
@@ -595,6 +600,11 @@ function renderDryMoat(
   ctx.restore();
 }
 
+/**
+ * Реалистичные гранёные речные валуны (как на референсах BBEB и D&D батлмапах):
+ * - Глубокая подводная тень, многогранный камень с бликом и мхом;
+ * - Яркая дуга белой вспененной воды со стороны течения и расходящиеся струи за камнем!
+ */
 function renderRiverRocks(ctx: CanvasRenderingContext2D, rocks: RiverRock[]): void {
   for (const rk of rocks) {
     ctx.save();
@@ -603,45 +613,508 @@ function renderRiverRocks(ctx: CanvasRenderingContext2D, rocks: RiverRock[]): vo
     if (rk.inWater) {
       ctx.save();
       ctx.rotate(rk.flowAngle);
-      ctx.strokeStyle = 'rgba(232, 250, 255, 0.72)';
-      ctx.lineWidth = 0.14;
+
+      // Белое вспененное кольцо набегающей воды со стороны течения (-x = upstream)
+      ctx.strokeStyle = 'rgba(238, 252, 255, 0.86)';
+      ctx.lineWidth = Math.max(0.18, rk.rx * 0.22);
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.arc(-rk.rx * 0.15, 0, rk.rx * 1.15, Math.PI * 0.65, Math.PI * 1.35);
+      ctx.arc(-rk.rx * 0.08, 0, rk.rx * 1.18, Math.PI * 0.6, Math.PI * 1.4);
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(220, 246, 255, 0.45)';
-      ctx.lineWidth = 0.11;
+      // Вторая внешняя пенная дуга-всплеск
+      ctx.strokeStyle = 'rgba(218, 248, 255, 0.48)';
+      ctx.lineWidth = Math.max(0.14, rk.rx * 0.14);
       ctx.beginPath();
-      ctx.moveTo(rk.rx * 0.5, -rk.ry * 0.6);
-      ctx.quadraticCurveTo(rk.rx * 1.5, -rk.ry * 0.35, rk.rx * 2.2, -rk.ry * 0.1);
-      ctx.moveTo(rk.rx * 0.5, rk.ry * 0.6);
-      ctx.quadraticCurveTo(rk.rx * 1.5, rk.ry * 0.35, rk.rx * 2.2, rk.ry * 0.1);
+      ctx.arc(-rk.rx * 0.12, 0, rk.rx * 1.5, Math.PI * 0.72, Math.PI * 1.28);
+      ctx.stroke();
+
+      // Шлейф пены вниз по течению (+x)
+      ctx.strokeStyle = 'rgba(224, 248, 255, 0.45)';
+      ctx.lineWidth = 0.14;
+      ctx.beginPath();
+      ctx.moveTo(rk.rx * 0.4, -rk.ry * 0.75);
+      ctx.quadraticCurveTo(rk.rx * 1.6, -rk.ry * 0.45, rk.rx * 2.5, -rk.ry * 0.12);
+      ctx.moveTo(rk.rx * 0.4, rk.ry * 0.75);
+      ctx.quadraticCurveTo(rk.rx * 1.6, rk.ry * 0.45, rk.rx * 2.5, rk.ry * 0.12);
       ctx.stroke();
       ctx.restore();
     }
 
     ctx.rotate(rk.angle);
-    ctx.fillStyle = 'rgba(14, 34, 44, 0.35)';
-    ctx.beginPath();
-    ctx.ellipse(0.1, 0.12, rk.rx, rk.ry, 0, 0, Math.PI * 2);
+    // Гранёный 7-угольный контур валуна (не идеальный овал!)
+    const traceBoulder = (ox: number, oy: number, s: number) => {
+      const sides = 7;
+      ctx.beginPath();
+      for (let i = 0; i < sides; i++) {
+        const a = (i / sides) * Math.PI * 2;
+        const j = 0.88 + ((i * 37 + Math.round(rk.pos.x * 13)) % 10) * 0.025;
+        const px = ox + Math.cos(a) * rk.rx * s * j;
+        const py = oy + Math.sin(a) * rk.ry * s * j;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    };
+
+    // Подводная / береговая тень
+    traceBoulder(0.22, 0.28, 1.08);
+    ctx.fillStyle = rk.inWater ? 'rgba(8, 32, 46, 0.44)' : 'rgba(18, 26, 16, 0.36)';
     ctx.fill();
 
-    ctx.fillStyle = rk.inWater ? '#8c9492' : '#969084';
-    ctx.strokeStyle = '#2d3130';
-    ctx.lineWidth = 0.07;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, rk.rx, rk.ry, 0, 0, Math.PI * 2);
+    // Базовый камень
+    traceBoulder(0, 0, 1.0);
+    ctx.fillStyle = rk.inWater ? '#7d8784' : '#8a8579';
     ctx.fill();
+    ctx.strokeStyle = '#2b302e';
+    ctx.lineWidth = 0.09;
     ctx.stroke();
 
-    ctx.fillStyle = 'rgba(236, 234, 224, 0.42)';
-    ctx.beginPath();
-    ctx.ellipse(-rk.rx * 0.24, -rk.ry * 0.24, rk.rx * 0.48, rk.ry * 0.4, 0, 0, Math.PI * 2);
+    // Верхняя освещённая грань камня
+    traceBoulder(-rk.rx * 0.16, -rk.ry * 0.16, 0.62);
+    ctx.fillStyle = rk.inWater ? '#adb5b0' : '#b4ae9f';
     ctx.fill();
+
+    // Пятнышко мха на крупных камнях
+    if (rk.rx > 1.05) {
+      ctx.fillStyle = 'rgba(92, 134, 68, 0.48)';
+      ctx.beginPath();
+      ctx.ellipse(-rk.rx * 0.22, rk.ry * 0.12, rk.rx * 0.34, rk.ry * 0.24, 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     ctx.restore();
   }
+}
+
+/**
+ * Иллюстративный рендер скальных утёсов и террас (v21 — D&D battlemap стиль):
+ * - Автоматически разрывается строго в местах падения водопадов (вода льётся ЧЕРЕЗ уступ, а не под камень!);
+ * - Многослойная органическая скальная порода со штриховкой расщелин, тенью у подножия и мхом;
+ * - Живая неровная травяная бровка сверху (без плоской резиновой полоски!).
+ */
+function renderCliffLedges(
+  ctx: CanvasRenderingContext2D,
+  cliffs: CliffLedgeSpec[],
+  waterfalls: WaterfallSpec[],
+  shadowIntensity: number
+): void {
+  const isInsideWaterfallChute = (pt: Vec2): boolean => {
+    for (const wf of waterfalls) {
+      if (dist(pt, wf.pos) < wf.width * 0.44) return true;
+    }
+    return false;
+  };
+
+  for (const cl of cliffs) {
+    const pts = cl.points;
+    if (pts.length < 3) continue;
+    const h = cl.height;
+
+    // Разбиваем линию утёса на чистые сухие участки (вырезая проёмы прямо под водопадами!)
+    const runs: Vec2[][] = [];
+    let cur: Vec2[] = [];
+    for (const p of pts) {
+      if (isInsideWaterfallChute(p)) {
+        if (cur.length >= 2) runs.push(cur);
+        cur = [];
+      } else {
+        cur.push(p);
+      }
+    }
+    if (cur.length >= 2) runs.push(cur);
+
+    for (const run of runs) {
+      const m = run.length;
+      const botPts: Vec2[] = [];
+      const midPts: Vec2[] = [];
+      for (let i = 0; i < m; i++) {
+        const prev = run[Math.max(0, i - 1)];
+        const next = run[Math.min(m - 1, i + 1)];
+        const tang = norm(sub(next, prev));
+        const downN = scale(perp(tang), cl.downSide);
+        const endTaper = i === 0 || i === m - 1 ? 0.55 : 1.0;
+        const jag = 0.8 + 0.36 * Math.abs(Math.sin(i * 1.7 + run[0].x * 0.2));
+        const localH = h * endTaper * jag;
+        botPts.push(add(run[i], scale(downN, localH)));
+        midPts.push(add(run[i], scale(downN, localH * 0.48)));
+      }
+
+      ctx.save();
+
+      // 1. Мягкая многослойная тень у подножия скалы
+      if (shadowIntensity > 0.02) {
+        const shPts: Vec2[] = [];
+        for (let i = 0; i < m; i++) {
+          const prev = run[Math.max(0, i - 1)];
+          const next = run[Math.min(m - 1, i + 1)];
+          const downN = scale(perp(norm(sub(next, prev))), cl.downSide);
+          shPts.push(add(botPts[i], scale(downN, h * 0.72)));
+        }
+        ctx.beginPath();
+        for (let i = 0; i < m; i++) {
+          if (i === 0) ctx.moveTo(botPts[i].x, botPts[i].y);
+          else ctx.lineTo(botPts[i].x, botPts[i].y);
+        }
+        for (let i = m - 1; i >= 0; i--) ctx.lineTo(shPts[i].x, shPts[i].y);
+        ctx.closePath();
+        ctx.fillStyle = `rgba(14, 24, 16, ${(0.28 * shadowIntensity).toFixed(3)})`;
+        ctx.fill();
+      }
+
+      // 2. Единое тело скального откоса (тёпло-серый камень с плавным переходом в тень)
+      ctx.beginPath();
+      for (let i = 0; i < m; i++) {
+        if (i === 0) ctx.moveTo(run[i].x, run[i].y);
+        else ctx.lineTo(run[i].x, run[i].y);
+      }
+      for (let i = m - 1; i >= 0; i--) ctx.lineTo(botPts[i].x, botPts[i].y);
+      ctx.closePath();
+      ctx.fillStyle = '#736c5e';
+      ctx.fill();
+
+      // 3. Нижний затенённый ярус породы (создаёт ощущение объёмного рельефа, а не плоского прямоугольника!)
+      ctx.beginPath();
+      for (let i = 0; i < m; i++) {
+        if (i === 0) ctx.moveTo(midPts[i].x, midPts[i].y);
+        else ctx.lineTo(midPts[i].x, midPts[i].y);
+      }
+      for (let i = m - 1; i >= 0; i--) ctx.lineTo(botPts[i].x, botPts[i].y);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(38, 35, 30, 0.42)';
+      ctx.fill();
+
+      // 4. Освещённые каменные уступы в верхней части скалы
+      for (let i = 0; i < m - 1; i++) {
+        if ((i * 31) % 3 === 0) continue;
+        ctx.beginPath();
+        ctx.moveTo(run[i].x, run[i].y);
+        ctx.lineTo(run[i + 1].x, run[i + 1].y);
+        ctx.lineTo(midPts[i + 1].x, midPts[i + 1].y);
+        ctx.lineTo(midPts[i].x, midPts[i].y);
+        ctx.closePath();
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(176, 168, 148, 0.32)' : 'rgba(138, 130, 114, 0.22)';
+        ctx.fill();
+      }
+
+      // 5. Рисованная штриховка расщелин и скальных трещин вдоль склона
+      ctx.lineCap = 'round';
+      for (let i = 0; i < m - 1; i++) {
+        const subLines = 3;
+        for (let s = 0; s < subLines; s++) {
+          const frac = (s + 0.3) / subLines;
+          const topP = {
+            x: run[i].x + (run[i + 1].x - run[i].x) * frac,
+            y: run[i].y + (run[i + 1].y - run[i].y) * frac,
+          };
+          const botP = {
+            x: botPts[i].x + (botPts[i + 1].x - botPts[i].x) * frac,
+            y: botPts[i].y + (botPts[i + 1].y - botPts[i].y) * frac,
+          };
+          const midP = {
+            x: topP.x + (botP.x - topP.x) * (0.45 + ((i + s) % 3) * 0.12),
+            y: topP.y + (botP.y - topP.y) * (0.45 + ((i + s) % 3) * 0.12),
+          };
+          ctx.strokeStyle = s === 0 ? 'rgba(30, 27, 22, 0.62)' : 'rgba(38, 34, 28, 0.34)';
+          ctx.lineWidth = s === 0 ? 0.14 : 0.08;
+          ctx.beginPath();
+          ctx.moveTo(topP.x, topP.y);
+          ctx.lineTo(s === 0 ? botP.x : midP.x, s === 0 ? botP.y : midP.y);
+          ctx.stroke();
+        }
+      }
+
+      // 6. Рваная тёмная линия подножия + отдельные камни осыпи
+      ctx.strokeStyle = 'rgba(26, 23, 18, 0.64)';
+      ctx.lineWidth = 0.18;
+      ctx.beginPath();
+      for (let i = 0; i < m; i++) {
+        if (i === 0) ctx.moveTo(botPts[i].x, botPts[i].y);
+        else ctx.lineTo(botPts[i].x, botPts[i].y);
+      }
+      ctx.stroke();
+
+      // 7. Живая неровная нависающая травяная кромка сверху (без резинового бордюра!)
+      ctx.strokeStyle = 'rgba(38, 56, 28, 0.65)';
+      ctx.lineWidth = 0.42;
+      ctx.beginPath();
+      for (let i = 0; i < m; i++) {
+        if (i === 0) ctx.moveTo(run[i].x, run[i].y);
+        else ctx.lineTo(run[i].x, run[i].y);
+      }
+      ctx.stroke();
+
+      for (let i = 0; i < m - 1; i++) {
+        const mx = (run[i].x + run[i + 1].x) * 0.5;
+        const my = (run[i].y + run[i + 1].y) * 0.5;
+        const rMoss = 0.55 + ((i * 19) % 5) * 0.14;
+        ctx.fillStyle = i % 2 === 0 ? '#5f8541' : '#6d944c';
+        ctx.beginPath();
+        ctx.arc(mx, my, rMoss, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+  }
+}
+
+/**
+ * Чёткий векторный рендер ПРИРОДНОГО ВОДОПАДА (v22):
+ * - Изогнутый полукруглый каменный гребень уступа (БЕЗ прямоугольных белых коробок!);
+ * - Плавная полупрозрачная бирюзово-белая завеса с тонкими изогнутыми струями;
+ * - Естественные кружевные пенные дуги и мягкий ореол брызг, растворяющийся в заводи!
+ */
+function renderWaterfalls(
+  ctx: CanvasRenderingContext2D,
+  waterfalls: WaterfallSpec[]
+): void {
+  for (const wf of waterfalls) {
+    const ang = angleOf(wf.flowDir);
+    const hw = wf.width * 0.48;
+    const drop = wf.dropLen;
+
+    ctx.save();
+    ctx.translate(wf.pos.x, wf.pos.y);
+    ctx.rotate(ang);
+
+    // 1. Изогнутый подводный/мокрый каменный порог на гребне водопада (форма полумесяца)
+    ctx.strokeStyle = 'rgba(28, 46, 56, 0.56)';
+    ctx.lineWidth = 0.72;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-0.35, -hw * 0.96);
+    ctx.quadraticCurveTo(0.45, 0, -0.35, hw * 0.96);
+    ctx.stroke();
+
+    // 2. Полупрозрачная изогнутая бирюзово-светлая пелена падающей воды
+    const veilGrad = ctx.createLinearGradient(-0.3, 0, drop + 0.8, 0);
+    veilGrad.addColorStop(0.0, 'rgba(136, 224, 236, 0.72)');
+    veilGrad.addColorStop(0.32, 'rgba(202, 245, 252, 0.78)');
+    veilGrad.addColorStop(0.75, 'rgba(232, 251, 255, 0.62)');
+    veilGrad.addColorStop(1.0, 'rgba(232, 251, 255, 0.0)');
+    ctx.fillStyle = veilGrad;
+    ctx.beginPath();
+    ctx.moveTo(-0.25, -hw * 0.92);
+    ctx.quadraticCurveTo(0.45, 0, -0.25, hw * 0.92);
+    ctx.quadraticCurveTo(drop * 0.55, hw * 1.04, drop + 0.6, hw * 1.08);
+    ctx.quadraticCurveTo(drop + 1.2, 0, drop + 0.6, -hw * 1.08);
+    ctx.quadraticCurveTo(drop * 0.55, -hw * 1.04, -0.25, -hw * 0.92);
+    ctx.closePath();
+    ctx.fill();
+
+    // 3. Тонкие живые струи белой пены, повторяющие изгиб гребня
+    ctx.lineCap = 'round';
+    const strands = Math.max(8, Math.round(wf.width * 1.4));
+    for (let i = 0; i < strands; i++) {
+      const u = i / Math.max(1, strands - 1) - 0.5;
+      const archX = 0.35 * (1 - 4 * u * u);
+      const y0 = u * hw * 1.82;
+      const y1 = u * hw * 2.04;
+      const lenVar = 0.76 + ((i * 23) % 5) * 0.07;
+
+      const sGrad = ctx.createLinearGradient(archX, y0, archX + drop * lenVar, y1);
+      sGrad.addColorStop(0.0, 'rgba(248, 254, 255, 0.84)');
+      sGrad.addColorStop(0.55, 'rgba(208, 246, 252, 0.45)');
+      sGrad.addColorStop(1.0, 'rgba(240, 252, 255, 0.0)');
+      ctx.strokeStyle = sGrad;
+      ctx.lineWidth = i % 2 === 0 ? 0.22 : 0.13;
+      ctx.beginPath();
+      ctx.moveTo(archX, y0);
+      ctx.quadraticCurveTo(archX + drop * 0.5 * lenVar, (y0 + y1) * 0.5, archX + drop * lenVar, y1);
+      ctx.stroke();
+    }
+
+    // 4. Мягкая полупрозрачная пелена брызг у подножия водопада
+    const sprayGrad = ctx.createRadialGradient(drop + 0.2, 0, 0.2, drop + 0.2, 0, hw * 1.15);
+    sprayGrad.addColorStop(0.0, 'rgba(244, 253, 255, 0.56)');
+    sprayGrad.addColorStop(0.55, 'rgba(218, 248, 255, 0.28)');
+    sprayGrad.addColorStop(1.0, 'rgba(218, 248, 255, 0.0)');
+    ctx.fillStyle = sprayGrad;
+    ctx.beginPath();
+    ctx.ellipse(drop + 0.3, 0, drop * 0.58, hw * 1.12, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 5. Тонкие разорванные дужки пенной ряби по заводи
+    for (let ring = 1; ring <= 3; ring++) {
+      const rx = drop * 0.42 + ring * 1.35;
+      const ry = hw * (0.9 + ring * 0.26);
+      ctx.strokeStyle = `rgba(232, 252, 255, ${(0.44 - ring * 0.1).toFixed(2)})`;
+      ctx.lineWidth = Math.max(0.08, 0.17 - ring * 0.03);
+      const arcs: [number, number][] = [
+        [-0.4 * Math.PI, -0.16 * Math.PI],
+        [-0.06 * Math.PI, 0.12 * Math.PI],
+        [0.2 * Math.PI, 0.4 * Math.PI],
+      ];
+      for (const [a0, a1] of arcs) {
+        ctx.beginPath();
+        ctx.ellipse(drop + 0.25, 0, rx, ry, 0, a0, a1);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+}
+
+/** Белые речные пороги и перекаты (`rapids`) */
+function renderRiverRapids(ctx: CanvasRenderingContext2D, rapids: RiverRapidSpec[]): void {
+  for (const rp of rapids) {
+    const ang = angleOf(rp.flowDir);
+    const hw = rp.width * 0.45;
+    ctx.save();
+    ctx.translate(rp.pos.x, rp.pos.y);
+    ctx.rotate(ang);
+    ctx.lineCap = 'round';
+
+    for (let row = -1; row <= 1; row++) {
+      const rx = row * 1.45;
+      ctx.strokeStyle = row === 0 ? 'rgba(242, 253, 255, 0.78)' : 'rgba(224, 248, 255, 0.48)';
+      ctx.lineWidth = row === 0 ? 0.2 : 0.13;
+      ctx.beginPath();
+      const segs = 6;
+      for (let i = 0; i <= segs; i++) {
+        const u = i / segs - 0.5;
+        const y = u * hw * 2;
+        const x = rx + (i % 2 === 0 ? 0.35 : -0.35);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+/**
+ * ЖИВОПИСНЫЙ 2×-СУПЕРСЭМПЛИРОВАННЫЙ РЕНДЕР НЕПРЕРЫВНОГО ПОЛЯ ВОДЫ (`RiverDepthField`):
+ * - Билинейная интерполяция глубины -> идеально плавные органические берега без ступенек и острых игл!
+ * - Натуральный переход: мягкая травяная тень берега + редкие песчаные бухты -> кристальное бирюзовое
+ *   мелководье с просвечивающими песчаными отмелями -> насыщенная глубокая бирюза/индиго в фарватере!
+ * - Никаких жёстких чёрных обводок и одинаковых жёлтых полос по всей длине реки!
+ */
+function renderDepthFieldWater(
+  ctx: CanvasRenderingContext2D,
+  df: RiverDepthField,
+  W: number,
+  H: number
+): void {
+  const { cols, rows, cellSize: cs, depth, sandMask, shoalMask } = df;
+  const sub = 2; // 2× суперсэмплинг для кристальной чёткости береговой линии!
+  const iw = (cols - 1) * sub;
+  const ih = (rows - 1) * sub;
+
+  const off = document.createElement('canvas');
+  off.width = iw;
+  off.height = ih;
+  const g = off.getContext('2d')!;
+  const img = g.createImageData(iw, ih);
+  const data = img.data;
+
+  const sampleBilin = (arr: Float32Array, gx: number, gy: number): number => {
+    const x0 = Math.floor(gx);
+    const y0 = Math.floor(gy);
+    const x1 = Math.min(cols - 1, x0 + 1);
+    const y1 = Math.min(rows - 1, y0 + 1);
+    const tx = gx - x0;
+    const ty = gy - y0;
+    const v00 = arr[y0 * cols + x0];
+    const v10 = arr[y0 * cols + x1];
+    const v01 = arr[y1 * cols + x0];
+    const v11 = arr[y1 * cols + x1];
+    return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
+  };
+
+  for (let py = 0; py < ih; py++) {
+    const gy = (py + 0.5) / sub;
+    for (let px = 0; px < iw; px++) {
+      const gx = (px + 0.5) / sub;
+      const d = sampleBilin(depth, gx, gy);
+      if (d < -2.3) continue; // далеко на сухой траве
+
+      const pIdx = (py * iw + px) * 4;
+
+      if (d < 0) {
+        // БЕРЕГОВАЯ КРОМКА НА СУШЕ:
+        // Мягкая естественная тень обреза травы у воды + выборочные тёплые песчаные пляжи только в бухтах!
+        const sm = sampleBilin(sandMask, gx, gy);
+        const beachReach = sm > 0.52 ? (sm - 0.52) * 4.4 : 0;
+        if (beachReach > 0.25 && -d < beachReach) {
+          const tB = 1.0 - -d / beachReach;
+          const alpha = clamp(tB * tB * 0.88, 0, 0.88);
+          // Тёплый влажный речной песок (ближе к воде чуть темнее)
+          const wet = clamp(1.0 + d * 0.7, 0, 1);
+          data[pIdx] = Math.round(212 - wet * 32);
+          data[pIdx + 1] = Math.round(196 - wet * 30);
+          data[pIdx + 2] = Math.round(148 - wet * 28);
+          data[pIdx + 3] = Math.round(alpha * 255);
+        } else if (d > -0.75) {
+          // Мягкая естественная тень травяного берега у самой кромки воды (как на BBEB & Longdale!)
+          const tS = 1.0 + d / 0.75;
+          data[pIdx] = 28;
+          data[pIdx + 1] = 44;
+          data[pIdx + 2] = 32;
+          data[pIdx + 3] = Math.round(clamp(tS * tS * 115, 0, 115));
+        }
+        continue;
+      }
+
+      // ВНУТРИ ВОДЫ (`d >= 0`): плавная живописная батиметрия!
+      const sh = sampleBilin(shoalMask, gx, gy);
+      // Глубина 0..1 с мягкой нелинейной кривой
+      const depthNorm = clamp(1.0 - Math.exp(-d * 0.36), 0, 1);
+
+      // Просвечивающие сквозь мелководье тёплые песчаные отмели (shoals)
+      const shoalStrength = clamp((sh - 0.54) * 2.2, 0, 1) * Math.pow(1.0 - depthNorm, 1.5);
+
+      // Палитра: кристально-бирюзовая отмель (#76d4cf) -> чистая речная бирюза (#389eb5) -> глубокий сине-бирюзовый (#165b7d)
+      let rC: number;
+      let gC: number;
+      let bC: number;
+      if (depthNorm < 0.45) {
+        const t = depthNorm / 0.45;
+        rC = 118 + (56 - 118) * t;
+        gC = 212 + (158 - 212) * t;
+        bC = 207 + (181 - 207) * t;
+      } else {
+        const t = (depthNorm - 0.45) / 0.55;
+        rC = 56 + (20 - 56) * t;
+        gC = 158 + (88 - 158) * t;
+        bC = 181 + (122 - 181) * t;
+      }
+
+      // Подмешиваем просвечивающий тёплый песок на мелководье
+      if (shoalStrength > 0.01) {
+        rC = rC + (192 - rC) * shoalStrength * 0.65;
+        gC = gC + (204 - gC) * shoalStrength * 0.55;
+        bC = bC + (166 - bC) * shoalStrength * 0.5;
+      }
+
+      // Деликатная светлая пенка прямо на кромке берега (`d` от 0.08 до 0.42)
+      if (d > 0.06 && d < 0.44) {
+        const foam = Math.sin(((d - 0.06) / 0.38) * Math.PI) * 0.34;
+        rC = rC + (236 - rC) * foam;
+        gC = gC + (252 - gC) * foam;
+        bC = bC + (255 - bC) * foam;
+      }
+
+      // Мягкая полупрозрачная кромка воды на самом входе (`d = 0..0.28`) для идеального антиалиасинга!
+      const alpha = d < 0.28 ? clamp(0.45 + (d / 0.28) * 0.55, 0.45, 1.0) : 1.0;
+
+      data[pIdx] = Math.round(clamp(rC, 0, 255));
+      data[pIdx + 1] = Math.round(clamp(gC, 0, 255));
+      data[pIdx + 2] = Math.round(clamp(bC, 0, 255));
+      data[pIdx + 3] = Math.round(alpha * 255);
+    }
+  }
+
+  g.putImageData(img, 0, 0);
+  ctx.save();
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(off, 0, 0, (cols - 1) * cs, (rows - 1) * cs);
+  ctx.restore();
+  void W;
+  void H;
 }
 
 function renderHarborPiers(
@@ -1133,14 +1606,20 @@ function renderSeaDetails(
   ctx.setLineDash([]);
   ctx.restore();
 
-  // 2. Широкая каменная портовая набережная (вырезаем устье реки И чаши сухих доков!)
+  // 2. Широкая каменная портовая набережная (чисто вырезаем расширенную воронку устья И чаши сухих доков!)
   if (sea.quayPoly.length >= 3) {
     const quayClips: Polygon[] = [
-      ...(river ? river.waterPolys : []),
+      ...(river
+        ? river.waterPolys.map((wp) => {
+            const expanded = offsetPoly(wp, -0.35);
+            return expanded.length >= 3 ? expanded : wp;
+          })
+        : []),
       ...(sea.dryDocks ?? []).map((dd) => dd.basinPoly),
     ];
-    const quayPieces =
-      quayClips.length > 0 ? diffPolys([sea.quayPoly], quayClips) : [sea.quayPoly];
+    const quayPieces = (
+      quayClips.length > 0 ? diffPolys([sea.quayPoly], quayClips) : [sea.quayPoly]
+    ).filter((p) => p.length >= 3 && polyArea(p) >= 6.0);
 
     for (const piece of quayPieces) {
       if (piece.length < 3) continue;
@@ -1188,6 +1667,9 @@ function renderUnifiedWaterSystem(
   if (moatType === 'dry' && moatPoly.length > 0) {
     renderDryMoat(ctx, moatPoly, seed);
   }
+
+  // 100% ЧЁТКИЙ ВЕКТОРНЫЙ РЕНДЕР ВОДЫ (v22 — 0 «шакальности» и пикселизации на любом зуме!):
+  void renderDepthFieldWater;
 
   if (unifiedWater.length === 0) return;
 
@@ -1254,7 +1736,25 @@ function renderUnifiedWaterSystem(
   ctx.lineWidth = 0.4;
   ctx.stroke();
 
-  // Слой 4: глубокий фарватер рек с ПЛАВНЫМ растворением на подходе к морю (0 тёмных обрубков!)
+  // Слой 3.5: Чёткая векторная многослойная батиметрия из скалярного поля (`midWaterPolys` и `deepWaterPolys`)!
+  if (river?.midWaterPolys && river.midWaterPolys.length > 0) {
+    ctx.fillStyle = 'rgba(24, 102, 134, 0.42)';
+    for (const mp of river.midWaterPolys) {
+      if (mp.length < 3) continue;
+      tracePoly(ctx, mp);
+      ctx.fill();
+    }
+  }
+  if (river?.deepWaterPolys && river.deepWaterPolys.length > 0) {
+    ctx.fillStyle = 'rgba(12, 68, 100, 0.46)';
+    for (const dp of river.deepWaterPolys) {
+      if (dp.length < 3) continue;
+      tracePoly(ctx, dp);
+      ctx.fill();
+    }
+  }
+
+  // Слой 4: мягкие органические блики течения (только внутри воды, 0 тёмных обрубков!)
   if (river) {
     for (const br of river.branches) {
       if (br.centerline.length < 3) continue;
@@ -1268,19 +1768,19 @@ function renderUnifiedWaterSystem(
       const fadeLen = entersSea ? Math.min(8, Math.floor(landCL.length * 0.25)) : 0;
       const solidEnd = landCL.length - fadeLen;
 
-      // Основная часть фарватера
+      // Глубокий фарватер переменной ширины (следует реальной ширине русла `br.widths[i]`!)
       if (solidEnd >= 2) {
-        ctx.strokeStyle = 'rgba(14, 62, 92, 0.42)';
-        ctx.lineWidth = avgW * 0.42;
+        ctx.strokeStyle = 'rgba(14, 62, 92, 0.36)';
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
-        ctx.beginPath();
-        for (let i = 0; i < solidEnd; i++) {
-          const p = landCL[i];
-          if (i === 0) ctx.moveTo(p.x, p.y);
-          else ctx.lineTo(p.x, p.y);
+        for (let i = 1; i < solidEnd; i++) {
+          const localW = br.widths[i] ?? avgW;
+          ctx.lineWidth = Math.max(1.2, localW * 0.44);
+          ctx.beginPath();
+          ctx.moveTo(landCL[i - 1].x, landCL[i - 1].y);
+          ctx.lineTo(landCL[i].x, landCL[i].y);
+          ctx.stroke();
         }
-        ctx.stroke();
       }
 
       // Плавное затухание фарватера при входе в бухту
@@ -1299,35 +1799,45 @@ function renderUnifiedWaterSystem(
         }
       }
 
-      // Струи течения (заканчиваются чуть раньше выхода в море)
+      // Мягкие органические блики течения (0 «дорожных пунктиров»!)
       const streamEnd = Math.max(2, landCL.length - (entersSea ? 3 : 0));
-      ctx.strokeStyle = 'rgba(224, 250, 255, 0.34)';
-      ctx.lineWidth = 0.14;
-      ctx.setLineDash([1.7, 2.5]);
-      for (const frac of [-0.2, 0, 0.2]) {
+      ctx.strokeStyle = 'rgba(226, 250, 255, 0.20)';
+      ctx.lineWidth = 0.12;
+      ctx.lineCap = 'round';
+      for (let i = 2; i < streamEnd - 3; i += 4) {
+        const prev = landCL[Math.max(0, i - 1)];
+        const next = landCL[Math.min(landCL.length - 1, i + 2)];
+        const n = perp(norm(sub(next, prev)));
+        const localW = br.widths[i] ?? avgW;
+        const lane = ((i * 7) % 3 - 1) * 0.2;
+        const p1 = add(landCL[i], scale(n, localW * lane));
+        const p2 = add(landCL[i + 1], scale(n, localW * (lane + 0.03)));
+        const p3 = add(landCL[i + 2], scale(n, localW * lane));
         ctx.beginPath();
-        for (let i = 0; i < streamEnd; i++) {
-          const prev = landCL[Math.max(0, i - 1)];
-          const next = landCL[Math.min(landCL.length - 1, i + 1)];
-          const n = perp(norm(sub(next, prev)));
-          const localW = br.widths[i] ?? avgW;
-          const pt = add(landCL[i], scale(n, localW * frac));
-          if (i === 0) ctx.moveTo(pt.x, pt.y);
-          else ctx.lineTo(pt.x, pt.y);
-        }
+        ctx.moveTo(p1.x, p1.y);
+        ctx.quadraticCurveTo(p2.x, p2.y, p3.x, p3.y);
         ctx.stroke();
       }
-      ctx.setLineDash([]);
     }
 
-    for (const bar of river.sandbars) {
-      if (bar.length < 3) continue;
-      tracePoly(ctx, bar);
-      ctx.fillStyle = 'rgba(202, 186, 134, 0.72)';
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(176, 232, 236, 0.5)';
-      ctx.lineWidth = 0.35;
+    // Пойменные острова и песчаные осередки в v19 вырезаны напрямую в `unifiedWater` как округлые дыры:
+    // мелководье, пена, песчаные пляжи и живая трава внутри островов рисуются абсолютно бесшовно!
+
+    // Крутые внешние берега подмыва (cutbanks) на внешних радиусах поворотов
+    for (const cbLine of river.cutbanks ?? []) {
+      if (cbLine.length < 3) continue;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(28, 36, 28, 0.42)';
+      ctx.lineWidth = 0.55;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (let i = 0; i < cbLine.length; i++) {
+        if (i === 0) ctx.moveTo(cbLine[i].x, cbLine[i].y);
+        else ctx.lineTo(cbLine[i].x, cbLine[i].y);
+      }
       ctx.stroke();
+      ctx.restore();
     }
   }
 
@@ -1349,30 +1859,15 @@ function renderUnifiedWaterSystem(
 
   ctx.restore();
 
+  if (river?.rapids && river.rapids.length > 0) {
+    renderRiverRapids(ctx, river.rapids);
+  }
   if (river && river.rocks.length > 0) {
     renderRiverRocks(ctx, river.rocks);
   }
 
-  if (river) {
-    for (const isl of river.islandPolys) {
-      if (isl.length < 3) continue;
-      ctx.save();
-      tracePoly(ctx, isl);
-      ctx.fillStyle = '#baa97e';
-      ctx.fill();
-      ctx.strokeStyle = '#20383e';
-      ctx.lineWidth = 0.28;
-      ctx.stroke();
-
-      const innerLand = offsetPoly(isl, 0.65);
-      if (innerLand.length >= 3) {
-        tracePoly(ctx, innerLand);
-        ctx.fillStyle = '#688649';
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-  }
+  // Острова в v17 — это настоящие дыры (holes) в `unifiedWater`,
+  // поэтому живая трава, песчаный берег и кромка воды на острове рисуются бесшовно и естественно!
 
   if (sea) {
     renderSeaDetails(ctx, sea, river, W, H, textures, shadowIntensity);
@@ -1382,52 +1877,68 @@ function renderUnifiedWaterSystem(
 function renderBridges(
   ctx: CanvasRenderingContext2D,
   bridges: Bridge[],
-  shadowIntensity: number
+  shadowIntensity: number,
+  cobblePat: CanvasPattern | null = null
 ): void {
   for (const br of bridges) {
     const hl = br.length * 0.5;
     const hw = br.width * 0.5;
 
-    ctx.save();
-    ctx.translate(br.center.x, br.center.y);
-    ctx.rotate(br.angle);
-
+    // 1. Тень моста в локальных координатах
     if (shadowIntensity > 0.02) {
-      ctx.fillStyle = `rgba(10, 22, 30, ${0.46 * shadowIntensity})`;
-      ctx.fillRect(-hl + 0.35, -hw + 0.45, br.length, br.width);
+      ctx.save();
+      ctx.translate(br.center.x, br.center.y);
+      ctx.rotate(br.angle);
+      ctx.fillStyle = `rgba(10, 22, 30, ${0.44 * shadowIntensity})`;
+      ctx.fillRect(-hl + 0.32, -hw + 0.42, br.length, br.width);
+      ctx.restore();
     }
 
     if (br.style === 'stone') {
-      ctx.fillStyle = '#c8bfb0';
-      ctx.fillRect(-hl, -hw, br.length, br.width);
-
-      ctx.strokeStyle = 'rgba(66, 58, 48, 0.38)';
-      ctx.lineWidth = 0.07;
-      for (let x = -hl + 0.55; x < hl; x += 0.6) {
-        ctx.beginPath();
-        ctx.moveTo(x, -hw + 0.34);
-        ctx.lineTo(x, hw - 0.34);
-        ctx.stroke();
+      // 2. ЕДИНАЯ МИРОВАЯ БРУСЧАТКА на полотне моста (БЕЗ поворота паттерна — 100% совпадает с дорогой!)
+      if (br.polygon.length >= 3) {
+        ctx.save();
+        tracePoly(ctx, br.polygon);
+        ctx.fillStyle = cobblePat ?? '#bfb6a5';
+        ctx.fill();
+        ctx.restore();
+      } else {
+        ctx.save();
+        ctx.translate(br.center.x, br.center.y);
+        ctx.rotate(br.angle);
+        ctx.fillStyle = cobblePat ?? '#bfb6a5';
+        ctx.fillRect(-hl, -hw, br.length, br.width);
+        ctx.restore();
       }
 
-      const rail = 0.38;
-      ctx.fillStyle = '#948e84';
-      ctx.strokeStyle = '#1f1c19';
-      ctx.lineWidth = 0.09;
+      // 3. Каменные парапеты и тумбы строго по краям моста
+      ctx.save();
+      ctx.translate(br.center.x, br.center.y);
+      ctx.rotate(br.angle);
+
+      const rail = 0.34;
+      ctx.fillStyle = '#948d82';
+      ctx.strokeStyle = '#24201c';
+      ctx.lineWidth = 0.085;
       ctx.fillRect(-hl, -hw, br.length, rail);
       ctx.strokeRect(-hl, -hw, br.length, rail);
       ctx.fillRect(-hl, hw - rail, br.length, rail);
       ctx.strokeRect(-hl, hw - rail, br.length, rail);
 
-      const posts = [-hl + 0.28, 0, hl - 0.28];
-      ctx.fillStyle = '#b4aea2';
+      const posts = br.length > 9 ? [-hl + 0.26, 0, hl - 0.26] : [-hl + 0.26, hl - 0.26];
+      ctx.fillStyle = '#b4ada0';
       for (const px of posts) {
-        ctx.fillRect(px - 0.26, -hw - 0.08, 0.52, 0.52);
-        ctx.strokeRect(px - 0.26, -hw - 0.08, 0.52, 0.52);
-        ctx.fillRect(px - 0.26, hw - 0.44, 0.52, 0.52);
-        ctx.strokeRect(px - 0.26, hw - 0.44, 0.52, 0.52);
+        ctx.fillRect(px - 0.24, -hw - 0.07, 0.48, 0.48);
+        ctx.strokeRect(px - 0.24, -hw - 0.07, 0.48, 0.48);
+        ctx.fillRect(px - 0.24, hw - 0.41, 0.48, 0.48);
+        ctx.strokeRect(px - 0.24, hw - 0.41, 0.48, 0.48);
       }
+      ctx.restore();
     } else {
+      ctx.save();
+      ctx.translate(br.center.x, br.center.y);
+      ctx.rotate(br.angle);
+
       ctx.fillStyle = '#9c7042';
       ctx.fillRect(-hl, -hw, br.length, br.width);
 
@@ -1448,88 +1959,48 @@ function renderBridges(
       ctx.strokeRect(-hl, -hw, br.length, rail);
       ctx.fillRect(-hl, hw - rail, br.length, rail);
       ctx.strokeRect(-hl, hw - rail, br.length, rail);
+      ctx.restore();
     }
-
-    ctx.restore();
   }
 }
 
+/**
+ * Деликатные акценты поверх единой брусчатки (v24):
+ * - Больше НЕ рисует разноразмерные прямоугольники поверх проспектов и переулков —
+ *   везде используется ОДНА идеально одинаковая каменная брусчатка (`createUnifiedCobblePattern`)!
+ * - Оставляет лишь лёгкий мох у самых обочин и едва заметные колеи на главных трактах.
+ */
 function drawDirectionalRoadCobbles(
   ctx: CanvasRenderingContext2D,
   road: Road,
   detail: number,
   rng: RNG
 ): void {
-  if (road.points.length < 4 || detail < 0.25) return;
+  if (road.points.length < 4 || detail < 0.35) return;
 
   const isMain = road.tier === 'main';
-  const isAlley = road.tier === 'alley';
-  const stoneLen = isMain ? 0.52 : isAlley ? 0.44 : 0.48;
-  const stoneWid = isMain ? 0.32 : isAlley ? 0.27 : 0.3;
-  const stepAlong = stoneLen * (detail < 0.55 ? 1.45 : 1.12);
-  const acrossCount = Math.max(2, Math.floor((road.width - 0.45) / (stoneWid * 1.14)));
 
-  let rowIndex = 0;
-  let carry = 0;
-  const startIdx = 1;
-  const endIdx = road.points.length - 2;
-
-  for (let i = startIdx; i < endIdx; i++) {
-    const pA = road.points[i];
-    const pB = road.points[i + 1];
-    const segLen = dist(pA, pB);
-    if (segLen < 0.05) continue;
-
-    const tangent = norm(sub(pB, pA));
-    const normal = perp(tangent);
-    const ang = angleOf(tangent);
-
-    let d = carry;
-    while (d < segLen) {
-      const center = add(pA, scale(tangent, d));
-      const stagger = (rowIndex % 2) * stoneWid * 0.5;
-      const totalSpan = acrossCount * stoneWid * 1.1;
-      const startOff = -totalSpan * 0.5 + stoneWid * 0.5 + stagger;
-
-      for (let col = 0; col < acrossCount; col++) {
-        if (isAlley && rng.chance(0.3)) continue;
-        const lateral = startOff + col * stoneWid * 1.1;
-        if (Math.abs(lateral) > road.width * 0.43) continue;
-
-        const pt = add(center, scale(normal, lateral));
-        const shade = rng.int(-14, 15);
-        const base = isMain ? 196 : isAlley ? 168 : 186;
-        const alpha = isAlley ? 0.48 : 0.65;
-
-        ctx.save();
-        ctx.translate(pt.x, pt.y);
-        ctx.rotate(ang);
-        ctx.fillStyle = `rgba(${base + shade}, ${base - 6 + shade}, ${base - 18 + shade}, ${alpha})`;
-        ctx.beginPath();
-        ctx.roundRect(-stoneLen * 0.44, -stoneWid * 0.42, stoneLen * 0.88, stoneWid * 0.84, 0.06);
-        ctx.fill();
-        ctx.restore();
-      }
-
-      if (detail > 0.5 && rng.chance(0.18)) {
-        const side = rng.chance(0.5) ? 1 : -1;
-        const mossPt = add(center, scale(normal, side * (road.width * 0.46)));
-        ctx.fillStyle = 'rgba(84, 130, 56, 0.52)';
-        ctx.beginPath();
-        ctx.arc(mossPt.x, mossPt.y, rng.range(0.13, 0.26), 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      d += stepAlong;
-      rowIndex++;
+  if (detail > 0.5) {
+    for (let i = 1; i < road.points.length - 2; i += 2) {
+      if (!rng.chance(0.16)) continue;
+      const pA = road.points[i];
+      const pB = road.points[i + 1];
+      const segLen = dist(pA, pB);
+      if (segLen < 0.2) continue;
+      const normal = perp(norm(sub(pB, pA)));
+      const side = rng.chance(0.5) ? 1 : -1;
+      const mossPt = add(pA, scale(normal, side * (road.width * 0.46)));
+      ctx.fillStyle = 'rgba(84, 130, 56, 0.42)';
+      ctx.beginPath();
+      ctx.arc(mossPt.x, mossPt.y, rng.range(0.12, 0.22), 0, Math.PI * 2);
+      ctx.fill();
     }
-    carry = d - segLen;
   }
 
-  if (isMain && detail > 0.35) {
-    ctx.strokeStyle = 'rgba(72, 62, 48, 0.14)';
-    ctx.lineWidth = 0.22;
-    for (const offset of [-0.65, 0.65]) {
+  if (isMain && detail > 0.45) {
+    ctx.strokeStyle = 'rgba(72, 62, 48, 0.11)';
+    ctx.lineWidth = 0.2;
+    for (const offset of [-0.62, 0.62]) {
       ctx.beginPath();
       for (let i = 0; i < road.points.length; i++) {
         const prev = road.points[Math.max(0, i - 1)];
@@ -1676,92 +2147,147 @@ function renderCitadelCourtyard(
   ctx.restore();
 }
 
+/**
+ * ЕДИНЫЙ БЕСШОВНЫЙ РЕНДЕР ВСЕХ КАМЕННЫХ ДОРОГ, ПЕРЕУЛКОВ И ПЛОЩАДЕЙ (v11):
+ * - Главные проспекты, второстепенные улицы, площади и 1-клеточные переулки между домами (`alleyPaving`)
+ *   рисуются ЕДИНЫМИ слоями (земляная обочина -> внешний бордюр -> ОДНА гармоничная каменная кладка)!
+ * - Главные тракты больше НИКОГДА не режут переулки тёмными бордюрами и не перебивают их контрастным цветом!
+ */
+/**
+ * Трассирует замкнутый полигон со СГЛАЖЕННЫМИ (скруглёнными) углами (fillet-радиус):
+ * превращает все резкие 90° и острые углы перекрёстков в плавные живые закругления, как на реальных улицах!
+ */
+function traceRoundedPolySubpath(
+  ctx: CanvasRenderingContext2D,
+  poly: Polygon,
+  filletR = 1.15
+): void {
+  const n = poly.length;
+  if (n < 3) return;
+
+  let started = false;
+  for (let i = 0; i < n; i++) {
+    const prev = poly[(i - 1 + n) % n];
+    const curr = poly[i];
+    const next = poly[(i + 1) % n];
+
+    const d1 = dist(prev, curr);
+    const d2 = dist(curr, next);
+    if (d1 < 1e-4 || d2 < 1e-4) continue;
+
+    const r = Math.min(filletR, d1 * 0.42, d2 * 0.42);
+    const u1 = scale(norm(sub(prev, curr)), r);
+    const u2 = scale(norm(sub(next, curr)), r);
+    const pIn = add(curr, u1);
+    const pOut = add(curr, u2);
+
+    if (!started) {
+      ctx.moveTo(pIn.x, pIn.y);
+      started = true;
+    } else {
+      ctx.lineTo(pIn.x, pIn.y);
+    }
+    ctx.quadraticCurveTo(curr.x, curr.y, pOut.x, pOut.y);
+  }
+  if (started) ctx.closePath();
+}
+
 function renderSeamlessPavedNetwork(
   ctx: CanvasRenderingContext2D,
   city: CityData,
-  rng: RNG
+  rng: RNG,
+  unifiedPat: CanvasPattern | null
 ): void {
-  const { cobbleDetail, seed } = city.config;
+  const { cobbleDetail } = city.config;
   const orderedRoads = [
     ...city.roads.filter((r) => r.tier === 'alley'),
     ...city.roads.filter((r) => r.tier === 'street'),
     ...city.roads.filter((r) => r.tier === 'main'),
   ];
-  const junctions = city.roadNodes.filter((n) => n.kind === 'junction');
+  const alleys = city.alleyPaving ?? [];
+  const paved = city.pavedSurface ?? [];
+
+  const traceAlleysPath = () => {
+    ctx.beginPath();
+    for (const pwh of alleys) {
+      traceRoundedPolySubpath(ctx, pwh.outer, 0.85);
+      for (const h of pwh.holes) {
+        if (polyArea(h) >= 4.5) traceRoundedPolySubpath(ctx, h, 0.95);
+      }
+    }
+  };
+
+  // Единый скруглённый контур ВСЕХ дорог и площадей (0 полукруглых «укусов» и 0 острых углов!)
+  const traceUnifiedPavedPath = () => {
+    ctx.beginPath();
+    for (const pwh of paved) {
+      traceRoundedPolySubpath(ctx, pwh.outer, 1.05);
+      for (const h of pwh.holes) {
+        // Микроскопические треугольные обрезки травы (< 5.2 кл.²) автоматически замащиваются!
+        if (polyArea(h) >= 5.2) {
+          traceRoundedPolySubpath(ctx, h, 1.25);
+        }
+      }
+    }
+  };
 
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  // Мягкая вытоптанная обочина вдоль дорог (создаёт естественный переход к траве в открытых городах!)
-  const vergeColor = 'rgba(116, 102, 72, 0.36)';
+  // --- ПРОХОД 1: Мягкая вытоптанная обочина по наружному краю всей скруглённой сети ---
+  const vergeColor = 'rgba(104, 92, 66, 0.34)';
   ctx.strokeStyle = vergeColor;
-  ctx.fillStyle = vergeColor;
-  for (const r of orderedRoads) {
-    traceRoadLine(ctx, r);
-    ctx.lineWidth = r.width + 1.5;
+  if (alleys.length > 0) {
+    traceAlleysPath();
+    ctx.lineWidth = 1.0;
+    ctx.stroke();
+  }
+  if (paved.length > 0) {
+    traceUnifiedPavedPath();
+    ctx.lineWidth = 1.1;
     ctx.stroke();
   }
 
-  const shoulderColor = 'rgba(66, 56, 40, 0.42)';
-  ctx.strokeStyle = shoulderColor;
-  ctx.fillStyle = shoulderColor;
-  for (const r of orderedRoads) {
-    traceRoadLine(ctx, r);
-    ctx.lineWidth = r.width + 0.78;
-    ctx.stroke();
-  }
-  for (const n of junctions) {
-    ctx.beginPath();
-    ctx.arc(n.pos.x, n.pos.y, n.radius + 0.39, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  for (const pl of city.plazas) {
-    tracePoly(ctx, pl.polygon);
-    ctx.lineWidth = 0.78;
-    ctx.stroke();
-    ctx.fill();
-  }
-
-  const kerbColor = '#40382e';
+  // --- ПРОХОД 2: Тонкий аккуратный каменный бордюр по внешнему периметру (0 швов внутри перекрёстков!) ---
+  const kerbColor = '#463f35';
   ctx.strokeStyle = kerbColor;
-  ctx.fillStyle = kerbColor;
-  for (const r of orderedRoads) {
-    traceRoadLine(ctx, r);
-    ctx.lineWidth = r.width + 0.24;
+  if (alleys.length > 0) {
+    traceAlleysPath();
+    ctx.lineWidth = 0.28;
     ctx.stroke();
   }
-  for (const n of junctions) {
-    ctx.beginPath();
-    ctx.arc(n.pos.x, n.pos.y, n.radius + 0.12, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  for (const pl of city.plazas) {
-    tracePoly(ctx, pl.polygon);
-    ctx.lineWidth = 0.24;
+  if (paved.length > 0) {
+    traceUnifiedPavedPath();
+    ctx.lineWidth = 0.26;
     ctx.stroke();
-    ctx.fill();
   }
 
-  const unifiedPat = createUnifiedCobblePattern(ctx, seed, cobbleDetail);
+  // --- ПРОХОД 3: ОДНА ЕДИНАЯ ГАРМОНИЧНАЯ БРУСЧАТКА (заливка скруглённого полигона без кружочков-заплаток!) ---
   const fillStyle = unifiedPat ?? '#bfb6a5';
-  ctx.strokeStyle = fillStyle;
   ctx.fillStyle = fillStyle;
-  for (const r of orderedRoads) {
-    traceRoadLine(ctx, r);
-    ctx.lineWidth = r.width;
-    ctx.stroke();
+  if (alleys.length > 0) {
+    traceAlleysPath();
+    ctx.fill('evenodd');
   }
-  for (const n of junctions) {
-    ctx.beginPath();
-    ctx.arc(n.pos.x, n.pos.y, n.radius, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  for (const pl of city.plazas) {
-    tracePoly(ctx, pl.polygon);
-    ctx.fill();
+  if (paved.length > 0) {
+    traceUnifiedPavedPath();
+    ctx.fill('evenodd');
+  } else {
+    // Fallback если pavedSurface пуст
+    ctx.strokeStyle = fillStyle;
+    for (const r of orderedRoads) {
+      traceRoadLine(ctx, r);
+      ctx.lineWidth = r.width;
+      ctx.stroke();
+    }
+    for (const pl of city.plazas) {
+      tracePoly(ctx, pl.polygon);
+      ctx.fill();
+    }
   }
 
+  // --- ПРОХОД 4: Деликатная направленная кладка и акценты площадей ---
   for (const r of orderedRoads) {
     drawDirectionalRoadCobbles(ctx, r, cobbleDetail, rng.fork(r.points.length * 31 + 7));
   }
@@ -1775,15 +2301,22 @@ function renderSeamlessPavedNetwork(
 function renderRoadsOverLandAndIslands(
   ctx: CanvasRenderingContext2D,
   city: CityData,
-  rng: RNG
+  rng: RNG,
+  unifiedPat: CanvasPattern | null
 ): void {
   const { gridWidth: W, gridHeight: H, moatType } = city.config;
   const hasDryMoat = moatType === 'dry' && city.moatPoly.length > 0;
   const hasWater = city.unifiedWater.length > 0;
 
+  // Объединяем просёлочные выездные дороги из `city.roads` (tier === 'dirt') и `city.suburbRoads`
+  const allDirtRoads = [
+    ...city.roads.filter((r) => r.tier === 'dirt'),
+    ...city.suburbRoads,
+  ];
+
   if (!hasDryMoat && !hasWater) {
-    renderSuburbDirtRoads(ctx, city.suburbRoads, Boolean(city.isVillageStyle));
-    renderSeamlessPavedNetwork(ctx, city, rng);
+    renderSuburbDirtRoads(ctx, allDirtRoads, Boolean(city.isVillageStyle));
+    renderSeamlessPavedNetwork(ctx, city, rng, unifiedPat);
     return;
   }
 
@@ -1803,8 +2336,8 @@ function renderRoadsOverLandAndIslands(
   }
 
   ctx.clip('evenodd');
-  renderSuburbDirtRoads(ctx, city.suburbRoads, Boolean(city.isVillageStyle));
-  renderSeamlessPavedNetwork(ctx, city, rng);
+  renderSuburbDirtRoads(ctx, allDirtRoads, Boolean(city.isVillageStyle));
+  renderSeamlessPavedNetwork(ctx, city, rng, unifiedPat);
   ctx.restore();
 }
 
@@ -1839,21 +2372,10 @@ export function renderTerrain(
   // 3. Гласисы равелинов
   renderRavelinGlacis(ctx, city.outerDefense);
 
-  // 4. Внутренний вытоптанный травянисто-земляной грунт — ТОЛЬКО внутри обнесённого стенами города!
-  if (isWalled && city.wallInnerPoly.length >= 3) {
-    tracePoly(ctx, city.wallInnerPoly);
-    ctx.fillStyle = createUrbanGroundPattern(ctx, seed) ?? textures.courtyard ?? '#738258';
-    ctx.fill();
-  }
-
-  // 5. Тёплая прибрежная земля портового района (под склады и доки)
-  if (city.sea && city.sea.harborZonePoly.length >= 3) {
-    ctx.save();
-    tracePoly(ctx, city.sea.harborZonePoly);
-    ctx.fillStyle = 'rgba(138, 126, 94, 0.42)';
-    ctx.fill();
-    ctx.restore();
-  }
+  // 4. Единый чистый живой цвет травы по всей карте (и со стенами, и без стен, и у порта —
+  //    никаких мутных жёлтых овалов и прямоугольных пятен на газоне!)
+  void isWalled;
+  void createUrbanGroundPattern;
 
   // 6. Реальная 3D-светотень холмов и склонов + топографические изолинии!
   renderElevationRelief(ctx, city.heightMap, hillStrength, showContours, isVillage);
@@ -1866,13 +2388,35 @@ export function renderTerrain(
   // 8. Тропинки, огороды и заборы дворов
   drawCourtyardDetails(ctx, city.blocks);
 
-  // 9. Единая многослойная водная система (море + гавань + река + водный ров)
+  // 9. Единая многослойная водная система (живописное поле реки / море + гавань + водный ров)
   renderUnifiedWaterSystem(ctx, city, textures);
 
-  // 10. Улицы и грунтовые тропы
-  renderRoadsOverLandAndIslands(ctx, city, rng);
+  // 9.5. Скальные утёсы/террасы + каскадные водопады поверх скал и порогов!
+  if (city.river?.cliffs && city.river.cliffs.length > 0) {
+    renderCliffLedges(ctx, city.river.cliffs, city.river.waterfalls ?? [], shadowIntensity);
+  }
+  if (city.river?.waterfalls && city.river.waterfalls.length > 0) {
+    renderWaterfalls(ctx, city.river.waterfalls);
+  }
 
-  // 11. Мосты поверх воды
-  renderBridges(ctx, city.moatBridges, shadowIntensity);
-  renderBridges(ctx, city.riverBridges, shadowIntensity);
+  // 10. Единая бесшовная каменная сеть (проспекты + улицы + переулки + просёлки)
+  const unifiedRoadPat = createUnifiedCobblePattern(ctx, seed, city.config.cobbleDetail);
+  renderRoadsOverLandAndIslands(ctx, city, rng, unifiedRoadPat);
+
+  // 11. Мосты поверх воды (с той же брусчаткой, что и дороги — 100% единый вид!)
+  renderBridges(ctx, city.moatBridges, shadowIntensity, unifiedRoadPat);
+  renderBridges(ctx, city.riverBridges, shadowIntensity, unifiedRoadPat);
+
+  // 12. Отдельные портовые мосты через устье (не зависят от городских мостов)
+  if (
+    city.config.portBridgesEnabled !== false &&
+    city.portBridges &&
+    city.portBridges.length > 0
+  ) {
+    const styledPortBridges = city.portBridges.map((br) => ({
+      ...br,
+      style: city.config.portBridgeStyle ?? br.style,
+    }));
+    renderBridges(ctx, styledPortBridges, shadowIntensity, unifiedRoadPat);
+  }
 }

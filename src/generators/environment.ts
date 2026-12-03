@@ -1,5 +1,6 @@
 import polygonClipping from 'polygon-clipping';
 import { createNoise2D } from 'simplex-noise';
+import { applyCliffsAndValleyToHeightMap, generateNaturalRiver } from './river_field';
 import { RNG } from '../core/rng';
 import {
   cleanPoly,
@@ -14,7 +15,6 @@ import {
   polyEdges,
   polyPerimeter,
   rectPoly,
-  unionPolys,
 } from '../core/poly';
 import {
   nearestOnPolyline,
@@ -32,7 +32,6 @@ import {
   perp,
   rotate,
   scale,
-  segmentIntersection,
   sub,
 } from '../core/vec';
 import type {
@@ -41,14 +40,13 @@ import type {
   DryDockSlot,
   FarmField,
   Gate,
+  HeightMapData,
   MoatType,
   OuterDefenseData,
   Pier,
   Polygon,
   PolygonWithHoles,
-  RiverBranch,
   RiverData,
-  RiverRock,
   Road,
   SeaData,
   Segment,
@@ -155,35 +153,35 @@ export function generateSea(
   const noise = createNoise2D(() => rng.next());
   const wb = polyBounds(wallOuterPoly);
 
-  const harborDepth = clamp(Math.min(W, H) * 0.145, 16, 24);
+  const harborDepth = clamp(Math.min(W, H) * 0.17, 19, 28);
   const coastPts: Vec2[] = [];
   const steps = 52;
 
   if (side === 'south' || side === 'north') {
     const isSouth = side === 'south';
     const baseLineY = isSouth
-      ? clamp(wb.maxY + harborDepth, H * 0.78, H * 0.87)
-      : clamp(wb.minY - harborDepth, H * 0.13, H * 0.22);
+      ? clamp(wb.maxY + harborDepth, H * 0.84, H * 0.9)
+      : clamp(wb.minY - harborDepth, H * 0.1, H * 0.16);
 
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       const x = lerpNum(-6, W + 6, t);
-      const harborBay = Math.sin(t * Math.PI) * 3.0;
-      const n = noise(x * 0.018, 4.1) * 3.2 + noise(x * 0.05, 1.3) * 1.0;
+      const harborBay = Math.sin(t * Math.PI) * 2.2;
+      const n = noise(x * 0.016, 4.1) * 2.2 + noise(x * 0.045, 1.3) * 0.7;
       const y = isSouth ? baseLineY - harborBay + n : baseLineY + harborBay + n;
       coastPts.push({ x, y: clamp(y, 12, H - 12) });
     }
   } else {
     const isEast = side === 'east';
     const baseLineX = isEast
-      ? clamp(wb.maxX + harborDepth, W * 0.78, W * 0.87)
-      : clamp(wb.minX - harborDepth, W * 0.13, W * 0.22);
+      ? clamp(wb.maxX + harborDepth, W * 0.84, W * 0.9)
+      : clamp(wb.minX - harborDepth, W * 0.1, W * 0.16);
 
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       const y = lerpNum(-6, H + 6, t);
-      const harborBay = Math.sin(t * Math.PI) * 3.0;
-      const n = noise(4.1, y * 0.018) * 3.2 + noise(1.3, y * 0.05) * 1.0;
+      const harborBay = Math.sin(t * Math.PI) * 2.2;
+      const n = noise(4.1, y * 0.016) * 2.2 + noise(1.3, y * 0.045) * 0.7;
       const x = isEast ? baseLineX - harborBay + n : baseLineX + harborBay + n;
       coastPts.push({ x: clamp(x, 12, W - 12), y });
     }
@@ -286,15 +284,25 @@ export function populateSeaHarbor(
   const qEndIdx = Math.ceil(sea.coastLine.length * 0.86);
   const quaySpan = sea.coastLine.slice(qStartIdx, qEndIdx + 1);
 
-  const isNearRiver = (pt: Vec2, pad = 5.5): boolean => {
+  const expandedRiverWater = river
+    ? river.waterPolys
+        .map((wp) => offsetPoly(wp, -4.2))
+        .filter((p) => p.length >= 3)
+    : [];
+
+  const isNearRiver = (pt: Vec2, pad = 5.8): boolean => {
     if (!river) return false;
     for (const wp of river.waterPolys) {
       if (pointInPoly(pt, wp)) return true;
+    }
+    for (const ewp of expandedRiverWater) {
+      if (pointInPoly(pt, ewp)) return true;
     }
     for (const bp of river.bankPolys) {
       if (pointInPoly(pt, bp)) return true;
     }
     for (const br of river.branches) {
+      if (br.centerline.length < 2) continue;
       const hit = nearestOnPolyline(pt, br.centerline);
       const maxW = Math.max(...br.widths, config.riverWidth);
       if (hit.dist < maxW * 0.5 + pad) return true;
@@ -429,9 +437,9 @@ export function populateSeaHarbor(
   for (const idx of dryCoastIndices) {
     if (dryDocks.length >= 2) break;
     const coastPt = quaySpan[idx];
-    const dockLen = 8.4;
-    const dockWid = 4.4;
-    const slipCenter = add(coastPt, scale(seaIn, dockLen * 0.44));
+    const dockLen = 6.6;
+    const dockWid = 4.2;
+    const slipCenter = add(coastPt, scale(seaIn, dockLen * 0.46));
 
     if (!pointInPoly(slipCenter, sea.quayPoly)) continue;
     if (isNearRiver(slipCenter, 7.5) || isNearRiver(coastPt, 7.2)) continue;
@@ -612,6 +620,7 @@ export function buildUnifiedWaterPolys(
   }
 
   if (river) {
+    // Используем готовые waterPolys (уже включают рукава + плавные обводные расширения вокруг островов!)
     for (const wp of river.waterPolys) {
       if (wp.length >= 3) waterParts.push(toPC(wp));
     }
@@ -636,12 +645,28 @@ export function buildUnifiedWaterPolys(
         waterParts.length === 1
           ? [waterParts[0]]
           : polygonClipping.union(waterParts[0], ...waterParts.slice(1));
-      if (river && river.islandPolys.length > 0) {
-        const islPC = river.islandPolys.filter((p) => p.length >= 3).map(toPC);
-        if (islPC.length > 0) {
-          merged = polygonClipping.difference(merged, ...islPC);
+
+      // Вычитаем ВСЕ плавные округлые острова (пойменные `islandPolys` и песчаные `midstreamBars`)
+      // напрямую из воды -> идеальные округлые берега без единого острого шипа!
+      if (river) {
+        // Двойная страховка: остров всегда компактнее 38% карты и строго вырезается из водного зеркала
+        const allCarveIslands: PCPoly[] = [
+          ...river.islandPolys,
+          ...(river.midstreamBars ?? []),
+        ]
+          .filter((p) => {
+            if (p.length < 3) return false;
+            const a = polyArea(p);
+            return a > 4.0 && a < 14000;
+          })
+          .map(toPC)
+          .filter((p) => p.length > 0);
+
+        if (allCarveIslands.length > 0) {
+          merged = polygonClipping.difference(merged, ...allCarveIslands);
         }
       }
+
       unifiedWater = pcToPWHList(merged);
     }
   } catch {
@@ -654,10 +679,28 @@ export function buildUnifiedWaterPolys(
 
   try {
     if (bankParts.length > 0) {
-      const mergedB =
+      let mergedB =
         bankParts.length === 1
           ? [bankParts[0]]
           : polygonClipping.union(bankParts[0], ...bankParts.slice(1));
+
+      // Из песчаной подложки берегов вырезаем ЗЕЛЁНУЮ СЕРДЦЕВИНУ каждого пойменного острова
+      // (с отступом ~1.05 кл. внутрь), оставляя вокруг каждого острова ровный природный песчаный пляж
+      // и живую зелёную траву с рельефом внутри!
+      if (river && river.islandPolys.length > 0) {
+        const greenCores: PCPoly[] = [];
+        for (const isl of river.islandPolys) {
+          const core = offsetPoly(isl, 1.05);
+          if (core.length >= 3 && polyArea(core) > 3.5) {
+            const pc = toPC(core);
+            if (pc.length > 0) greenCores.push(pc);
+          }
+        }
+        if (greenCores.length > 0) {
+          mergedB = polygonClipping.difference(mergedB, ...greenCores);
+        }
+      }
+
       unifiedWaterBanks = pcToPWHList(mergedB);
     }
   } catch {
@@ -669,65 +712,20 @@ export function buildUnifiedWaterPolys(
   return { unifiedWater, unifiedWaterBanks };
 }
 
-function polylineToVariableRibbon(
-  points: Vec2[],
-  halfWidths: number[],
-  extraPad = 0
-): Polygon {
-  if (points.length < 2) return [];
-  const left: Vec2[] = [];
-  const right: Vec2[] = [];
-
-  for (let i = 0; i < points.length; i++) {
-    const prev = points[Math.max(0, i - 1)];
-    const next = points[Math.min(points.length - 1, i + 1)];
-    const dir = norm(sub(next, prev));
-    const n = perp(dir);
-    const hw = Math.max(0.75, (halfWidths[i] ?? halfWidths[0]) + extraPad);
-    left.push(add(points[i], scale(n, hw)));
-    right.push(add(points[i], scale(n, -hw)));
-  }
-
-  return ensurePositiveWinding(cleanPoly([...left, ...right.reverse()], 0.08));
-}
-
-function buildBranchFromPoints(
-  centerline: Vec2[],
-  widthFn: (t: number, pt: Vec2) => number,
-  noise2d: (x: number, y: number) => number,
-  isCanal: boolean,
-  rng: RNG
-): RiverBranch {
-  const widths: number[] = [];
-  const halfWidths: number[] = [];
-  const phase = rng.range(0, 100);
-
-  for (let i = 0; i < centerline.length; i++) {
-    const t = i / Math.max(1, centerline.length - 1);
-    const p = centerline[i];
-    const baseW = widthFn(t, p);
-    const mult = isCanal
-      ? 1.0
-      : 1.0 + noise2d(p.x * 0.024 + phase, p.y * 0.024) * 0.16 + noise2d(p.x * 0.065 - phase, p.y * 0.065) * 0.05;
-    const w = clamp(baseW * mult, 1.8, baseW * 1.6);
-    widths.push(w);
-    halfWidths.push(w * 0.5);
-  }
-
-  const waterPoly = polylineToVariableRibbon(centerline, halfWidths, 0);
-  const bankPoly = polylineToVariableRibbon(centerline, halfWidths, isCanal ? 0.9 : 1.4);
-  return { centerline, widths, waterPoly, bankPoly };
-}
-
 /**
- * НОВЫЙ ГИДРОЛОГИЧЕСКИЙ ДВИЖОК РЕК v7 (4 стиля, 0 перехлёстов-спагетти!):
- * - `meander`: плавная равнинная река с естественными Simplex-излучинами (без механической синусоиды).
- * - `braided`: разветвлённое русло с чистыми НЕПЕРЕСЕКАЮЩИМИСЯ протоками и каплевидными островами.
- * - `delta`: река плавно расходится веером на 2–3 рукава перед выходом/морем!
- * - `canal`: ровный судоходный канал с каменными берегами.
- * - Закон сохранения расхода воды: после каждого притока главное русло реально становится шире!
- * - Притоки впадают строго под острым углом (25–45°) по течению, не пересекая острова и друг друга!
+ * Вырезает естественную речную долину в карте высот (`heightMap`):
+ * - Вдоль русла реки и берегов рельеф плавно понижается к уровню воды;
+ * - По обе стороны от долины холмы естественно поднимаются, поэтому изолинии и 3D-светотень
+ *   органично огибают излучины реки, а не режут воду поперёк!
  */
+export function carveRiverValleyIntoHeightMap(
+  hm: HeightMapData,
+  river: RiverData | null,
+  sea: SeaData | null
+): void {
+  applyCliffsAndValleyToHeightMap(hm, river, sea);
+}
+
 export function generateRiver(
   config: CityConfig,
   wallOutline: Polygon,
@@ -738,510 +736,16 @@ export function generateRiver(
   gates: Gate[],
   rng: RNG
 ): RiverData | null {
-  if (config.riverMode === 'none') return null;
-
-  const W = config.gridWidth;
-  const H = config.gridHeight;
-  const style = config.riverStyle ?? 'meander';
-  const isCanal = style === 'canal';
-  const baseWidth = clamp(config.riverWidth, 2.6, 10.5);
-  const curv = isCanal ? 0.06 : clamp(config.riverCurviness, 0.05, 1.0);
-  const bends = isCanal ? 1 : clamp(Math.round(config.riverBends), 1, 4);
-
-  // Ограничиваем число островов до 3 (гарантированно чистых, НЕпересекающихся!), а притоков до 3!
-  const maxSplits = style === 'canal' ? 0 : style === 'delta' ? 1 : 3;
-  const splits =
-    config.riverMode === 'edge'
-      ? 0
-      : clamp(
-          Math.round(style === 'braided' ? Math.max(2, config.riverSplits) : config.riverSplits),
-          0,
-          maxSplits
-        );
-  const tribs =
-    config.riverMode === 'edge' || isCanal
-      ? 0
-      : clamp(Math.round(config.riverTributaries), 0, 3);
-
-  const noise2d = createNoise2D(() => rng.next());
-  const isWide = W >= H * 1.08;
-
-  let axisAngleRad: number;
-  if (Math.abs(config.riverAngle) > 1) {
-    axisAngleRad = (config.riverAngle * Math.PI) / 180;
-  } else if (sea && config.riverMode === 'through') {
-    axisAngleRad =
-      sea.side === 'south'
-        ? Math.PI * 0.5
-        : sea.side === 'north'
-          ? -Math.PI * 0.5
-          : sea.side === 'east'
-            ? 0
-            : Math.PI;
-  } else if (config.riverMode === 'edge') {
-    axisAngleRad = isWide ? 0 : Math.PI * 0.5;
-  } else {
-    axisAngleRad = isWide ? Math.PI * 0.5 : 0;
-  }
-
-  const flowAxis: Vec2 = { x: Math.cos(axisAngleRad), y: Math.sin(axisAngleRad) };
-  const sideAxis = perp(flowAxis);
-  const diag = Math.hypot(W, H) * 0.62;
-  const center0: Vec2 = { x: W * 0.5, y: H * 0.5 };
-
-  let bestCL: Vec2[] = [];
-  let bestClearance = -1;
-
-  const tryOffsets =
-    config.riverMode === 'edge'
-      ? [0.44, -0.44]
-      : [0.06, -0.06, 0.14, -0.14, 0, 0.2, -0.2];
-
-  const bendSign = rng.chance(0.5) ? 1 : -1;
-  const noiseSeedX = rng.range(0, 50);
-  const noiseSeedY = rng.range(0, 50);
-
-  for (const fracOff of tryOffsets) {
-    const lateralShift =
-      config.riverMode === 'edge'
-        ? (Math.min(W, H) * 0.5 - Math.max(config.wallMargin * 0.36, baseWidth * 0.72 + 2.8)) *
-          Math.sign(fracOff)
-        : Math.min(W, H) * fracOff;
-
-    const origin = add(center0, scale(sideAxis, lateralShift));
-    const maxAmp =
-      config.riverMode === 'edge'
-        ? Math.min(W, H) * (0.02 + curv * 0.035)
-        : Math.min(W, H) * (0.03 + curv * 0.115);
-
-    const ctrlCount = Math.max(7, bends * 2 + 5);
-    const ctrl: Vec2[] = [];
-    for (let i = 0; i < ctrlCount; i++) {
-      const t = i / (ctrlCount - 1);
-      const along = lerpNum(-diag, diag, t);
-      // Естественный органический меандр через низкочастотный Simplex-шум + мягкая основная дуга (НЕ жесткий зигзаг!)
-      const nSlow = noise2d(t * (1.2 + bends * 0.65) + noiseSeedX, noiseSeedY);
-      const nSoft = Math.sin(t * Math.PI * (0.85 + bends * 0.45)) * bendSign * 0.55;
-      const lateral = (nSlow * 0.72 + nSoft * 0.52) * maxAmp;
-      ctrl.push(add(add(origin, scale(flowAxis, along)), scale(sideAxis, lateral)));
-    }
-
-    const cl = smoothPolyline(resamplePolyline(sampleCatmullRom(ctrl, 24), 1.2), 10);
-    let visibleCL = cl.filter(
-      (p) => p.x >= -8 && p.x <= W + 8 && p.y >= -8 && p.y <= H + 8
-    );
-
-    // При впадении в море — плавно доводим русло на 8 клеток в море для мягкого слияния устья
-    if (sea && visibleCL.length >= 8) {
-      let inSeaCount = 0;
-      const trimmed: Vec2[] = [];
-      for (const p of visibleCL) {
-        trimmed.push(p);
-        if (pointInPoly(p, sea.waterPoly)) {
-          inSeaCount++;
-          if (inSeaCount >= 7) break;
-        }
-      }
-      if (trimmed.length >= 8) visibleCL = trimmed;
-    }
-
-    const useCL = visibleCL.length >= 8 ? visibleCL : cl;
-
-    let minGateD = 999;
-    for (const g of gates) {
-      const d = nearestOnPolyline(g.pos, useCL).dist;
-      if (d < minGateD) minGateD = d;
-    }
-
-    if (minGateD > bestClearance) {
-      bestClearance = minGateD;
-      bestCL = useCL;
-      if (minGateD > baseWidth + 5.5) break;
-    }
-  }
-
-  const baseCL = bestCL;
-  const nPts = baseCL.length;
-  if (nPts < 2) return null;
-
-  const branches: RiverBranch[] = [];
-  const islandPolys: Polygon[] = [];
-  const sandbars: Polygon[] = [];
-
-  // --- 1. ЗАРАНЕЕ ПЛАНИРУЕМ НЕПЕРЕСЕКАЮЩИЕСЯ СЛОТЫ ПОД ОСТРОВА И ТОЧКИ ВПАДЕНИЯ ПРИТОКОВ ---
-  interface IslandWindow {
-    t0: number;
-    t1: number;
-    side: 1 | -1;
-    bulge: number;
-    skew: number;
-  }
-  const islandsSpec: IslandWindow[] = [];
-
-  if (splits > 0 && nPts >= 20) {
-    const minT = 0.16;
-    const maxT = sea ? 0.68 : 0.84;
-    const totalAvail = maxT - minT;
-    const gap = 0.08;
-    const eachLen = Math.min(0.24, (totalAvail - gap * (splits - 1)) / splits);
-
-    if (eachLen >= 0.1) {
-      let curSide: 1 | -1 = rng.chance(0.5) ? 1 : -1;
-      for (let s = 0; s < splits; s++) {
-        const t0 = minT + s * (eachLen + gap);
-        const t1 = t0 + eachLen;
-
-        // Сторона протоки выбирается по внутренней стороне локального поворота
-        const midIdx = clamp(Math.floor(((t0 + t1) * 0.5) * (nPts - 1)), 3, nPts - 4);
-        const d1 = norm(sub(baseCL[midIdx], baseCL[Math.max(0, midIdx - 4)]));
-        const d2 = norm(sub(baseCL[Math.min(nPts - 1, midIdx + 4)], baseCL[midIdx]));
-        const cross = d1.x * d2.y - d1.y * d2.x;
-        const side: 1 | -1 = Math.abs(cross) > 0.06 ? (cross > 0 ? 1 : -1) : curSide;
-        curSide = side === 1 ? -1 : 1;
-
-        const bulge = clamp(baseWidth * 1.15 + rng.range(4.2, 6.4), 8.2, 13.8);
-        islandsSpec.push({ t0, t1, side, bulge, skew: rng.range(0.4, 0.6) });
-      }
-    }
-  }
-
-  // Точки впадения притоков (строго ВНЕ окон островов, чтобы не было мешанины!)
-  const tribJoinTs: { t: number; side: 1 | -1; widthFrac: number }[] = [];
-  if (tribs > 0) {
-    const maxJoinT = sea ? 0.58 : 0.72;
-    for (let tr = 0; tr < tribs; tr++) {
-      let candT = lerpNum(0.18, maxJoinT, (tr + 0.5) / tribs);
-      // Если попало в окно острова — сдвигаем чуть выше по течению до ближайшего чистого участка
-      for (let shift = 0; shift < 8; shift++) {
-        const inIsl = islandsSpec.some((iw) => candT >= iw.t0 - 0.04 && candT <= iw.t1 + 0.04);
-        const nearOther = tribJoinTs.some((ex) => Math.abs(ex.t - candT) < 0.14);
-        if (!inIsl && !nearOther) break;
-        candT = clamp(candT - 0.055 * (shift % 2 === 0 ? 1 : -1.5), 0.12, maxJoinT);
-      }
-      tribJoinTs.push({
-        t: candT,
-        side: tr % 2 === 0 ? 1 : -1,
-        widthFrac: tr === 0 ? 0.52 : rng.range(0.38, 0.48),
-      });
-    }
-    tribJoinTs.sort((a, b) => a.t - b.t);
-  }
-
-  // Основное русло (слегка расходится на островах + реально РАСШИРЯЕТСЯ после каждого притока!)
-  const mainShifted = baseCL.slice();
-  for (let i = 0; i < nPts; i++) {
-    const t = i / Math.max(1, nPts - 1);
-    const prev = baseCL[Math.max(0, i - 1)];
-    const next = baseCL[Math.min(nPts - 1, i + 1)];
-    const n = perp(norm(sub(next, prev)));
-
-    for (const iw of islandsSpec) {
-      if (t > iw.t0 && t < iw.t1) {
-        const u = (t - iw.t0) / (iw.t1 - iw.t0);
-        const env = Math.pow(Math.sin(u * Math.PI), 1.35);
-        mainShifted[i] = add(mainShifted[i], scale(n, -iw.side * iw.bulge * 0.28 * env));
-        break;
-      }
-    }
-  }
-
-  const mainSmooth = smoothPolyline(mainShifted, 10);
-  const mainBranch = buildBranchFromPoints(
-    mainSmooth,
-    (t) => {
-      // Гидрологический закон сохранения расхода воды: река чуть уже выше притоков и шире после каждого впадения!
-      let flowFactor = tribs > 0 ? 0.72 : 1.0;
-      for (const tj of tribJoinTs) {
-        if (t > tj.t) {
-          const blend = clamp((t - tj.t) / 0.08, 0, 1);
-          flowFactor += blend * (tj.widthFrac * 0.36);
-        }
-      }
-      // Воронка устья при впадении в море!
-      const estuaryBoost =
-        sea && t > 0.65 ? 1.0 + Math.pow((t - 0.65) / 0.35, 1.5) * 1.15 : 1.0;
-
-      let w = baseWidth * flowFactor * estuaryBoost;
-      for (const iw of islandsSpec) {
-        if (t > iw.t0 && t < iw.t1) {
-          const u = (t - iw.t0) / (iw.t1 - iw.t0);
-          w *= 1.0 - 0.24 * Math.sin(u * Math.PI);
-        }
-      }
-      return w;
-    },
-    noise2d,
-    isCanal,
+  return generateNaturalRiver(
+    config,
+    wallOutline,
+    wallInnerPoly,
+    moatPoly,
+    effectiveMoatType,
+    sea,
+    gates,
     rng
   );
-  branches.push(mainBranch);
-
-  // --- 2. СТРОИМ ЧИСТЫЕ НЕПЕРЕСЕКАЮЩИЕСЯ ПРОТОКИ И ОСТРОВА ---
-  for (const iw of islandsSpec) {
-    const iStart = clamp(Math.floor(iw.t0 * (nPts - 1)), 2, nPts - 8);
-    const iEnd = clamp(Math.ceil(iw.t1 * (nPts - 1)), iStart + 6, nPts - 3);
-    const sidePts: Vec2[] = [];
-    const mainSeg: Vec2[] = [];
-
-    sidePts.push(mainSmooth[Math.max(0, iStart - 2)], mainSmooth[Math.max(0, iStart - 1)]);
-    for (let i = iStart; i <= iEnd; i++) {
-      const u = (i - iStart) / Math.max(1, iEnd - iStart);
-      const prev = mainSmooth[Math.max(0, i - 1)];
-      const next = mainSmooth[Math.min(nPts - 1, i + 1)];
-      const n = perp(norm(sub(next, prev)));
-
-      const warpedU = Math.pow(clamp(u, 0, 1), Math.log(0.5) / Math.log(iw.skew));
-      const shapeEnv = Math.pow(Math.sin(warpedU * Math.PI), 1.5);
-      const pt = add(mainSmooth[i], scale(n, iw.side * iw.bulge * shapeEnv));
-      sidePts.push(pt);
-      mainSeg.push(mainSmooth[i]);
-    }
-    sidePts.push(mainSmooth[Math.min(nPts - 1, iEnd + 1)], mainSmooth[Math.min(nPts - 1, iEnd + 2)]);
-
-    const smoothSide = smoothPolyline(sidePts, 10);
-    const sideBranch = buildBranchFromPoints(
-      smoothSide,
-      (u) => baseWidth * 0.48 * (0.85 + 0.22 * Math.sin(u * Math.PI)),
-      noise2d,
-      isCanal,
-      rng
-    );
-    branches.push(sideBranch);
-
-    const innerSide = smoothSide.slice(2, -2);
-    if (innerSide.length >= 3 && mainSeg.length >= 3) {
-      const rawIsl = ensurePositiveWinding(
-        cleanPoly([...mainSeg, ...innerSide.slice().reverse()], 0.16)
-      );
-      const carved = diffPolys([rawIsl], [mainBranch.waterPoly, sideBranch.waterPoly]);
-      for (const isl of carved) {
-        const rounded = offsetPoly(offsetPoly(isl, 0.6), -0.48);
-        const finalIsl = rounded.length >= 4 && polyArea(rounded) > 14 ? rounded : isl;
-        if (polyArea(finalIsl) > 16) islandPolys.push(finalIsl);
-      }
-    }
-  }
-
-  // --- 3. СТИЛЬ `delta`: ПЛАВНЫЕ РУКАВА ДЕЛЬТЫ У ВЫХОДА / МОРЯ! ---
-  if (style === 'delta' && nPts >= 18) {
-    const splitIdx = clamp(Math.floor(0.58 * (nPts - 1)), 6, nPts - 8);
-    const originPt = mainSmooth[splitIdx];
-    const endPt = mainSmooth[nPts - 1];
-    const flowDir = norm(sub(endPt, originPt));
-    const sideN = perp(flowDir);
-    const deltaLen = dist(originPt, endPt);
-
-    for (const sgn of [-1, 1]) {
-      const spread = clamp(deltaLen * 0.34, 14, 28);
-      const p1 = add(lerp(originPt, endPt, 0.32), scale(sideN, sgn * spread * 0.42));
-      const p2 = add(lerp(originPt, endPt, 0.68), scale(sideN, sgn * spread * 0.88));
-      const pEnd = add(endPt, scale(sideN, sgn * spread));
-
-      const dCL = smoothPolyline(
-        resamplePolyline(sampleCatmullRom([mainSmooth[splitIdx - 2], originPt, p1, p2, pEnd], 18), 1.2),
-        8
-      );
-      const deltaBr = buildBranchFromPoints(
-        dCL,
-        (u) => baseWidth * (0.58 + u * 0.32),
-        noise2d,
-        false,
-        rng
-      );
-      branches.push(deltaBr);
-    }
-  }
-
-  // --- 4. ПЛАВНЫЕ ПРИТОКИ (входят по касательной под углом 30–40° по течению!) ---
-  for (const tj of tribJoinTs) {
-    const cl = mainBranch.centerline;
-    const joinIdx = clamp(Math.round(tj.t * (cl.length - 1)), 4, cl.length - 6);
-    const joinPt = cl[joinIdx];
-    const afterPt = cl[Math.min(cl.length - 1, joinIdx + 3)];
-    const flowDir = norm(sub(afterPt, joinPt));
-    const sideN = scale(perp(flowDir), tj.side);
-
-    // Острый естественный угол впадения (~38° по течению)
-    const entryDir = norm(add(scale(sideN, 0.62), scale(flowDir, -0.78)));
-    const farDist = Math.max(W, H) * 0.82;
-    const startPt = add(joinPt, scale(entryDir, farDist));
-
-    const p1 = add(
-      lerp(startPt, joinPt, 0.38),
-      scale(perp(entryDir), tj.side * (3.0 + curv * 4.2))
-    );
-    const p2 = add(
-      lerp(startPt, joinPt, 0.72),
-      scale(perp(entryDir), -tj.side * (2.2 + curv * 2.5))
-    );
-    const p3 = add(joinPt, add(scale(flowDir, -9.0), scale(sideN, 3.6)));
-    const mergePt = add(joinPt, scale(flowDir, 2.5));
-
-    const tribCL = smoothPolyline(
-      resamplePolyline(sampleCatmullRom([startPt, p1, p2, p3, joinPt, mergePt], 22), 1.25),
-      9
-    );
-
-    const tribBranch = buildBranchFromPoints(
-      tribCL,
-      (t) => baseWidth * tj.widthFrac * (0.76 + 0.26 * t),
-      noise2d,
-      false,
-      rng
-    );
-    branches.push(tribBranch);
-  }
-
-  // --- 5. КАНАЛЫ ПОДПИТКИ РВА (если река вдоль города `edge`) ---
-  const moatFeederPolys: Polygon[] = [];
-  if (config.riverMode === 'edge' && effectiveMoatType === 'water' && moatPoly.length > 0) {
-    const moatOuter = moatPoly[0].outer;
-    const cl = mainBranch.centerline;
-
-    const pairs: { rPt: Vec2; mPt: Vec2; d: number }[] = [];
-    for (let i = 3; i < cl.length - 3; i += 3) {
-      const rPt = cl[i];
-      const hit = nearestOnPolyline(rPt, [...moatOuter, moatOuter[0]]);
-      if (hit.dist < 30) pairs.push({ rPt, mPt: hit.point, d: hit.dist });
-    }
-    pairs.sort((a, b) => a.d - b.d);
-
-    const chosen: { rPt: Vec2; mPt: Vec2 }[] = [];
-    for (const p of pairs) {
-      if (chosen.length >= 2) break;
-      if (chosen.some((ex) => dist(ex.rPt, p.rPt) < Math.min(W, H) * 0.3)) continue;
-      if (gates.some((g) => dist(g.pos, p.mPt) < g.width + 4.5)) continue;
-      chosen.push(p);
-    }
-
-    for (const ch of chosen) {
-      const dir = norm(sub(ch.mPt, ch.rPt));
-      const pStart = add(ch.rPt, scale(dir, -1.2));
-      const pEnd = add(ch.mPt, scale(dir, config.moatWidth * 0.6));
-      const canalW = clamp(config.moatWidth * 0.5, 1.6, 3.0);
-      const rib = polylineToRibbon([pStart, pEnd], canalW);
-      if (rib.length >= 3) moatFeederPolys.push(rib);
-    }
-  }
-
-  const waterPolys = unionPolys(branches.map((b) => b.waterPoly));
-  const bankPolys = unionPolys(branches.map((b) => b.bankPoly));
-
-  // Речные камни (только на речном участке, не в море и не в канале)
-  const rocks: RiverRock[] = [];
-  if (!isCanal) {
-    for (const br of branches) {
-      for (let i = 3; i < br.centerline.length - 3; i += 3) {
-        if (!rng.chance(0.38)) continue;
-        const p = br.centerline[i];
-        if (sea && (pointInPoly(p, sea.waterPoly) || pointInPoly(p, sea.beachPoly))) continue;
-        const next = br.centerline[Math.min(br.centerline.length - 1, i + 1)];
-        const flowDir = norm(sub(next, p));
-        const n = perp(flowDir);
-        const hw = (br.widths[i] ?? baseWidth) * 0.5;
-        const side = rng.chance(0.5) ? 1 : -1;
-
-        const inWater = rng.chance(0.4);
-        const lat = inWater ? rng.range(0.15, 0.7) * hw * side : rng.range(0.88, 1.15) * hw * side;
-        const pos = add(p, scale(n, lat));
-        if (islandPolys.some((isl) => pointInPoly(pos, isl))) continue;
-
-        rocks.push({
-          pos,
-          rx: rng.range(0.32, inWater ? 0.68 : 0.82),
-          ry: rng.range(0.24, inWater ? 0.5 : 0.6),
-          angle: rng.range(0, Math.PI),
-          flowAngle: angleOf(flowDir),
-          inWater,
-        });
-      }
-    }
-  }
-
-  // Песчаные косы на внутренних поворотах
-  if (!isCanal) {
-    for (const br of branches) {
-      for (let i = 6; i < br.centerline.length - 6; i += 10) {
-        const pPrev = br.centerline[i - 4];
-        const pCurr = br.centerline[i];
-        const pNext = br.centerline[i + 4];
-        if (sea && pointInPoly(pCurr, sea.waterPoly)) continue;
-        const d1 = norm(sub(pCurr, pPrev));
-        const d2 = norm(sub(pNext, pCurr));
-        const turn = d1.x * d2.y - d1.y * d2.x;
-        if (Math.abs(turn) < 0.08) continue;
-
-        const inward = scale(perp(d1), turn > 0 ? 1 : -1);
-        const hw = (br.widths[i] ?? baseWidth) * 0.5;
-        const barCenter = add(pCurr, scale(inward, hw * 0.82));
-        const barLen = rng.range(3.2, 5.4);
-        const barWid = hw * 0.34;
-        const ang = angleOf(add(d1, d2));
-
-        const pts: Polygon = [];
-        for (let k = 0; k < 12; k++) {
-          const a = (k / 12) * Math.PI * 2;
-          pts.push(
-            add(
-              barCenter,
-              rotate({ x: Math.cos(a) * barLen * 0.5, y: Math.sin(a) * barWid * 0.5 }, ang)
-            )
-          );
-        }
-        const rawBar = ensurePositiveWinding(pts);
-        for (const wp of waterPolys) {
-          const clipped = intersectPolys(rawBar, wp);
-          for (const c of clipped) {
-            if (polyArea(c) > 0.6) sandbars.push(c);
-          }
-        }
-      }
-    }
-  }
-
-  const embankmentPolys: Polygon[] = [];
-  if (wallInnerPoly.length >= 3) {
-    for (const bp of bankPolys) {
-      const insideBank = intersectPolys(bp, wallInnerPoly);
-      const quays = diffPolys(insideBank, waterPolys);
-      for (const q of quays) {
-        if (polyArea(q) > 2.5) embankmentPolys.push(q);
-      }
-    }
-  }
-
-  const watergates: { pos: Vec2; angle: number; width: number }[] = [];
-  if (config.hasWalls && config.wallType !== 'none' && wallOutline.length >= 3) {
-    for (const br of branches) {
-      for (const [wA, wB] of polyEdges(wallOutline)) {
-        for (let i = 0; i < br.centerline.length - 1; i++) {
-          const hit = segmentIntersection(br.centerline[i], br.centerline[i + 1], wA, wB);
-          if (hit) {
-            if (watergates.some((wg) => dist(wg.pos, hit) < 5.0)) continue;
-            const localW = br.widths[i] ?? baseWidth;
-            watergates.push({
-              pos: hit,
-              angle: angleOf(sub(wB, wA)),
-              width: localW + 1.1,
-            });
-          }
-        }
-      }
-    }
-  }
-
-  return {
-    mode: config.riverMode,
-    branches,
-    waterPolys,
-    bankPolys,
-    islandPolys,
-    sandbars,
-    rocks,
-    embankmentPolys,
-    watergates,
-    moatFeederPolys,
-  };
 }
 
 function splitFieldZone(

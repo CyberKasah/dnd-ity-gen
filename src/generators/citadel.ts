@@ -2,6 +2,7 @@ import { RNG } from '../core/rng';
 import {
   cleanPoly,
   ensurePositiveWinding,
+  intersectPolys,
   offsetPoly,
   pointInPoly,
   polyArea,
@@ -38,6 +39,7 @@ import type {
   Plaza,
   Polygon,
   RiverData,
+  Road,
   SeaData,
   Segment,
   Tower,
@@ -188,10 +190,19 @@ function buildCitadelOutlineByShape(
   return ensurePositiveWinding(cleanPoly(world, 0.4));
 }
 
+/**
+ * Строит РАЗНООБРАЗНЫЕ внутренние донжоны и крылья замка, реально соответствующие форме цитадели:
+ * - `l_shape`: настоящий Г-образный замок-дворец с двумя крыльями вокруг внутреннего парадного двора!
+ * - `hexagon` / `pentagon`: массивный многоугольный (восьмигранный) центральный донжон со скошенными углами + флигель!
+ * - `elongated`: вытянутый рыцарский зал-донжон вдоль оси крепости + пристенные казармы!
+ * - `organic`: Т-образный холмовой детинец с боковыми пристройками!
+ * - `rectangle`: классический замковый двор с центральным донжоном и двумя симметричными крыльями!
+ */
 function buildKeepAndWingsInsideCitadel(
   innerPoly: Polygon,
   gatePos: Vec2,
-  isPrimary: boolean
+  isPrimary: boolean,
+  shape: Exclude<CitadelShape, 'mix'>
 ): {
   keepFootprint: Polygon;
   keepFrontEdge: Segment;
@@ -205,7 +216,8 @@ function buildKeepAndWingsInsideCitadel(
   const c0 = polyCentroid(container);
   const awayDir = norm(sub(c0, gatePos));
 
-  let bestKeep: Polygon | null = null;
+  // Сначала находим максимальную чистую прямоугольную рамку в глубине двора
+  let bestRect: Polygon | null = null;
   let bestScore = -Infinity;
   let bestDims = { x: c0.x - 4, y: c0.y - 3, w: 8, h: 6 };
 
@@ -213,12 +225,12 @@ function buildKeepAndWingsInsideCitadel(
   const stepY = Math.max(1.5, cb.h / 8);
   const minW = isPrimary ? 8 : 6;
   const minH = isPrimary ? 6 : 5;
-  const maxW = Math.min(isPrimary ? 18 : 12, cb.w * 0.82);
-  const maxH = Math.min(isPrimary ? 13 : 9.5, cb.h * 0.72);
+  const maxW = Math.min(isPrimary ? 19 : 12, cb.w * 0.84);
+  const maxH = Math.min(isPrimary ? 14 : 9.5, cb.h * 0.78);
 
   for (let w = Math.floor(maxW); w >= minW; w -= 1.5) {
     for (let h = Math.floor(maxH); h >= minH; h -= 1.5) {
-      if (w * h < bestScore * 0.75) continue;
+      if (w * h < bestScore * 0.72) continue;
       for (let x = cb.minX; x <= cb.maxX - w; x += stepX) {
         for (let y = cb.minY; y <= cb.maxY - h; y += stepY) {
           const rx = Math.round(x * 2) / 2;
@@ -229,13 +241,19 @@ function buildKeepAndWingsInsideCitadel(
           if (!isPolyStrictlyInside(cand, container)) continue;
 
           const rc: Vec2 = { x: rx + rw * 0.5, y: ry + rh * 0.5 };
-          if (dist(rc, gatePos) < Math.min(rw, rh) * 0.55 + 3.0) continue;
+          if (dist(rc, gatePos) < Math.min(rw, rh) * 0.52 + 2.8) continue;
 
           const backBonus = (rc.x - gatePos.x) * awayDir.x + (rc.y - gatePos.y) * awayDir.y;
-          const score = rw * rh + backBonus * 1.8;
+          const aspectBonus =
+            shape === 'elongated'
+              ? Math.abs(rw - rh) * 3.5
+              : shape === 'hexagon' || shape === 'pentagon'
+                ? -Math.abs(rw - rh) * 2.5
+                : 0;
+          const score = rw * rh + backBonus * 1.6 + aspectBonus;
           if (score > bestScore) {
             bestScore = score;
-            bestKeep = cand;
+            bestRect = cand;
             bestDims = { x: rx, y: ry, w: rw, h: rh };
           }
         }
@@ -243,80 +261,202 @@ function buildKeepAndWingsInsideCitadel(
     }
   }
 
-  if (!bestKeep) {
-    const rw = Math.max(5.5, Math.min(9, cb.w * 0.45));
-    const rh = Math.max(5.0, Math.min(7.5, cb.h * 0.42));
+  if (!bestRect) {
+    const rw = Math.max(5.5, Math.min(9.5, cb.w * 0.48));
+    const rh = Math.max(5.0, Math.min(8.0, cb.h * 0.45));
     bestDims = {
       x: Math.round((c0.x - rw * 0.5) * 2) / 2,
       y: Math.round((c0.y - rh * 0.5) * 2) / 2,
       w: Math.round(rw * 2) / 2,
       h: Math.round(rh * 2) / 2,
     };
-    bestKeep = ensurePositiveWinding(rectPoly(bestDims.x, bestDims.y, bestDims.w, bestDims.h));
+    bestRect = ensurePositiveWinding(rectPoly(bestDims.x, bestDims.y, bestDims.w, bestDims.h));
   }
 
   const { x: kx, y: ky, w: kw, h: kh } = bestDims;
+  let keepFootprint: Polygon = bestRect;
   const keepRooms: AuthoredRoomSpec[] = [];
 
   if (!isPrimary) {
-    if (kw >= kh) {
-      const hW = Math.round(kw * 0.58 * 2) / 2;
-      keepRooms.push(
-        { role: 'barracks', polygon: ensurePositiveWinding(rectPoly(kx, ky, hW, kh)), floorMaterial: 'wood_dark' },
-        { role: 'armory', polygon: ensurePositiveWinding(rectPoly(kx + hW, ky, kw - hW, kh)), floorMaterial: 'stone_tile' }
-      );
-    } else {
-      const hH = Math.round(kh * 0.58 * 2) / 2;
-      keepRooms.push(
-        { role: 'barracks', polygon: ensurePositiveWinding(rectPoly(kx, ky, kw, hH)), floorMaterial: 'wood_dark' },
-        { role: 'armory', polygon: ensurePositiveWinding(rectPoly(kx, ky + hH, kw, kh - hH)), floorMaterial: 'stone_tile' }
-      );
-    }
-  } else if (kw >= kh) {
-    const hallW = Math.round(kw * 0.54 * 2) / 2;
-    const sideW = kw - hallW;
-    const topH = Math.round(kh * 0.5 * 2) / 2;
-    const botH = kh - topH;
-    const leftW = Math.round(sideW * 0.5 * 2) / 2;
-
-    keepRooms.push({
-      role: 'throne',
-      polygon: ensurePositiveWinding(rectPoly(kx, ky, hallW, kh)),
-      floorMaterial: 'stone_tile',
-    });
-    if (sideW >= 2.8) {
-      keepRooms.push({
-        role: 'kitchen',
-        polygon: ensurePositiveWinding(rectPoly(kx + hallW, ky, sideW, topH)),
-        floorMaterial: 'warm_tile',
-      });
-      if (leftW >= 2.6 && sideW - leftW >= 2.6) {
-        keepRooms.push(
-          { role: 'armory', polygon: ensurePositiveWinding(rectPoly(kx + hallW, ky + topH, leftW, botH)), floorMaterial: 'stone_tile' },
-          { role: 'bedroom', polygon: ensurePositiveWinding(rectPoly(kx + hallW + leftW, ky + topH, sideW - leftW, botH)), floorMaterial: 'wood_dark' }
-        );
-      } else {
-        keepRooms.push({
-          role: 'armory',
-          polygon: ensurePositiveWinding(rectPoly(kx + hallW, ky + topH, sideW, botH)),
-          floorMaterial: 'stone_tile',
-        });
+    // Малый форт: компактная многоугольная башня-цитадель или вытянутая казарма
+    if ((shape === 'hexagon' || shape === 'pentagon') && Math.min(kw, kh) >= 6.0) {
+      const ch = Math.min(kw, kh) * 0.24;
+      const oct = ensurePositiveWinding([
+        { x: kx + ch, y: ky },
+        { x: kx + kw - ch, y: ky },
+        { x: kx + kw, y: ky + ch },
+        { x: kx + kw, y: ky + kh - ch },
+        { x: kx + kw - ch, y: ky + kh },
+        { x: kx + ch, y: ky + kh },
+        { x: kx, y: ky + kh - ch },
+        { x: kx, y: ky + ch },
+      ]);
+      if (isPolyStrictlyInside(oct, container)) {
+        keepFootprint = oct;
+        keepRooms.push({ role: 'barracks', polygon: oct, floorMaterial: 'stone_tile' });
       }
     }
-  } else {
-    const hallH = Math.round(kh * 0.55 * 2) / 2;
-    const sideH = kh - hallH;
-    const leftW = Math.round(kw * 0.5 * 2) / 2;
+    if (keepRooms.length === 0) {
+      if (kw >= kh) {
+        const hW = Math.round(kw * 0.58 * 2) / 2;
+        keepRooms.push(
+          { role: 'barracks', polygon: ensurePositiveWinding(rectPoly(kx, ky, hW, kh)), floorMaterial: 'wood_dark' },
+          { role: 'armory', polygon: ensurePositiveWinding(rectPoly(kx + hW, ky, kw - hW, kh)), floorMaterial: 'stone_tile' }
+        );
+      } else {
+        const hH = Math.round(kh * 0.58 * 2) / 2;
+        keepRooms.push(
+          { role: 'barracks', polygon: ensurePositiveWinding(rectPoly(kx, ky, kw, hH)), floorMaterial: 'wood_dark' },
+          { role: 'armory', polygon: ensurePositiveWinding(rectPoly(kx, ky + hH, kw, kh - hH)), floorMaterial: 'stone_tile' }
+        );
+      }
+    }
+  } else if (shape === 'l_shape' && kw >= 9.5 && kh >= 8.0) {
+    // --- 1. Г-ОБРАЗНЫЙ ЗАМОК-ДВОРЕЦ (два перпендикулярных крыла вокруг внутреннего угла!) ---
+    const cutW = Math.round(kw * 0.44 * 2) / 2;
+    const cutH = Math.round(kh * 0.44 * 2) / 2;
+    const armW = kw - cutW;
+    const armH = kh - cutH;
+
+    // Вырезаем угол ближе к воротам цитадели, чтобы Г-замок «обнимал» парадный плац!
+    const gateRight = gatePos.x >= kx + kw * 0.5;
+    const gateBot = gatePos.y >= ky + kh * 0.5;
+    let lPoly: Polygon;
+    if (gateRight && gateBot) {
+      lPoly = ensurePositiveWinding([
+        { x: kx, y: ky },
+        { x: kx + kw, y: ky },
+        { x: kx + kw, y: ky + armH },
+        { x: kx + armW, y: ky + armH },
+        { x: kx + armW, y: ky + kh },
+        { x: kx, y: ky + kh },
+      ]);
+      keepRooms.push(
+        { role: 'throne', polygon: ensurePositiveWinding(rectPoly(kx, ky, armW, armH)), floorMaterial: 'stone_tile' },
+        { role: 'kitchen', polygon: ensurePositiveWinding(rectPoly(kx + armW, ky, cutW, armH)), floorMaterial: 'warm_tile' },
+        { role: 'bedroom', polygon: ensurePositiveWinding(rectPoly(kx, ky + armH, armW, cutH)), floorMaterial: 'wood_light' }
+      );
+    } else if (!gateRight && gateBot) {
+      lPoly = ensurePositiveWinding([
+        { x: kx, y: ky },
+        { x: kx + kw, y: ky },
+        { x: kx + kw, y: ky + kh },
+        { x: kx + cutW, y: ky + kh },
+        { x: kx + cutW, y: ky + armH },
+        { x: kx, y: ky + armH },
+      ]);
+      keepRooms.push(
+        { role: 'throne', polygon: ensurePositiveWinding(rectPoly(kx + cutW, ky, armW, armH)), floorMaterial: 'stone_tile' },
+        { role: 'kitchen', polygon: ensurePositiveWinding(rectPoly(kx, ky, cutW, armH)), floorMaterial: 'warm_tile' },
+        { role: 'bedroom', polygon: ensurePositiveWinding(rectPoly(kx + cutW, ky + armH, armW, cutH)), floorMaterial: 'wood_light' }
+      );
+    } else {
+      lPoly = ensurePositiveWinding([
+        { x: kx, y: ky },
+        { x: kx + armW, y: ky },
+        { x: kx + armW, y: ky + cutH },
+        { x: kx + kw, y: ky + cutH },
+        { x: kx + kw, y: ky + kh },
+        { x: kx, y: ky + kh },
+      ]);
+      keepRooms.push(
+        { role: 'throne', polygon: ensurePositiveWinding(rectPoly(kx, ky + cutH, armW, armH)), floorMaterial: 'stone_tile' },
+        { role: 'bedroom', polygon: ensurePositiveWinding(rectPoly(kx, ky, armW, cutH)), floorMaterial: 'wood_light' },
+        { role: 'kitchen', polygon: ensurePositiveWinding(rectPoly(kx + armW, ky + cutH, cutW, armH)), floorMaterial: 'warm_tile' }
+      );
+    }
+    keepFootprint = lPoly;
+  } else if ((shape === 'hexagon' || shape === 'pentagon') && kw >= 8.0 && kh >= 7.0) {
+    // --- 2. ВОСЬМИГРАННЫЙ МОНОЛИТНЫЙ ДОНЖОН (со скошенными углами и центральным тронным залом!) ---
+    const ch = Math.round(Math.min(kw, kh) * 0.24 * 2) / 2;
+    const oct = ensurePositiveWinding([
+      { x: kx + ch, y: ky },
+      { x: kx + kw - ch, y: ky },
+      { x: kx + kw, y: ky + ch },
+      { x: kx + kw, y: ky + kh - ch },
+      { x: kx + kw - ch, y: ky + kh },
+      { x: kx + ch, y: ky + kh },
+      { x: kx, y: ky + kh - ch },
+      { x: kx, y: ky + ch },
+    ]);
+    keepFootprint = oct;
+    const splitX = Math.round((kx + kw * 0.58) * 2) / 2;
+    const splitY = Math.round((ky + kh * 0.5) * 2) / 2;
+    const leftPieces = intersectPolys(oct, rectPoly(kx - 1, ky - 1, splitX - kx + 1, kh + 2));
+    const topRight = intersectPolys(oct, rectPoly(splitX, ky - 1, kx + kw - splitX + 1, splitY - ky + 1));
+    const botRight = intersectPolys(oct, rectPoly(splitX, splitY, kx + kw - splitX + 1, ky + kh - splitY + 1));
+    if (leftPieces[0]) keepRooms.push({ role: 'throne', polygon: leftPieces[0], floorMaterial: 'stone_tile' });
+    if (topRight[0]) keepRooms.push({ role: 'bedroom', polygon: topRight[0], floorMaterial: 'wood_light' });
+    if (botRight[0]) keepRooms.push({ role: 'armory', polygon: botRight[0], floorMaterial: 'stone_tile' });
+  } else if (shape === 'organic' && kw >= 9.5 && kh >= 8.0) {
+    // --- 3. Т-ОБРАЗНЫЙ ХОЛМОВОЙ ДЕТИНЕЦ (выступающий парадный донжон + два боковых крыла!) ---
+    const topH = Math.round(kh * 0.52 * 2) / 2;
+    const stemPad = Math.round(kw * 0.24 * 2) / 2;
+    const tPoly = ensurePositiveWinding([
+      { x: kx, y: ky },
+      { x: kx + kw, y: ky },
+      { x: kx + kw, y: ky + topH },
+      { x: kx + kw - stemPad, y: ky + topH },
+      { x: kx + kw - stemPad, y: ky + kh },
+      { x: kx + stemPad, y: ky + kh },
+      { x: kx + stemPad, y: ky + topH },
+      { x: kx, y: ky + topH },
+    ]);
+    keepFootprint = tPoly;
     keepRooms.push(
-      { role: 'throne', polygon: ensurePositiveWinding(rectPoly(kx, ky, kw, hallH)), floorMaterial: 'stone_tile' },
-      { role: 'kitchen', polygon: ensurePositiveWinding(rectPoly(kx, ky + hallH, leftW, sideH)), floorMaterial: 'warm_tile' },
-      { role: 'armory', polygon: ensurePositiveWinding(rectPoly(kx + leftW, ky + hallH, kw - leftW, sideH)), floorMaterial: 'stone_tile' }
+      { role: 'throne', polygon: ensurePositiveWinding(rectPoly(kx + stemPad, ky, kw - stemPad * 2, kh)), floorMaterial: 'stone_tile' },
+      { role: 'kitchen', polygon: ensurePositiveWinding(rectPoly(kx, ky, stemPad, topH)), floorMaterial: 'warm_tile' },
+      { role: 'bedroom', polygon: ensurePositiveWinding(rectPoly(kx + kw - stemPad, ky, stemPad, topH)), floorMaterial: 'wood_light' }
     );
+  } else {
+    // --- 4. ВЫТЯНУТЫЙ РЫЦАРСКИЙ ЗАЛ (`elongated`) ИЛИ КЛАССИЧЕСКИЙ ПРЯМОУГОЛЬНЫЙ ДОНЖОН (`rectangle`) ---
+    if (kw >= kh) {
+      const hallW = Math.round(kw * 0.52 * 2) / 2;
+      const sideW = kw - hallW;
+      const topH = Math.round(kh * 0.5 * 2) / 2;
+      const botH = kh - topH;
+      const leftW = Math.round(sideW * 0.5 * 2) / 2;
+
+      keepRooms.push({
+        role: 'throne',
+        polygon: ensurePositiveWinding(rectPoly(kx, ky, hallW, kh)),
+        floorMaterial: 'stone_tile',
+      });
+      if (sideW >= 2.8) {
+        keepRooms.push({
+          role: 'kitchen',
+          polygon: ensurePositiveWinding(rectPoly(kx + hallW, ky, sideW, topH)),
+          floorMaterial: 'warm_tile',
+        });
+        if (leftW >= 2.5 && sideW - leftW >= 2.5) {
+          keepRooms.push(
+            { role: 'armory', polygon: ensurePositiveWinding(rectPoly(kx + hallW, ky + topH, leftW, botH)), floorMaterial: 'stone_tile' },
+            { role: 'bedroom', polygon: ensurePositiveWinding(rectPoly(kx + hallW + leftW, ky + topH, sideW - leftW, botH)), floorMaterial: 'wood_light' }
+          );
+        } else {
+          keepRooms.push({
+            role: 'armory',
+            polygon: ensurePositiveWinding(rectPoly(kx + hallW, ky + topH, sideW, botH)),
+            floorMaterial: 'stone_tile',
+          });
+        }
+      }
+    } else {
+      const hallH = Math.round(kh * 0.55 * 2) / 2;
+      const sideH = kh - hallH;
+      const leftW = Math.round(kw * 0.5 * 2) / 2;
+      keepRooms.push(
+        { role: 'throne', polygon: ensurePositiveWinding(rectPoly(kx, ky, kw, hallH)), floorMaterial: 'stone_tile' },
+        { role: 'kitchen', polygon: ensurePositiveWinding(rectPoly(kx, ky + hallH, leftW, sideH)), floorMaterial: 'warm_tile' },
+        { role: 'armory', polygon: ensurePositiveWinding(rectPoly(kx + leftW, ky + hallH, kw - leftW, sideH)), floorMaterial: 'stone_tile' }
+      );
+    }
   }
 
-  let keepFrontEdge: Segment = [bestKeep[0], bestKeep[1]];
+  let keepFrontEdge: Segment = [keepFootprint[0], keepFootprint[1]];
   let bestKeepD = Infinity;
-  for (const seg of polyEdges(bestKeep)) {
+  for (const seg of polyEdges(keepFootprint)) {
+    if (dist(seg[0], seg[1]) < 2.2) continue;
     const d = dist(mid(seg[0], seg[1]), gatePos);
     if (d < bestKeepD) {
       bestKeepD = d;
@@ -324,50 +464,71 @@ function buildKeepAndWingsInsideCitadel(
     }
   }
 
+  // Ставим до 2 вспомогательных флигелей (казармы + арсенал/конюшня) на свободном пространстве двора цитадели!
   const wings: CitadelWing[] = [];
   if (isPrimary) {
-    const keepPad = offsetPoly(bestKeep, -1.3);
+    const occupiedPads: Polygon[] = [offsetPoly(keepFootprint, -1.35)];
+    const desiredWings = shape === 'rectangle' || shape === 'elongated' ? 2 : 1;
     const wingTries: [number, number][] = [
-      [7.0, 4.5],
-      [4.5, 7.0],
-      [6.0, 4.0],
-      [4.0, 6.0],
+      [7.5, 4.5],
+      [4.5, 7.5],
+      [6.5, 4.0],
+      [4.0, 6.5],
+      [5.5, 3.8],
     ];
-    outerWing: for (const [ww, wh] of wingTries) {
-      for (let x = cb.minX; x <= cb.maxX - ww; x += 2.0) {
-        for (let y = cb.minY; y <= cb.maxY - wh; y += 2.0) {
-          const rx = Math.round(x * 2) / 2;
-          const ry = Math.round(y * 2) / 2;
-          const wPoly = ensurePositiveWinding(rectPoly(rx, ry, ww, wh));
-          if (!isPolyStrictlyInside(wPoly, container)) continue;
-          const wc = polyCentroid(wPoly);
-          if (dist(wc, gatePos) < 4.5) continue;
-          if (wPoly.some((p) => pointInPoly(p, keepPad))) continue;
-          if (keepPad.some((p) => pointInPoly(p, wPoly))) continue;
+    for (let wi = 0; wi < desiredWings; wi++) {
+      let foundWing = false;
+      for (const [ww, wh] of wingTries) {
+        if (foundWing) break;
+        for (let x = cb.minX; x <= cb.maxX - ww && !foundWing; x += 1.8) {
+          for (let y = cb.minY; y <= cb.maxY - wh && !foundWing; y += 1.8) {
+            const rx = Math.round(x * 2) / 2;
+            const ry = Math.round(y * 2) / 2;
+            const wPoly = ensurePositiveWinding(rectPoly(rx, ry, ww, wh));
+            if (!isPolyStrictlyInside(wPoly, container)) continue;
+            const wc = polyCentroid(wPoly);
+            if (dist(wc, gatePos) < 4.5) continue;
+            const hitsOcc = occupiedPads.some(
+              (op) =>
+                op.length >= 3 &&
+                (wPoly.some((p) => pointInPoly(p, op)) ||
+                  op.some((p) => pointInPoly(p, wPoly)) ||
+                  intersectPolys(wPoly, op).length > 0)
+            );
+            if (hitsOcc) continue;
 
-          let wFront: Segment = [wPoly[0], wPoly[1]];
-          let bwd = Infinity;
-          for (const seg of polyEdges(wPoly)) {
-            const d = dist(mid(seg[0], seg[1]), gatePos);
-            if (d < bwd) {
-              bwd = d;
-              wFront = seg;
+            let wFront: Segment = [wPoly[0], wPoly[1]];
+            let bwd = Infinity;
+            for (const seg of polyEdges(wPoly)) {
+              const d = dist(mid(seg[0], seg[1]), gatePos);
+              if (d < bwd) {
+                bwd = d;
+                wFront = seg;
+              }
             }
+            const role: CitadelWing['role'] = wi === 0 ? 'barracks' : 'great_hall';
+            wings.push({
+              footprint: wPoly,
+              frontEdge: wFront,
+              role,
+              authoredRooms: [
+                {
+                  role: wi === 0 ? 'barracks' : 'armory',
+                  polygon: wPoly,
+                  floorMaterial: wi === 0 ? 'wood_dark' : 'stone_tile',
+                },
+              ],
+            });
+            occupiedPads.push(offsetPoly(wPoly, -1.2));
+            foundWing = true;
           }
-          wings.push({
-            footprint: wPoly,
-            frontEdge: wFront,
-            role: 'barracks',
-            authoredRooms: [{ role: 'barracks', polygon: wPoly, floorMaterial: 'wood_dark' }],
-          });
-          break outerWing;
         }
       }
     }
   }
 
   return {
-    keepFootprint: bestKeep,
+    keepFootprint,
     keepFrontEdge,
     keepRotation: 0,
     keepRooms,
@@ -391,7 +552,8 @@ export function generateCitadels(
   river: RiverData | null,
   sea: SeaData | null,
   heightMap: HeightMapData,
-  rng: RNG
+  rng: RNG,
+  roads: Road[] = []
 ): CitadelData[] {
   const desiredCount =
     !config.hasCitadel || !config.enabledBuildings.castle
@@ -565,13 +727,61 @@ export function generateCitadels(
         }
       }
 
+      // ПРОВЕРКА ПРОТИВ ДОРОГ (пайплайн v12: дороги уже проложены!):
+      // 1) Главные магистрали (`tier === 'main'`) перекрывать ЗАПРЕЩЕНО (замок стоит в чистом квартале между ними!).
+      // 2) Пересечение мелкой второстепенной улочки штрафуется, чтобы замок предпочитал полностью свободный квартал!
+      let blocksMainRoad = false;
+      let minorRoadHits = 0;
+      if (roads.length > 0) {
+        const checkPts = [...outerCheck, cand.center];
+        const checkEdges = polyEdges(outerCheck);
+        for (const r of roads) {
+          if (r.tier === 'dirt' || r.points.length < 2) continue;
+          const isMain = r.tier === 'main';
+          const clearDist = r.width * 0.5 + (isMain ? 1.85 : 0.9);
+          let hitThisRoad = false;
+
+          for (const p of checkPts) {
+            if (nearestOnPolyline(p, r.points).dist < clearDist) {
+              hitThisRoad = true;
+              break;
+            }
+          }
+          if (!hitThisRoad) {
+            for (let ri = 0; ri < r.points.length - 1; ri++) {
+              const rpA = r.points[ri];
+              const rpB = r.points[ri + 1];
+              if (pointInPoly(rpA, outerCheck) || pointInPoly(rpB, outerCheck)) {
+                hitThisRoad = true;
+                break;
+              }
+              if (checkEdges.some(([e1, e2]) => segmentIntersection(rpA, rpB, e1, e2) !== null)) {
+                hitThisRoad = true;
+                break;
+              }
+            }
+          }
+
+          if (hitThisRoad) {
+            if (isMain) {
+              blocksMainRoad = true;
+              break;
+            } else {
+              minorRoadHits++;
+            }
+          }
+        }
+      }
+      if (blocksMainRoad) continue;
+
       const elev = sampleElevation(heightMap, cand.center);
       const dHub = dist(cand.center, hubPt);
+      const roadPenalty = minorRoadHits * 26;
 
       let score: number;
       if (isPrimary) {
         const idealD = Math.abs(dHub - (citW * 0.65 + 14));
-        score = elev * 42 - idealD * 0.55 + Math.min(minRivD, 18) * 0.4;
+        score = elev * 42 - idealD * 0.55 + Math.min(minRivD, 18) * 0.4 - roadPenalty;
       } else {
         const dFirst = citadels[0] ? dist(cand.center, citadels[0].center) : 40;
         let acrossRiver = 0;
@@ -584,7 +794,7 @@ export function generateCitadels(
             }
           }
         }
-        score = dFirst * 0.8 + acrossRiver + elev * 20;
+        score = dFirst * 0.8 + acrossRiver + elev * 20 - roadPenalty;
       }
 
       if (score > bestScore) {
@@ -618,8 +828,18 @@ export function generateCitadels(
     let bestEdgeIdx = 0;
     let bestEdgeDist = Infinity;
     for (let i = 0; i < edges.length; i++) {
-      if (dist(edges[i][0], edges[i][1]) < 6.5) continue;
-      const d = dist(mid(edges[i][0], edges[i][1]), hubPt);
+      if (dist(edges[i][0], edges[i][1]) < 6.2) continue;
+      const em = mid(edges[i][0], edges[i][1]);
+      let d = dist(em, hubPt);
+      if (roads.length > 0) {
+        let minRd = Infinity;
+        for (const r of roads) {
+          if (r.tier === 'dirt') continue;
+          const hd = nearestOnPolyline(em, r.points).dist;
+          if (hd < minRd) minRd = hd;
+        }
+        if (minRd < Infinity) d = minRd * 1.4 + dist(em, hubPt) * 0.15;
+      }
       if (d < bestEdgeDist) {
         bestEdgeDist = d;
         bestEdgeIdx = i;
@@ -659,7 +879,7 @@ export function generateCitadels(
     };
 
     const safeIn = innerPoly.length >= 3 ? innerPoly : bestOutline;
-    const interior = buildKeepAndWingsInsideCitadel(safeIn, gPos, isPrimary);
+    const interior = buildKeepAndWingsInsideCitadel(safeIn, gPos, isPrimary, chosenShape);
 
     citadels.push({
       id: isPrimary ? 'citadel_main' : `citadel_fort_${cIdx}`,

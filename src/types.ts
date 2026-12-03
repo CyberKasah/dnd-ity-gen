@@ -58,7 +58,7 @@ export type OuterDefenseType =
   | 'ravelins';
 export type OuterTowerShape = 'wood' | 'round' | 'square' | 'none';
 export type RiverMode = 'none' | 'through' | 'edge';
-export type RiverStyle = 'meander' | 'braided' | 'delta' | 'canal';
+export type RiverStyle = 'meander' | 'braided' | 'anastomosing' | 'delta' | 'canal';
 export type SeaSide = 'none' | 'south' | 'north' | 'west' | 'east';
 export type TowerShape = 'round' | 'square' | 'mix';
 export type PlazaShape = 'circle' | 'trapezoid' | 'polygon' | 'mix';
@@ -188,7 +188,11 @@ export interface CityConfig {
   riverSplits: number;
   riverTributaries: number;
   riverAngle: number;
+  riverSeedOffset?: number;
   maxBridges: number;
+  extraRiverBridges: number;
+  portBridgesEnabled: boolean;
+  portBridgeStyle: 'stone' | 'wood';
   hasFields: boolean;
   fieldDensity: number;
 
@@ -228,6 +232,8 @@ export interface CityConfig {
   cobbleDetail: number;
   showGrid: boolean;
   gridOpacity: number;
+  riversOnlyMode: boolean;
+  streetsOnlyMode: boolean;
   showDistricts: boolean;
 }
 
@@ -294,13 +300,16 @@ export const DEFAULT_CONFIG: CityConfig = {
   pierCount: 4,
   riverMode: 'through',
   riverStyle: 'meander',
-  riverWidth: 5.8,
+  riverWidth: 7.6,
   riverBends: 2,
   riverCurviness: 0.55,
-  riverSplits: 1,
+  riverSplits: 0,
   riverTributaries: 1,
   riverAngle: 0,
   maxBridges: 4,
+  extraRiverBridges: 0,
+  portBridgesEnabled: true,
+  portBridgeStyle: 'stone',
   hasFields: true,
   fieldDensity: 0.78,
 
@@ -340,6 +349,8 @@ export const DEFAULT_CONFIG: CityConfig = {
   cobbleDetail: 0.9,
   showGrid: true,
   gridOpacity: 0.16,
+  riversOnlyMode: false,
+  streetsOnlyMode: false,
   showDistricts: false,
 };
 
@@ -474,6 +485,40 @@ export interface RiverBranch {
   bankPoly: Polygon;
 }
 
+export interface WaterfallSpec {
+  pos: Vec2;
+  flowDir: Vec2;
+  width: number;
+  dropLen: number;
+  poolCenter: Vec2;
+  poolRadius: number;
+}
+
+export interface RiverRapidSpec {
+  pos: Vec2;
+  flowDir: Vec2;
+  width: number;
+}
+
+export interface CliffLedgeSpec {
+  points: Vec2[];
+  downSide: 1 | -1;
+  height: number;
+  closed?: boolean;
+}
+
+export interface RiverDepthField {
+  cols: number;
+  rows: number;
+  cellSize: number;
+  /** > 0 = глубина воды, <= 0 = расстояние до суши */
+  depth: Float32Array;
+  /** 0..1 маска локальных песчаных пляжей и отмелей */
+  sandMask: Float32Array;
+  /** 0..1 маска просвечивающих под водой песчаных отмелей (shoals) */
+  shoalMask: Float32Array;
+}
+
 export interface RiverData {
   mode: RiverMode;
   branches: RiverBranch[];
@@ -481,6 +526,16 @@ export interface RiverData {
   bankPolys: Polygon[];
   islandPolys: Polygon[];
   sandbars: Polygon[];
+  midstreamBars?: Polygon[];
+  oxbowPolys?: Polygon[];
+  oxbowBanks?: Polygon[];
+  cutbanks?: Vec2[][];
+  waterfalls?: WaterfallSpec[];
+  rapids?: RiverRapidSpec[];
+  cliffs?: CliffLedgeSpec[];
+  depthField?: RiverDepthField;
+  midWaterPolys?: Polygon[];
+  deepWaterPolys?: Polygon[];
   rocks: RiverRock[];
   embankmentPolys: Polygon[];
   watergates: { pos: Vec2; angle: number; width: number }[];
@@ -705,6 +760,7 @@ export interface CityData {
   sea: SeaData | null;
   river: RiverData | null;
   riverBridges: Bridge[];
+  portBridges?: Bridge[];
   citadel: CitadelData | null;
   citadels: CitadelData[];
   fields: FarmField[];
@@ -713,6 +769,7 @@ export interface CityData {
   roads: Road[];
   suburbRoads: Road[];
   pavedSurface: PolygonWithHoles[];
+  alleyPaving?: PolygonWithHoles[];
   districts: District[];
   blocks: CityBlock[];
   buildings: Building[];

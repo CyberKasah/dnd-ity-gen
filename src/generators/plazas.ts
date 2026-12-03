@@ -8,16 +8,18 @@ import {
   polyBounds,
   polyCentroid,
   polyEdges,
-  smoothPolyChaikin,
 } from '../core/poly';
+import { nearestOnPolyline } from '../core/spline';
 import {
+  add,
+  angleOf,
   clamp,
   dist,
-  dot,
   lerp,
   pointToSegmentDist,
-  rotateAround,
+  rotate,
   segmentIntersection,
+  sub,
 } from '../core/vec';
 import type {
   CityConfig,
@@ -26,192 +28,102 @@ import type {
   Plaza,
   Polygon,
   RiverData,
+  Road,
   SeaData,
   Vec2,
 } from '../types';
 
-function pickShape(
-  config: CityConfig,
-  rng: RNG,
-  index: number
-): 'circle' | 'trapezoid' | 'polygon' {
-  if (config.plazaShape !== 'mix') return config.plazaShape;
-  if (index === 0) return rng.pick(['polygon', 'trapezoid', 'circle']);
-  return rng.pick(['circle', 'polygon', 'trapezoid']);
-}
-
-function buildPlazaPolygon(
-  center: Vec2,
+function isWetOrUnsafeForPlaza(
+  pt: Vec2,
   radius: number,
-  shape: 'circle' | 'trapezoid' | 'polygon',
-  smoothing: number,
-  rng: RNG
-): Polygon {
-  if (shape === 'circle') {
-    const aspect = rng.range(0.92, 1.1);
-    const angle = rng.range(-0.35, 0.35);
-    const segs = 24;
-    const pts: Polygon = [];
-    for (let i = 0; i < segs; i++) {
-      const a = (i / segs) * Math.PI * 2;
-      pts.push(
-        rotateAround(
-          {
-            x: center.x + Math.cos(a) * radius * aspect,
-            y: center.y + Math.sin(a) * radius * (1 / aspect),
-          },
-          center,
-          angle
-        )
-      );
-    }
-    return ensurePositiveWinding(pts);
-  }
-
-  let base: Polygon;
-  if (shape === 'trapezoid') {
-    const wTop = radius * rng.range(1.18, 1.48);
-    const wBot = radius * rng.range(1.48, 1.82);
-    const h = radius * rng.range(1.2, 1.5);
-    const angle = rng.range(-0.22, 0.22);
-    base = [
-      { x: center.x - wTop * 0.5, y: center.y - h * 0.5 },
-      { x: center.x + wTop * 0.5, y: center.y - h * 0.5 },
-      { x: center.x + wBot * 0.5, y: center.y + h * 0.5 },
-      { x: center.x - wBot * 0.5, y: center.y + h * 0.5 },
-    ].map((p) => rotateAround(p, center, angle));
-  } else {
-    const sides = rng.int(5, 7);
-    const startAngle = rng.range(0, Math.PI * 2);
-    base = [];
-    for (let i = 0; i < sides; i++) {
-      const a = startAngle + (i / sides) * Math.PI * 2 + rng.range(-0.14, 0.14);
-      const r = radius * rng.range(0.88, 1.12);
-      base.push({
-        x: center.x + Math.cos(a) * r,
-        y: center.y + Math.sin(a) * r,
-      });
-    }
-  }
-
-  const iters = smoothing > 0.55 ? 2 : smoothing > 0.15 ? 1 : 0;
-  const ratio = 0.16 + smoothing * 0.14;
-  return ensurePositiveWinding(smoothPolyChaikin(base, iters, ratio));
-}
-
-/**
- * 100% строгая проверка диска площади против воды, берегов реки, моря и внутренней стены:
- * проверяет центр + 16 точек по окружности с запасом — площадь НИКОГДА не заедет в реку/море!
- */
-function isDiskStrictlyDryAndClear(
-  center: Vec2,
-  radius: number,
-  checkPoly: Polygon,
+  wallInnerPoly: Polygon,
+  gates: Gate[],
   innerWall: InnerWallData | null,
   river: RiverData | null,
-  sea: SeaData | null,
-  existing: Plaza[]
+  sea: SeaData | null
 ): boolean {
-  if (!pointInPoly(center, checkPoly)) return false;
+  const safeWall = offsetPoly(wallInnerPoly, radius + 3.6);
+  const container = safeWall.length >= 3 && polyArea(safeWall) > 120 ? safeWall : wallInnerPoly;
+  if (!pointInPoly(pt, container)) return true;
 
-  const samplePts: Vec2[] = [center];
-  const checkR = radius + 2.4;
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * Math.PI * 2;
-    samplePts.push({
-      x: center.x + Math.cos(a) * checkR,
-      y: center.y + Math.sin(a) * checkR,
-    });
+  for (const g of gates) {
+    if (dist(pt, g.pos) < radius + 9.0) return true;
   }
 
-  for (const p of samplePts) {
-    if (!pointInPoly(p, checkPoly)) return false;
+  if (innerWall && innerWall.outline.length >= 3) {
+    for (const [a, b] of polyEdges(innerWall.outline)) {
+      if (pointToSegmentDist(pt, a, b) < radius + 2.8) return true;
+    }
   }
 
   if (sea) {
-    for (const p of samplePts) {
-      if (pointInPoly(p, sea.waterPoly) || pointInPoly(p, sea.beachPoly)) return false;
+    if (pointInPoly(pt, sea.waterPoly) || pointInPoly(pt, sea.beachPoly)) return true;
+    if (sea.coastLine.length >= 2 && nearestOnPolyline(pt, sea.coastLine).dist < radius + 6.5) {
+      return true;
     }
   }
 
   if (river) {
-    const hostIsland = river.islandPolys.find((isl) => pointInPoly(center, isl));
-    if (hostIsland) {
-      const safeIsl = offsetPoly(hostIsland, 1.8);
-      if (safeIsl.length < 3 || polyArea(safeIsl) < Math.PI * radius * radius * 1.6) {
-        return false;
-      }
-      for (const p of samplePts) {
-        if (!pointInPoly(p, safeIsl)) return false;
-      }
+    // Точная проверка по скалярному полю глубины `depthField` (учитывает устья, заводи и реальную ширину!)
+    const df = river.depthField;
+    if (df) {
+      const gx = clamp(Math.round(pt.x / df.cellSize), 0, df.cols - 1);
+      const gy = clamp(Math.round(pt.y / df.cellSize), 0, df.rows - 1);
+      const dVal = df.depth[gy * df.cols + gx]; // > 0 вода, < 0 расстояние до суши
+      if (dVal > -(radius + 2.8)) return true;
     } else {
-      for (const p of samplePts) {
-        if (river.waterPolys.some((wp) => pointInPoly(p, wp))) return false;
-        if (river.bankPolys.some((bp) => pointInPoly(p, bp))) return false;
+      for (const wp of river.waterPolys) {
+        if (pointInPoly(pt, wp)) return true;
+      }
+      for (const bp of river.bankPolys) {
+        if (pointInPoly(pt, bp)) return true;
       }
     }
-  }
-
-  if (innerWall && innerWall.outline.length >= 3) {
-    const minClear = radius + innerWall.thickness * 0.5 + 3.0;
-    for (const [a, b] of polyEdges(innerWall.outline)) {
-      if (pointToSegmentDist(center, a, b) < minClear) return false;
-    }
-    for (const t of innerWall.towers) {
-      if (dist(center, t.center) < radius + t.radius + 2.2) return false;
-    }
-    for (const bs of innerWall.bastions) {
-      if (dist(center, bs.center) < radius + 4.2) return false;
+    for (const wf of river.waterfalls ?? []) {
+      if (dist(pt, wf.pos) < wf.width * 0.65 + radius + 4.5) return true;
+      if (dist(pt, wf.poolCenter) < wf.poolRadius + radius + 2.5) return true;
     }
   }
 
-  for (const other of existing) {
-    if (dist(center, other.center) < radius + other.radius + 22) return false;
-  }
-
-  return true;
+  return false;
 }
 
-function findGateAxesHub(gates: Gate[], fallbackCenter: Vec2): Vec2 {
-  if (gates.length < 2) return fallbackCenter;
-
-  if (gates.length >= 4) {
-    let bestPairA: [Gate, Gate] = [gates[0], gates[2]];
-    let minDot = 2;
-    for (let i = 1; i < gates.length; i++) {
-      const d = dot(gates[0].normal, gates[i].normal);
-      if (d < minDot) {
-        minDot = d;
-        bestPairA = [gates[0], gates[i]];
-      }
-    }
-    const others = gates.filter((g) => g !== bestPairA[0] && g !== bestPairA[1]);
-    if (others.length >= 2) {
-      const hit = segmentIntersection(
-        bestPairA[0].pos,
-        bestPairA[1].pos,
-        others[0].pos,
-        others[1].pos
-      );
-      if (hit) return hit;
-    }
+function buildPlazaPoly(
+  center: Vec2,
+  radius: number,
+  shape: Plaza['shape'],
+  angle: number
+): Polygon {
+  if (shape === 'circle') {
+    return circlePoly(center, radius, 18);
   }
-
-  let sx = 0;
-  let sy = 0;
-  for (const g of gates) {
-    sx += g.pos.x;
-    sy += g.pos.y;
+  if (shape === 'trapezoid') {
+    const rw = radius * 1.18;
+    const rh = radius * 0.92;
+    const pts: Vec2[] = [
+      { x: -rw * 0.9, y: -rh },
+      { x: rw * 0.9, y: -rh },
+      { x: rw * 1.08, y: rh },
+      { x: -rw * 1.08, y: rh },
+    ];
+    return ensurePositiveWinding(pts.map((p) => add(center, rotate(p, angle))));
   }
-  return lerp({ x: sx / gates.length, y: sy / gates.length }, fallbackCenter, 0.35);
+  const pts: Vec2[] = [];
+  for (let i = 0; i < 8; i++) {
+    const a = angle + (i / 8) * Math.PI * 2 + Math.PI / 8;
+    pts.push({
+      x: center.x + Math.cos(a) * radius * 1.05,
+      y: center.y + Math.sin(a) * radius * 1.05,
+    });
+  }
+  return ensurePositiveWinding(pts);
 }
 
 /**
- * Генерирует 1–3 сухих площади:
- * - Главная гражданская площадь (`plazas[0]`, `isMainCivic = true`) — в узле пересечения
- *   главных трактов от ворот (или ближайшей сухой точке внутри внутреннего пояса).
- * - При наличии порта (`sea !== null`) одна из вторичных площадей стремится встать ближе
- *   к портовому выходу, создавая торговую площадь у доков!
+ * ЭТАП 1 ПЛОЩАДЕЙ (v14):
+ * Создаёт ТОЛЬКО Главную площадь (1 шт.) на естественном сухом перекрёстке главных трактов.
+ * Вторичные площади НЕ ставятся в пустоте до дорог — они рождаются позже в `promoteSecondaryPlazasFromRoads`
+ * СТРОГО поверх реальных многолучевых перекрёстков (>= 3 улиц), связанных с Главной площадью!
  */
 export function generatePlazas(
   config: CityConfig,
@@ -222,112 +134,226 @@ export function generatePlazas(
   sea: SeaData | null,
   rng: RNG
 ): Plaza[] {
-  const count = clamp(Math.round(config.plazaCount), 0, 3);
-  if (count === 0) return [];
+  if (config.plazaCount <= 0 || wallInnerPoly.length < 3) return [];
 
   const bounds = polyBounds(wallInnerPoly);
-  const center0 = polyCentroid(wallInnerPoly);
-  const minDim = Math.min(bounds.w, bounds.h);
-  const baseRadius = clamp(minDim * 0.068 * config.plazaScale, 3.8, minDim * 0.11);
+  const cityCenter = polyCentroid(wallInnerPoly);
+  const mainRadius = clamp(Math.min(bounds.w, bounds.h) * 0.055, 4.3, 6.2);
 
-  const safeZone = offsetPoly(wallInnerPoly, baseRadius + 5.8);
-  const checkPoly = safeZone.length >= 3 ? safeZone : wallInnerPoly;
+  let targetPt = cityCenter;
+  if (gates.length >= 4) {
+    const sorted = gates
+      .slice()
+      .sort((a, b) => angleOf(sub(a.pos, cityCenter)) - angleOf(sub(b.pos, cityCenter)));
+    const half = Math.floor(sorted.length / 2);
+    const inter = segmentIntersection(
+      sorted[0].pos,
+      sorted[half].pos,
+      sorted[1].pos,
+      sorted[(1 + half) % sorted.length].pos
+    );
+    if (inter && pointInPoly(inter, wallInnerPoly)) {
+      targetPt = lerp(cityCenter, inter, 0.55);
+    }
+  } else if (innerWall && innerWall.innerPoly.length >= 3 && polyArea(innerWall.innerPoly) > 400) {
+    targetPt = polyCentroid(innerWall.innerPoly);
+  }
 
-  const idealHub = findGateAxesHub(gates, center0);
-  const plazas: Plaza[] = [];
-
-  for (let i = 0; i < count; i++) {
-    const isMain = i === 0;
-    const radius = baseRadius * (isMain ? 1.12 : 0.82) * rng.range(0.94, 1.06);
-    let center: Vec2 | null = null;
-
-    if (isMain) {
-      const prefInner =
-        innerWall && polyArea(innerWall.innerPoly) > 550 ? innerWall.innerPoly : null;
-
-      if (
-        (!prefInner || pointInPoly(idealHub, prefInner)) &&
-        isDiskStrictlyDryAndClear(idealHub, radius, checkPoly, innerWall, river, sea, plazas)
-      ) {
-        center = idealHub;
-      } else {
-        outerSearch: for (let rStep = 3; rStep <= minDim * 0.44; rStep += 3.0) {
-          const samples = 16;
-          const startAng = rng.range(0, Math.PI * 2);
-          for (let s = 0; s < samples; s++) {
-            const a = startAng + (s / samples) * Math.PI * 2;
-            const cand: Vec2 = {
-              x: idealHub.x + Math.cos(a) * rStep,
-              y: idealHub.y + Math.sin(a) * rStep,
-            };
-            if (prefInner && rStep < minDim * 0.25 && !pointInPoly(cand, prefInner)) continue;
-            if (isDiskStrictlyDryAndClear(cand, radius, checkPoly, innerWall, river, sea, plazas)) {
-              center = cand;
-              break outerSearch;
-            }
-          }
-        }
-      }
-    } else {
-      const mainC = plazas[0]?.center ?? center0;
-      const harborCenter =
-        sea && sea.piers.length > 0
-          ? sea.piers[Math.floor(sea.piers.length / 2)].start
-          : null;
-
+  let bestPt = targetPt;
+  if (isWetOrUnsafeForPlaza(bestPt, mainRadius, wallInnerPoly, gates, innerWall, river, sea)) {
+    let found = false;
+    for (let rad = 3.0; rad <= Math.max(bounds.w, bounds.h) * 0.44 && !found; rad += 2.6) {
+      const steps = Math.max(12, Math.round((2 * Math.PI * rad) / 4.0));
       let bestCand: Vec2 | null = null;
-      let bestScore = -Infinity;
-
-      for (let attempt = 0; attempt < 100; attempt++) {
+      let bestDist = Infinity;
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
         const cand: Vec2 = {
-          x: bounds.minX + bounds.w * rng.range(0.14, 0.86),
-          y: bounds.minY + bounds.h * rng.range(0.14, 0.86),
+          x: targetPt.x + Math.cos(a) * rad,
+          y: targetPt.y + Math.sin(a) * rad,
         };
-        if (!isDiskStrictlyDryAndClear(cand, radius, checkPoly, innerWall, river, sea, plazas)) {
+        if (isWetOrUnsafeForPlaza(cand, mainRadius, wallInnerPoly, gates, innerWall, river, sea)) {
           continue;
         }
-        const dMain = dist(cand, mainC);
-        let crossRiverBonus = 0;
-        if (river) {
-          for (let k = 1; k < 10; k++) {
-            const mp = lerp(mainC, cand, k / 10);
-            if (river.waterPolys.some((wp) => pointInPoly(mp, wp))) {
-              crossRiverBonus = 26;
-              break;
-            }
-          }
-        }
-        const harborBonus =
-          i === 1 && harborCenter ? Math.max(0, 32 - dist(cand, harborCenter) * 0.45) : 0;
-
-        const score =
-          Math.min(dMain, minDim * 0.68) + crossRiverBonus + harborBonus + rng.range(0, 6);
-        if (score > bestScore) {
-          bestScore = score;
+        const d = dist(cand, targetPt);
+        if (d < bestDist) {
+          bestDist = d;
           bestCand = cand;
         }
       }
-      center = bestCand;
+      if (bestCand) {
+        bestPt = bestCand;
+        found = true;
+      }
+    }
+  }
+
+  const shape: Plaza['shape'] =
+    config.layout === 'grid' || config.layout === 'linear'
+      ? 'polygon'
+      : rng.chance(0.65)
+        ? 'circle'
+        : 'polygon';
+  const poly = buildPlazaPoly(bestPt, mainRadius, shape, 0);
+
+  return [
+    {
+      id: 'plaza_main',
+      center: bestPt,
+      radius: mainRadius,
+      shape,
+      polygon: poly,
+      centerpiece: 'fountain',
+      isMainCivic: true,
+    },
+  ];
+}
+
+/**
+ * ЭТАП 2 ПЛОЩАДЕЙ (v14 — ZERO LOLLIPOPS!):
+ * Превращает реальные крупные перекрёстки уже построенной дорожной сети (степень >= 3 улиц!)
+ * в компактные вторичные площади, соединённые с Главной площадью по существующему тракту!
+ */
+export function promoteSecondaryPlazasFromRoads(
+  config: CityConfig,
+  basePlazas: Plaza[],
+  roads: Road[],
+  wallInnerPoly: Polygon,
+  gates: Gate[],
+  innerWall: InnerWallData | null,
+  river: RiverData | null,
+  sea: SeaData | null,
+  rng: RNG
+): Plaza[] {
+  const desiredTotal = clamp(Math.round(config.plazaCount), 0, 4);
+  if (desiredTotal <= basePlazas.length || roads.length === 0) return basePlazas;
+
+  const result: Plaza[] = basePlazas.slice();
+  const mainPlaza = result[0] ?? null;
+  const mainRadius = mainPlaza?.radius ?? 5.4;
+  const secRadius = clamp(mainRadius * 0.66, 3.2, 4.3);
+
+  const stoneRoads = roads.filter((r) => r.tier !== 'dirt' && r.points.length >= 2);
+  if (stoneRoads.length < 3) return result;
+
+  // Собираем ВСЕ реальные узлы перекрёстков сети (концы рёбер + геометрические пересечения)
+  const rawPts: Vec2[] = [];
+  for (const r of stoneRoads) {
+    rawPts.push(r.points[0], r.points[r.points.length - 1]);
+  }
+  for (let i = 0; i < stoneRoads.length; i++) {
+    const a = stoneRoads[i].points;
+    for (let j = i + 1; j < stoneRoads.length; j++) {
+      const b = stoneRoads[j].points;
+      for (let ia = 0; ia < a.length - 1; ia++) {
+        for (let ib = 0; ib < b.length - 1; ib++) {
+          const hit = segmentIntersection(a[ia], a[ia + 1], b[ib], b[ib + 1]);
+          if (hit) rawPts.push(hit);
+        }
+      }
+    }
+  }
+
+  // Кластеризуем близкие перекрёстки
+  const nodes: Vec2[] = [];
+  for (const p of rawPts) {
+    if (!nodes.some((n) => dist(n, p) < 3.2)) {
+      nodes.push(p);
+    }
+  }
+
+  interface JunctionCand {
+    pos: Vec2;
+    exitCount: number;
+    onMainArtery: boolean;
+    acrossRiverFromMain: boolean;
+    score: number;
+  }
+
+  const candidates: JunctionCand[] = [];
+  for (const pos of nodes) {
+    if (isWetOrUnsafeForPlaza(pos, secRadius, wallInnerPoly, gates, innerWall, river, sea)) {
+      continue;
+    }
+    if (result.some((pl) => dist(pl.center, pos) < mainRadius + secRadius + 18.0)) continue;
+
+    // Считаем реальные расходящиеся направления улиц на радиусе 3.2..9.5 кл. (минимум 3 ветки под разными углами!)
+    const exitAngles: number[] = [];
+    let onMainArtery = false;
+
+    for (const r of stoneRoads) {
+      const hit = nearestOnPolyline(pos, r.points);
+      if (hit.dist > r.width * 0.5 + 1.8) continue;
+      if (r.tier === 'main') onMainArtery = true;
+
+      for (const pt of r.points) {
+        const d = dist(pt, pos);
+        if (d >= 3.0 && d <= 10.0) {
+          const ang = angleOf(sub(pt, pos));
+          const dup = exitAngles.some(
+            (ea) => Math.abs(Math.atan2(Math.sin(ang - ea), Math.cos(ang - ea))) < 0.6
+          );
+          if (!dup) exitAngles.push(ang);
+        }
+      }
     }
 
-    if (!center) continue;
+    // ЖЁСТКОЕ ПРАВИЛО: вторичная площадь бывает ТОЛЬКО на реальном перекрёстке >= 3 улиц!
+    if (exitAngles.length < 3) continue;
 
-    const shape = pickShape(config, rng, i);
-    const polygon = buildPlazaPolygon(center, radius, shape, config.roadSmoothing, rng);
-    const centerpiece = isMain
-      ? rng.pick(['fountain', 'statue', 'market'] as const)
-      : rng.pick(['market', 'well', 'statue'] as const);
+    let acrossRiverFromMain = false;
+    if (river && mainPlaza) {
+      for (let k = 1; k < 12; k++) {
+        const probe = lerp(mainPlaza.center, pos, k / 12);
+        if (river.waterPolys.some((wp) => pointInPoly(probe, wp))) {
+          acrossRiverFromMain = true;
+          break;
+        }
+      }
+    }
 
-    plazas.push({
-      id: `plaza_${i}`,
-      center,
-      radius,
-      shape,
-      polygon: polygon.length >= 3 ? polygon : circlePoly(center, radius, 20),
-      centerpiece,
-      isMainCivic: isMain,
+    const dMain = mainPlaza ? dist(pos, mainPlaza.center) : 38;
+    const idealDistPenalty = Math.abs(dMain - 42) * 0.25;
+    const score =
+      exitAngles.length * 16 +
+      (onMainArtery ? 34 : 0) +
+      (acrossRiverFromMain ? 24 : 0) -
+      idealDistPenalty;
+
+    candidates.push({
+      pos,
+      exitCount: exitAngles.length,
+      onMainArtery,
+      acrossRiverFromMain,
+      score,
     });
   }
 
-  return plazas;
+  candidates.sort((a, b) => b.score - a.score);
+
+  const centerpieces: Plaza['centerpiece'][] = ['market', 'well', 'statue'];
+  for (const cand of candidates) {
+    if (result.length >= desiredTotal) break;
+    if (result.some((pl) => dist(pl.center, cand.pos) < secRadius * 2 + 22.0)) continue;
+
+    const shape: Plaza['shape'] =
+      config.layout === 'grid' || config.layout === 'linear'
+        ? 'polygon'
+        : rng.chance(0.55)
+          ? 'circle'
+          : 'polygon';
+    const poly = buildPlazaPoly(cand.pos, secRadius, shape, 0);
+
+    result.push({
+      id: `plaza_sec_${result.length}`,
+      center: cand.pos,
+      radius: secRadius,
+      shape,
+      polygon: poly,
+      centerpiece: centerpieces[(result.length - 1) % centerpieces.length],
+      isMainCivic: false,
+    });
+  }
+
+  return result;
 }

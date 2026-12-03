@@ -179,8 +179,10 @@ function updateHud(): void {
   const landmarksCount = city.buildings.filter((b) => b.isLandmark).length;
   const manorsCount = city.buildings.filter((b) => b.type === 'manor').length;
   const dryDockCount = city.sea?.dryDocks?.length ?? city.sea?.shipyardSlots.length ?? 0;
+  const portBrCount = city.portBridges?.length ?? 0;
+  const portBrLabel = portBrCount > 0 ? `, мостов: ${portBrCount}` : '';
   const portTag = city.sea
-    ? ` • Порт (${city.sea.piers.length} пирс., ${city.sea.ships.length} суд., доки: ${dryDockCount})`
+    ? ` • Порт (${city.sea.piers.length} пирс., ${city.sea.ships.length} суд., доки: ${dryDockCount}${portBrLabel})`
     : '';
   const citTag = city.citadels.length > 0 ? ` • Замков: ${city.citadels.length}` : '';
   const srcTag = city.importedSourceName
@@ -191,8 +193,37 @@ function updateHud(): void {
   const outW = W * pxPerCell;
   const outH = H * pxPerCell;
   const heavyWarn = outW * outH > 9600 * 7200 ? ' ⚠ тяжёлый PNG' : '';
-  hudInfo.textContent =
-    `${srcTag} • ${W}×${H} кл.${citTag}${portTag} • Домов: ${city.buildings.length} (знаковых: ${landmarksCount}, особн.: ${manorsCount}, комн.: ${totalRooms}) • PNG: ${outW}×${outH}px${heavyWarn}`;
+  if (config.riversOnlyMode) {
+    const styleNames: Record<string, string> = {
+      braided: 'Каскады и водопады',
+      anastomosing: 'Архипелаг островов',
+      delta: 'Многорукавная дельта',
+      meander: 'Извилистая долина',
+      canal: 'Канал',
+    };
+    const islC = city.river?.islandPolys.length ?? 0;
+    const wfC = city.river?.waterfalls?.length ?? 0;
+    const seaTag = city.sea ? ` • Море (${city.sea.side})` : '';
+    const wfTag = wfC > 0 ? ` • Водопадов: ${wfC}` : '';
+    hudInfo.textContent =
+      `[РЕЛЬЕФ И ВОДА] Сид ${seed} • ${W}×${H} кл.${seaTag} • ${styleNames[config.riverStyle] ?? config.riverStyle} • Островов: ${islC} • Притоков: ${config.riverTributaries}${wfTag}`;
+  } else if (config.streetsOnlyMode) {
+    const mainC = city.roads.filter((r) => r.tier === 'main').length;
+    const strC = city.roads.filter((r) => r.tier === 'street').length;
+    const alC = city.roads.filter((r) => r.tier === 'alley').length;
+    const dirtC = city.roads.filter((r) => r.tier === 'dirt').length;
+    const riverBrC = city.riverBridges.length;
+    const moatBrC = city.moatBridges.length;
+    const bridgesStr =
+      portBrCount > 0
+        ? `Мостов: ${riverBrC + moatBrC} (река: ${riverBrC}, ров: ${moatBrC}) + порт: ${portBrCount}`
+        : `Мостов: ${riverBrC + moatBrC} (река: ${riverBrC}, ров: ${moatBrC})`;
+    hudInfo.textContent =
+      `[РЕЖИМ УЛИЦ] ${srcTag} • ${W}×${H} кл. • Улиц: ${city.roads.length} (главн: ${mainC}, ул: ${strC}, переул: ${alC}, просёлк: ${dirtC}) • ${bridgesStr} • Кварталов: ${city.blocks.length} • Районов: ${city.districts.length}`;
+  } else {
+    hudInfo.textContent =
+      `${srcTag} • ${W}×${H} кл.${citTag}${portTag} • Домов: ${city.buildings.length} (знаковых: ${landmarksCount}, особн.: ${manorsCount}, комн.: ${totalRooms}) • PNG: ${outW}×${outH}px${heavyWarn}`;
+  }
 }
 
 function runRebuild(kind: ChangeKind, refit = false): void {
@@ -305,6 +336,14 @@ window.addEventListener('keydown', (e) => {
     config.showGrid = !config.showGrid;
     controls.sync();
     runRebuild('grid', false);
+  } else if (k === 'w') {
+    config.riversOnlyMode = !config.riversOnlyMode;
+    controls.sync();
+    runRebuild('geometry', false);
+  } else if (k === 'u') {
+    config.streetsOnlyMode = !config.streetsOnlyMode;
+    controls.sync();
+    runRebuild('geometry', false);
   } else if (k === 'd') {
     config.showDistricts = !config.showDistricts;
     controls.sync();

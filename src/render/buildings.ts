@@ -2299,7 +2299,7 @@ export function renderBuildingsAndProps(
     }
   }
   const trees = city.streetProps.filter((pr) => pr.kind === 'tree');
-  if (city.isVillageStyle && trees.length > 0) {
+  if ((city.isVillageStyle || city.config.riversOnlyMode) && trees.length > 0) {
     renderMergedTreeGroves(ctx, trees, shadow);
   } else {
     for (const pr of trees) {
