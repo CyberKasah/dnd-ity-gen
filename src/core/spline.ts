@@ -106,17 +106,58 @@ export function resamplePolyline(points: Vec2[], step = 1.0): Vec2[] {
 export function polylineToRibbon(points: Vec2[], halfWidth: number): Polygon {
   if (points.length < 2) return [];
 
+  // Вычисляем касательные и сглаженные нормали с защитой от обратного перехлёста на вогнутой стороне поворота
+  const tangents: Vec2[] = [];
+  const rawNormals: Vec2[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const prev = points[Math.max(0, i - 1)];
+    const next = points[Math.min(points.length - 1, i + 1)];
+    const t = norm(sub(next, prev));
+    tangents.push(t);
+    rawNormals.push(perp(t));
+  }
+
   const left: Vec2[] = [];
   const right: Vec2[] = [];
 
   for (let i = 0; i < points.length; i++) {
-    const prev = points[Math.max(0, i - 1)];
-    const next = points[Math.min(points.length - 1, i + 1)];
-    const tangent = norm(sub(next, prev));
-    const n = perp(tangent);
+    let n = rawNormals[i];
+    if (i > 0 && i < points.length - 1) {
+      const prevN = rawNormals[i - 1];
+      const nextN = rawNormals[i + 1];
+      const sx = prevN.x * 0.16 + n.x * 0.68 + nextN.x * 0.16;
+      const sy = prevN.y * 0.16 + n.y * 0.68 + nextN.y * 0.16;
+      const l = Math.hypot(sx, sy);
+      if (l > 1e-6) n = { x: sx / l, y: sy / l };
+    }
 
-    left.push(add(points[i], scale(n, halfWidth)));
-    right.push(add(points[i], scale(n, -halfWidth)));
+    const pL = add(points[i], scale(n, halfWidth));
+    const pR = add(points[i], scale(n, -halfWidth));
+
+    // На вогнутой стороне крутого изгиба предотвращаем обратный залом (который даёт V-дырку при булевом union!)
+    if (left.length > 0) {
+      const prevL = left[left.length - 1];
+      const stepL = sub(pL, prevL);
+      if (stepL.x * tangents[i].x + stepL.y * tangents[i].y < -0.02) {
+        left[left.length - 1] = { x: (prevL.x + pL.x) * 0.5, y: (prevL.y + pL.y) * 0.5 };
+      } else {
+        left.push(pL);
+      }
+    } else {
+      left.push(pL);
+    }
+
+    if (right.length > 0) {
+      const prevR = right[right.length - 1];
+      const stepR = sub(pR, prevR);
+      if (stepR.x * tangents[i].x + stepR.y * tangents[i].y < -0.02) {
+        right[right.length - 1] = { x: (prevR.x + pR.x) * 0.5, y: (prevR.y + pR.y) * 0.5 };
+      } else {
+        right.push(pR);
+      }
+    } else {
+      right.push(pR);
+    }
   }
 
   return [...left, ...right.reverse()];

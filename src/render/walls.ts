@@ -200,6 +200,46 @@ function drawWallCircuit(
     }
   }
 
+  // Сшиваем смежные отрезки стены в единые непрерывные цепочки (v36):
+  // теперь `ctx.lineJoin = 'round'` работает на КАЖДОМ изломе стены -> НОЛЬ треугольных V-дырочек на углах!
+  const wallChains: { pts: Vec2[]; closed: boolean }[] = [];
+  for (const [sA, sB] of segments) {
+    const last = wallChains[wallChains.length - 1];
+    if (last && dist(last.pts[last.pts.length - 1], sA) < 0.08) {
+      last.pts.push(sB);
+    } else {
+      wallChains.push({ pts: [sA, sB], closed: false });
+    }
+  }
+  if (wallChains.length >= 2) {
+    const first = wallChains[0];
+    const last = wallChains[wallChains.length - 1];
+    if (dist(last.pts[last.pts.length - 1], first.pts[0]) < 0.08) {
+      last.pts.push(...first.pts.slice(1));
+      wallChains.shift();
+    }
+  }
+  if (wallChains.length === 1 && wallChains[0].pts.length >= 4) {
+    const pts = wallChains[0].pts;
+    if (dist(pts[0], pts[pts.length - 1]) < 0.08) {
+      pts.pop();
+      wallChains[0].closed = true;
+    }
+  }
+
+  const strokeWallChains = () => {
+    for (const ch of wallChains) {
+      if (ch.pts.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(ch.pts[0].x, ch.pts[0].y);
+      for (let i = 1; i < ch.pts.length; i++) {
+        ctx.lineTo(ch.pts[i].x, ch.pts[i].y);
+      }
+      if (ch.closed) ctx.closePath();
+      ctx.stroke();
+    }
+  };
+
   ctx.save();
   ctx.lineCap = 'butt';
   ctx.lineJoin = 'round';
@@ -209,33 +249,18 @@ function drawWallCircuit(
     ctx.translate(0.38, 0.46);
     ctx.strokeStyle = `rgba(12, 14, 18, ${(0.38 * shadowIntensity).toFixed(3)})`;
     ctx.lineWidth = thickness + 0.2;
-    for (const [sA, sB] of segments) {
-      ctx.beginPath();
-      ctx.moveTo(sA.x, sA.y);
-      ctx.lineTo(sB.x, sB.y);
-      ctx.stroke();
-    }
+    strokeWallChains();
     ctx.restore();
   }
 
   if (isPalisade) {
     ctx.strokeStyle = 'rgba(72, 54, 34, 0.58)';
     ctx.lineWidth = thickness + 0.55;
-    for (const [sA, sB] of segments) {
-      ctx.beginPath();
-      ctx.moveTo(sA.x, sA.y);
-      ctx.lineTo(sB.x, sB.y);
-      ctx.stroke();
-    }
+    strokeWallChains();
 
     ctx.strokeStyle = '#754e2c';
     ctx.lineWidth = thickness * 0.72;
-    for (const [sA, sB] of segments) {
-      ctx.beginPath();
-      ctx.moveTo(sA.x, sA.y);
-      ctx.lineTo(sB.x, sB.y);
-      ctx.stroke();
-    }
+    strokeWallChains();
 
     const logR = Math.max(0.32, thickness * 0.27);
     const step = logR * 1.72;
@@ -257,30 +282,15 @@ function drawWallCircuit(
   } else {
     ctx.strokeStyle = '#1f1d1a';
     ctx.lineWidth = thickness + 0.26;
-    for (const [sA, sB] of segments) {
-      ctx.beginPath();
-      ctx.moveTo(sA.x, sA.y);
-      ctx.lineTo(sB.x, sB.y);
-      ctx.stroke();
-    }
+    strokeWallChains();
 
     ctx.strokeStyle = textures.stoneWall ?? '#969084';
     ctx.lineWidth = thickness;
-    for (const [sA, sB] of segments) {
-      ctx.beginPath();
-      ctx.moveTo(sA.x, sA.y);
-      ctx.lineTo(sB.x, sB.y);
-      ctx.stroke();
-    }
+    strokeWallChains();
 
     ctx.strokeStyle = '#b4aea2';
     ctx.lineWidth = thickness * 0.54;
-    for (const [sA, sB] of segments) {
-      ctx.beginPath();
-      ctx.moveTo(sA.x, sA.y);
-      ctx.lineTo(sB.x, sB.y);
-      ctx.stroke();
-    }
+    strokeWallChains();
 
     ctx.strokeStyle = 'rgba(34, 30, 26, 0.42)';
     ctx.lineWidth = 0.1;
@@ -597,25 +607,162 @@ export function renderCityWalls(
   }
 
   for (const cit of city.citadels) {
-    if (cit.wallOutline.length < 3) continue;
-    drawWallCircuit(
-      ctx,
-      cit.wallOutline,
-      cit.isPrimary ? 1.75 : 1.45,
-      false,
-      [cit.gate],
-      [],
-      textures,
-      shadowIntensity
-    );
+    if (cit.hasWalls !== false && cit.wallOutline.length >= 3) {
+      const citWallT =
+        cit.era === 'romanesque'
+          ? 2.0
+          : cit.era === 'gothic'
+            ? 1.55
+            : cit.isPrimary
+              ? 1.7
+              : 1.4;
+      drawWallCircuit(
+        ctx,
+        cit.wallOutline,
+        citWallT,
+        false,
+        [cit.gate],
+        [],
+        textures,
+        shadowIntensity
+      );
+    }
+    // Башни (и на крепостных стенах, и угловые башенки-турели у замков БЕЗ стен!)
     for (const t of cit.towers) {
       drawTower(ctx, t, false, shadowIntensity);
     }
   }
 
-  if (city.sea && city.sea.harborBeacons.length > 0) {
-    for (const beacon of city.sea.harborBeacons) {
-      drawTower(ctx, beacon, false, shadowIntensity);
-    }
-  }
+  // Большой Маяк в v32 стал полноценным входимым знаковым зданием (`isLighthouse`)
+  // и рисуется в `render/buildings.ts` (в режиме интерьеров — залы и винтовая лестница, в режиме крыш — фонарь и луч!).
+  void drawGrandLighthouse;
 }
+
+/**
+ * УНИКАЛЬНЫЙ БОЛЬШОЙ МАЯК ГАВАНИ (v31):
+ * - Восьмиугольный массивный каменный фундамент-бастион;
+ * - Высокая белёная башня с багрово-красной морской полосой;
+ * - Железная круговая смотровая галерея с перилами;
+ * - Стеклянный фонарный купол с ярким золотым огнём и мягким лучом света в открытое море!
+ */
+function drawGrandLighthouse(
+  ctx: CanvasRenderingContext2D,
+  beacon: Tower,
+  seaSide: CityData['config']['seaSide'],
+  shadowIntensity: number
+): void {
+  const { x, y } = beacon.center;
+  const r = beacon.radius;
+  const beamAngle =
+    seaSide === 'south'
+      ? Math.PI * 0.5
+      : seaSide === 'north'
+        ? -Math.PI * 0.5
+        : seaSide === 'east'
+          ? 0
+          : Math.PI;
+
+  ctx.save();
+  ctx.translate(x, y);
+
+  // 1. Мягкий светящийся луч Маяка, уходящий далеко в открытое море
+  ctx.save();
+  ctx.rotate(beamAngle + 0.18);
+  const beamLen = r * 5.8;
+  const beamGrad = ctx.createRadialGradient(0, 0, r * 0.3, 0, 0, beamLen);
+  beamGrad.addColorStop(0.0, 'rgba(255, 240, 168, 0.42)');
+  beamGrad.addColorStop(0.45, 'rgba(255, 224, 128, 0.18)');
+  beamGrad.addColorStop(1.0, 'rgba(255, 214, 108, 0.0)');
+  ctx.fillStyle = beamGrad;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.arc(0, 0, beamLen, -0.34, 0.34);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 2. Глубокая тень башни Маяка на воду и каменный мол
+  if (shadowIntensity > 0.02) {
+    ctx.fillStyle = `rgba(8, 16, 26, ${(0.52 * shadowIntensity).toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(0.95, 1.15, r * 1.24, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 3. Восьмиугольный массивный каменный фундамент-цоколь
+  const octR = r * 1.24;
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const px = Math.cos(a) * octR;
+    const py = Math.sin(a) * octR;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#9c968b';
+  ctx.fill();
+  ctx.strokeStyle = '#1f1d1a';
+  ctx.lineWidth = 0.2;
+  ctx.stroke();
+
+  // 4. Внешняя белёная каменная башня Маяка
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.94, 0, Math.PI * 2);
+  ctx.fillStyle = '#e6dfd0';
+  ctx.fill();
+  ctx.strokeStyle = '#26231e';
+  ctx.lineWidth = 0.16;
+  ctx.stroke();
+
+  // 5. Контрастное бордово-красное морское кольцо
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.74, 0, Math.PI * 2);
+  ctx.fillStyle = '#9e342d';
+  ctx.fill();
+  ctx.strokeStyle = '#2e1614';
+  ctx.lineWidth = 0.12;
+  ctx.stroke();
+
+  // 6. Круговая кованая смотровая галерея (тёмное железо + радиальные стойки)
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.56, 0, Math.PI * 2);
+  ctx.fillStyle = '#505660';
+  ctx.fill();
+  ctx.strokeStyle = '#1a1c20';
+  ctx.lineWidth = 0.12;
+  ctx.stroke();
+
+  ctx.strokeStyle = '#23262c';
+  ctx.lineWidth = 0.08;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * r * 0.34, Math.sin(a) * r * 0.34);
+    ctx.lineTo(Math.cos(a) * r * 0.56, Math.sin(a) * r * 0.56);
+    ctx.stroke();
+  }
+
+  // 7. Стеклянная фонарная камера с сияющим золотым огнём маяка!
+  const glowGrad = ctx.createRadialGradient(0, 0, 0.08, 0, 0, r * 0.44);
+  glowGrad.addColorStop(0.0, '#fffce0');
+  glowGrad.addColorStop(0.45, '#ffd454');
+  glowGrad.addColorStop(0.85, '#e88b22');
+  glowGrad.addColorStop(1.0, '#784118');
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.36, 0, Math.PI * 2);
+  ctx.fillStyle = glowGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#241e18';
+  ctx.lineWidth = 0.1;
+  ctx.stroke();
+
+  // Медный шпиль-навершие в самом центре фонаря
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.1, 0, Math.PI * 2);
+  ctx.fillStyle = '#384c46';
+  ctx.fill();
+
+  ctx.restore();
+}
+

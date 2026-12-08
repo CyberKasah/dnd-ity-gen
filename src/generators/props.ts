@@ -1,5 +1,6 @@
 import { RNG } from '../core/rng';
 import {
+  isPavedGreenSliver,
   offsetPoly,
   pointInPoly,
   pointInPolyWithHoles,
@@ -779,10 +780,43 @@ export function generateStreetProps(
   const greenD = config.greeneryDensity;
   const districtById = new Map<string, District>(districts.map((d) => [d.id, d]));
 
+  // 100% СИНХРОНИЗАЦИЯ С РЕНДЕРОМ (v52): отфильтровываем из дыр `pavedSurface` ровно те же
+  // обрезки, что замащивает `terrain.ts` (`isPavedGreenSliver`) ->
+  // НИ ОДНО дерево, куст, живая изгородь или клумба НИКОГДА не прорастут сквозь брусчатку!
+  const effectivePavedSurface = pavedSurface.map((pwh) => ({
+    outer: pwh.outer,
+    holes: pwh.holes.filter((h) => !isPavedGreenSliver(h, Boolean(config.urbanizedPaving))),
+  }));
+
   const isOnAnyRoad = (pt: Vec2, extraPad = 0.2): boolean => {
-    if (pavedSurface.some((pwh) => pointInPolyWithHoles(pt, pwh))) return true;
+    const checkPts: Vec2[] =
+      extraPad > 0.08
+        ? [
+            pt,
+            { x: pt.x + extraPad, y: pt.y },
+            { x: pt.x - extraPad, y: pt.y },
+            { x: pt.x, y: pt.y + extraPad },
+            { x: pt.x, y: pt.y - extraPad },
+          ]
+        : [pt];
+
+    for (const cp of checkPts) {
+      if (effectivePavedSurface.some((pwh) => pointInPolyWithHoles(cp, pwh))) return true;
+    }
     for (const sr of suburbRoads) {
       if (nearestOnPolyline(pt, sr.points).dist < sr.width * 0.5 + extraPad) return true;
+    }
+    return false;
+  };
+
+  const allGardenBeds: Polygon[] = blocks.flatMap((blk) => blk.gardenBeds);
+  const isNearAnyGardenBed = (pt: Vec2, pad = 0.85): boolean => {
+    for (const bed of allGardenBeds) {
+      if (bed.length < 3) continue;
+      if (pointInPoly(pt, bed)) return true;
+      for (const [b1, b2] of polyEdges(bed)) {
+        if (pointToSegmentDist(pt, b1, b2) < pad) return true;
+      }
     }
     return false;
   };
@@ -797,8 +831,22 @@ export function generateStreetProps(
   const isOnRiverBank = (pt: Vec2): boolean =>
     river ? river.bankPolys.some((bp) => pointInPoly(pt, bp)) : false;
 
+  const bridgeExclusionPolys: Polygon[] = bridges.map((br) => {
+    const bDir: Vec2 = { x: Math.cos(br.angle), y: Math.sin(br.angle) };
+    const bSide: Vec2 = { x: -bDir.y, y: bDir.x };
+    const hl = br.length * 0.5 + 4.8;
+    const hw = br.width * 0.5 + 1.8;
+    return [
+      add(add(br.center, scale(bDir, -hl)), scale(bSide, -hw)),
+      add(add(br.center, scale(bDir, hl)), scale(bSide, -hw)),
+      add(add(br.center, scale(bDir, hl)), scale(bSide, hw)),
+      add(add(br.center, scale(bDir, -hl)), scale(bSide, hw)),
+    ];
+  });
+
   const isOnBridge = (pt: Vec2): boolean =>
-    bridges.some((br) => pointInPoly(pt, br.polygon));
+    bridges.some((br) => pointInPoly(pt, br.polygon)) ||
+    bridgeExclusionPolys.some((bp) => pointInPoly(pt, bp));
 
   const isOnInnerOrOuterFort = (pt: Vec2, pad = 1.2): boolean => {
     if (innerWall) {
@@ -1010,6 +1058,185 @@ export function generateStreetProps(
     }
 
     // Ящики и бочки вдоль ступенчатых деревянных причалов-настилов
+    // --- 0.6. ЖИВЫЕ ПОРТОВЫЕ ГРУЗЫ НА КАМЕННОЙ ПЛАТФОРМЕ (v33):
+    // Вместо пустых одиноких повозок — плотные штабеля ящиков, бочек, корабельного леса и торговые лотки
+    // у оснований пирсов, верфей и перед портовыми складами!
+    if (streetD > 0.1 && sea.quayPoly.length >= 3) {
+      const seaOutV: Vec2 =
+        sea.side === 'south'
+          ? { x: 0, y: 1 }
+          : sea.side === 'north'
+            ? { x: 0, y: -1 }
+            : sea.side === 'east'
+              ? { x: 1, y: 0 }
+              : { x: -1, y: 0 };
+      const seaInV = scale(seaOutV, -1);
+      const alongV = perp(seaOutV);
+      const quayAng = angleOf(alongV);
+      const safeQuay = offsetPoly(sea.quayPoly, 1.0);
+
+      const canPlaceHarborCargo = (pt: Vec2, rad: number): boolean => {
+        if (safeQuay.length >= 3 && !pointInPoly(pt, safeQuay)) return false;
+        if (pointInPoly(pt, wallOuterPoly)) return false;
+        if (isInWaterOrMoat(pt) || isOnBridge(pt) || isOnInnerOrOuterFort(pt, 0.9)) return false;
+        if (!isClearOfAllBuildings(pt, rad + 0.55)) return false;
+        if ((sea.dryDocks ?? []).some((dd) => pointInPoly(pt, dd.basinPoly) || pointInPoly(pt, dd.wallPoly))) {
+          return false;
+        }
+        if (props.some((pr) => dist(pt, pr.pos) < (pr.w + rad * 2) * 0.45)) return false;
+        return true;
+      };
+
+      const spawnCargoCluster = (centerPt: Vec2, kindMode: 'crates' | 'timber' | 'market') => {
+        if (kindMode === 'timber') {
+          if (canPlaceHarborCargo(centerPt, 1.35)) {
+            props.push({
+              kind: 'timber_pile',
+              pos: centerPt,
+              w: 2.7,
+              h: 1.2,
+              angle: quayAng + rng.range(-0.08, 0.08),
+            });
+          }
+          for (const off of [
+            { u: 1.9, v: 0.35 },
+            { u: -1.8, v: -0.25 },
+            { u: 1.4, v: -0.65 },
+          ]) {
+            const p = add(add(centerPt, scale(alongV, off.u)), scale(seaInV, off.v));
+            if (canPlaceHarborCargo(p, 0.45)) {
+              props.push({
+                kind: rng.chance(0.5) ? 'barrel' : 'crate',
+                pos: p,
+                w: 0.78,
+                h: 0.78,
+                angle: quayAng + rng.range(-0.15, 0.15),
+              });
+            }
+          }
+          return;
+        }
+
+        if (kindMode === 'market') {
+          if (canPlaceHarborCargo(centerPt, 1.15)) {
+            props.push({
+              kind: 'stall',
+              pos: centerPt,
+              w: 2.2,
+              h: 1.15,
+              angle: quayAng,
+              color: rng.pick(STALL_COLORS),
+            });
+          }
+          const bPt = add(centerPt, scale(alongV, 1.7));
+          if (canPlaceHarborCargo(bPt, 0.45)) {
+            props.push({ kind: 'barrel', pos: bPt, w: 0.76, h: 0.76, angle: 0 });
+          }
+          return;
+        }
+
+        // Плотный грузовой штабель из 4–6 ящиков и бочек!
+        const offsets = [
+          { u: -0.85, v: -0.45 },
+          { u: 0.05, v: -0.45 },
+          { u: 0.95, v: -0.42 },
+          { u: -0.5, v: 0.48 },
+          { u: 0.45, v: 0.5 },
+          { u: 1.35, v: 0.35 },
+        ];
+        for (const off of offsets) {
+          if (!rng.chance(0.84)) continue;
+          const p = add(add(centerPt, scale(alongV, off.u)), scale(seaInV, off.v));
+          if (!canPlaceHarborCargo(p, 0.42)) continue;
+          const isBarrel = rng.chance(0.42);
+          props.push({
+            kind: isBarrel ? 'barrel' : 'crate',
+            pos: p,
+            w: isBarrel ? 0.76 : 0.82,
+            h: isBarrel ? 0.76 : 0.82,
+            angle: quayAng + rng.range(-0.18, 0.18),
+          });
+        }
+      };
+
+      // 1) Грузовые штабеля по обе стороны основания каждого грузового пирса
+      for (const pr of sea.piers) {
+        if (pr.style !== 'wood') continue;
+        for (const sgn of [-1, 1]) {
+          const base = add(add(pr.start, scale(seaInV, 3.6)), scale(alongV, sgn * (pr.width * 0.5 + 3.2)));
+          spawnCargoCluster(base, rng.chance(0.75) ? 'crates' : 'market');
+        }
+      }
+
+      // 2) Штабеля корабельного леса и бочек смолы рядом с каждой верфью
+      for (const dd of sea.dryDocks ?? []) {
+        for (const sgn of [-1, 1]) {
+          const base = add(add(dd.pos, scale(seaInV, dd.length * 0.35)), scale(alongV, sgn * (dd.width * 0.5 + 4.4)));
+          spawnCargoCluster(base, 'timber');
+        }
+      }
+
+      // 3) Товарные ящики, бочки, тележки и рыночные лотки перед фасадами портовых зданий
+      for (const b of buildings) {
+        const bc = polyCentroid(b.footprint);
+        if (!pointInPoly(bc, sea.quayPoly) || b.isLighthouse) continue;
+        const fm = mid(b.frontEdge[0], b.frontEdge[1]);
+        const fDir = norm(sub(b.frontEdge[1], b.frontEdge[0]));
+        let fOut = perp(fDir);
+        if (dot(fOut, sub(fm, bc)) < 0) fOut = scale(fOut, -1);
+        const clusterPt = add(fm, scale(fOut, 1.8));
+        if (b.type === 'warehouse') {
+          spawnCargoCluster(clusterPt, 'crates');
+        } else if (b.type === 'shop') {
+          spawnCargoCluster(clusterPt, rng.chance(0.65) ? 'market' : 'crates');
+        } else if (b.type === 'tavern') {
+          spawnCargoCluster(clusterPt, 'crates');
+          const benchPt = add(add(fm, scale(fOut, 1.25)), scale(fDir, -2.2));
+          if (canPlaceHarborCargo(benchPt, 0.65)) {
+            props.push({ kind: 'bench', pos: benchPt, w: 1.65, h: 0.52, angle: angleOf(fDir) });
+          }
+        } else if (b.type === 'smithy') {
+          spawnCargoCluster(clusterPt, 'timber');
+        } else if (rng.chance(0.55)) {
+          spawnCargoCluster(clusterPt, 'crates');
+        }
+      }
+
+      // 4) Оживлённый причальный променад вдоль всей набережной (грузы, шатры, тележки и фонари — v45)
+      if (sea.coastLine.length >= 6) {
+        const qS = Math.floor(sea.coastLine.length * 0.11);
+        const qE = Math.ceil(sea.coastLine.length * 0.89);
+        for (let ci = qS; ci <= qE; ci += 2) {
+          const cp = sea.coastLine[ci];
+          const promPt = add(cp, scale(seaInV, 3.0));
+          const mode = ci % 6 === 0 ? 'market' : ci % 4 === 0 ? 'timber' : 'crates';
+          spawnCargoCluster(promPt, mode);
+
+          // Тележка грузчиков на променаде
+          if (ci % 4 === 1) {
+            const cartPt = add(cp, scale(seaInV, 4.6));
+            if (canPlaceHarborCargo(cartPt, 1.15)) {
+              props.push({
+                kind: 'handcart',
+                pos: cartPt,
+                w: 1.9,
+                h: 1.0,
+                angle: quayAng + rng.range(-0.22, 0.22),
+              });
+            }
+          }
+
+          // Портовые фонари вдоль набережной и проспекта
+          if (ci % 3 === 0) {
+            const lampPt = add(cp, scale(seaInV, 1.45));
+            if (canPlaceHarborCargo(lampPt, 0.35) && !props.some((pr) => pr.kind === 'lamp' && dist(pr.pos, lampPt) < 6.5)) {
+              props.push({ kind: 'lamp', pos: lampPt, w: 0.45, h: 0.45, angle: 0 });
+            }
+          }
+        }
+      }
+    }
+
     if (streetD > 0.1) {
       for (const bw of sea.boardwalks ?? []) {
         const bc = polyCentroid(bw.polygon);
@@ -1133,6 +1360,7 @@ export function generateStreetProps(
       const pos = add(p, scale(perp(tangent), side * (r.width * 0.2)));
 
       if (isInWaterOrMoat(pos) || isOnBridge(pos) || isOnInnerOrOuterFort(pos)) continue;
+      if (sea && pointInPoly(pos, sea.quayPoly)) continue;
       if (plazas.some((pl) => dist(pos, pl.center) < pl.radius + 1.6)) continue;
       if (props.some((pr) => dist(pos, pr.pos) < 5.0)) continue;
       if (!isClearOfAllBuildings(pos, 1.3)) continue;
@@ -1167,17 +1395,35 @@ export function generateStreetProps(
       }
     }
 
-    const crateCount = Math.round(buildings.length * 0.38 * streetD);
+    const crateCount = Math.round(buildings.length * 0.32 * streetD);
     for (let i = 0; i < crateCount; i++) {
       const b = rng.pick(buildings);
-      if (!b || b.type === 'temple' || b.type === 'townhall') continue;
+      if (!b || b.type === 'temple' || b.type === 'townhall' || b.type === 'castle') continue;
       const [e1, e2] = rng.pick(polyEdges(b.footprint));
       const dir = norm(sub(e2, e1));
       const outward = scale(perp(dir), -1);
-      const pos = add(lerp(e1, e2, rng.range(0.25, 0.75)), scale(outward, 0.65));
-      if (isOnAnyRoad(pos, 0.2) || isInWaterOrMoat(pos) || isOnInnerOrOuterFort(pos, 0.6)) continue;
-      if (buildings.some((ob) => pointInPoly(pos, ob.footprint))) continue;
-      if (props.some((pr) => dist(pos, pr.pos) < 1.15)) continue;
+      const pos = add(lerp(e1, e2, rng.range(0.25, 0.75)), scale(outward, 0.68));
+      if (isOnAnyRoad(pos, 0.45) || isInWaterOrMoat(pos) || isOnInnerOrOuterFort(pos, 0.6)) continue;
+      if (isNearAnyGardenBed(pos, 0.65)) continue;
+      // НЕ ставим бочки и ящики в тесных узких щелях между плотно стоящими домами!
+      // Проверяем, что до ЛЮБОГО другого здания минимум 2.4 кл. свободного двора!
+      let inTightAlley = false;
+      for (const ob of buildings) {
+        if (ob.id === b.id) continue;
+        if (pointInPoly(pos, ob.footprint)) {
+          inTightAlley = true;
+          break;
+        }
+        for (const [oe1, oe2] of polyEdges(ob.footprint)) {
+          if (pointToSegmentDist(pos, oe1, oe2) < 2.35) {
+            inTightAlley = true;
+            break;
+          }
+        }
+        if (inTightAlley) break;
+      }
+      if (inTightAlley) continue;
+      if (props.some((pr) => dist(pos, pr.pos) < 1.25)) continue;
       props.push({
         kind: rng.chance(0.55) ? 'barrel' : 'crate',
         pos,
@@ -1256,27 +1502,79 @@ export function generateStreetProps(
     const cb = polyBounds(zone);
     const courtCenter = polyCentroid(zone);
 
-    if (
-      streetD > 0.25 &&
-      courtArea > 34 &&
-      rng.chance(0.42 * streetD) &&
-      pointInPoly(courtCenter, zone) &&
-      !isOnAnyRoad(courtCenter, 0.4) &&
-      !isInWaterOrMoat(courtCenter) &&
-      !isOnInnerOrOuterFort(courtCenter, 1.2) &&
-      isClearOfAllBuildings(courtCenter, 1.2) &&
-      !citadels.some((c) => pointInPoly(courtCenter, c.outerPoly))
-    ) {
-      props.push({ kind: 'well', pos: courtCenter, w: 1.55, h: 1.55, angle: 0 });
+    if (streetD > 0.25 && courtArea > 36 && rng.chance(0.42 * streetD)) {
+      // Ищем чистое место под колодец (сначала центр, если там огород — аккуратно сдвигаем рядом с ним!)
+      const wellCands: Vec2[] = [
+        courtCenter,
+        { x: courtCenter.x + 2.6, y: courtCenter.y },
+        { x: courtCenter.x - 2.6, y: courtCenter.y },
+        { x: courtCenter.x, y: courtCenter.y + 2.4 },
+        { x: courtCenter.x, y: courtCenter.y - 2.4 },
+      ];
+      for (const wc of wellCands) {
+        if (
+          pointInPoly(wc, zone) &&
+          !isOnAnyRoad(wc, 0.85) &&
+          !isInWaterOrMoat(wc) &&
+          !isOnInnerOrOuterFort(wc, 1.2) &&
+          !isNearAnyGardenBed(wc, 1.15) &&
+          isClearOfAllBuildings(wc, 1.35) &&
+          !citadels.some((c) => pointInPoly(wc, c.outerPoly)) &&
+          !props.some((pr) => dist(wc, pr.pos) < (pr.w + 1.55) * 0.65)
+        ) {
+          const isNobleGarden = blkDist?.type === 'noble' && courtArea > 50;
+          props.push({
+            kind: isNobleGarden ? 'fountain' : 'well',
+            pos: wc,
+            w: isNobleGarden ? 2.1 : 1.55,
+            h: isNobleGarden ? 2.1 : 1.55,
+            angle: 0,
+          });
+          break;
+        }
+      }
     }
 
-    // Уличные деревянные сортиры (outhouse) ТОЛЬКО во дворах бедных/ремесленных/обычных кварталов (НИКОГДА у знати!)
-    if (!isRichBlock && streetD > 0.2 && courtArea > 18 && rng.chance(blkDist?.type === 'slums' ? 0.82 : 0.48)) {
+    // УХОЖЕННЫЕ ДЕКОРАТИВНЫЕ САДЫ (клумбы и скамейки) во дворах Знатного, Торгового и Жилого районов (v36)!
+    if (
+      greenD > 0.15 &&
+      courtArea > 32 &&
+      (isRichBlock || (blkDist?.type === 'residential' && blk.gardenBeds.length === 0))
+    ) {
+      const flowerTarget = isRichBlock ? 2 : 1;
+      let flowersPlaced = 0;
+      for (let att = 0; att < 14 && flowersPlaced < flowerTarget; att++) {
+        const pt: Vec2 = { x: rng.range(cb.minX + 0.8, cb.maxX - 0.8), y: rng.range(cb.minY + 0.8, cb.maxY - 0.8) };
+        if (!pointInPoly(pt, zone) || isOnAnyRoad(pt, 1.25) || isInWaterOrMoat(pt)) continue;
+        if (isNearAnyGardenBed(pt, 1.1) || !isClearOfAllBuildings(pt, 1.3)) continue;
+        if (props.some((pr) => dist(pt, pr.pos) < (pr.w + 2.1) * 0.6)) continue;
+        props.push({
+          kind: 'flowerbed',
+          pos: pt,
+          w: 2.1,
+          h: 1.05,
+          angle: rng.pick([0, Math.PI * 0.5]),
+        });
+        flowersPlaced++;
+      }
+      if (isRichBlock && rng.chance(0.7)) {
+        for (let att = 0; att < 10; att++) {
+          const pt: Vec2 = { x: rng.range(cb.minX + 0.8, cb.maxX - 0.8), y: rng.range(cb.minY + 0.8, cb.maxY - 0.8) };
+          if (!pointInPoly(pt, zone) || isOnAnyRoad(pt, 0.85) || isInWaterOrMoat(pt)) continue;
+          if (!isClearOfAllBuildings(pt, 1.1) || props.some((pr) => dist(pt, pr.pos) < 1.9)) continue;
+          props.push({ kind: 'bench', pos: pt, w: 1.55, h: 0.5, angle: rng.pick([0, Math.PI * 0.5]) });
+          break;
+        }
+      }
+    }
+
+    // Уличные деревянные сортиры (outhouse) ТОЛЬКО внутри просторных закрытых дворов (courtArea >= 32, не у мостов и улиц!)
+    if (!isRichBlock && streetD > 0.2 && courtArea >= 32 && rng.chance(blkDist?.type === 'slums' ? 0.78 : 0.44)) {
       for (let att = 0; att < 12; att++) {
         const pt: Vec2 = { x: rng.range(cb.minX, cb.maxX), y: rng.range(cb.minY, cb.maxY) };
-        if (!pointInPoly(pt, zone) || isOnAnyRoad(pt, 0.5) || isInWaterOrMoat(pt)) continue;
+        if (!pointInPoly(pt, zone) || isOnAnyRoad(pt, 0.75) || isInWaterOrMoat(pt) || isOnBridge(pt)) continue;
         if (blk.paths.some(([pa, pb]) => pointToSegmentDist(pt, pa, pb) < 1.1)) continue;
-        if (blk.gardenBeds.some((bed) => pointInPoly(pt, bed))) continue;
+        if (isNearAnyGardenBed(pt, 0.95)) continue;
         if (!isClearOfAllBuildings(pt, 0.85)) continue;
         if (props.some((pr) => dist(pt, pr.pos) < 1.8)) continue;
         props.push({
@@ -1297,11 +1595,23 @@ export function generateStreetProps(
         const dir = norm(sub(f2, f1));
         const inward = perp(dir);
         const pos = add(mid(f1, f2), scale(inward, 0.5));
-        if (pointInPoly(pos, blk.courtyardPoly) && isClearOfAllBuildings(pos, 0.45)) {
+        const hwLen = Math.min(flen * 0.82, 3.2);
+        const hEndA = add(pos, scale(dir, -hwLen * 0.48));
+        const hEndB = add(pos, scale(dir, hwLen * 0.48));
+        const hedgeClear =
+          pointInPoly(pos, blk.courtyardPoly) &&
+          pointInPoly(hEndA, blk.courtyardPoly) &&
+          pointInPoly(hEndB, blk.courtyardPoly) &&
+          !isOnAnyRoad(pos, 0.85) &&
+          !isOnAnyRoad(hEndA, 0.75) &&
+          !isOnAnyRoad(hEndB, 0.75) &&
+          !isInWaterOrMoat(pos) &&
+          isClearOfAllBuildings(pos, 0.55);
+        if (hedgeClear) {
           props.push({
             kind: 'hedge',
             pos,
-            w: Math.min(flen * 0.82, 3.2),
+            w: hwLen,
             h: 0.72,
             angle: angleOf(dir),
           });
@@ -1316,13 +1626,12 @@ export function generateStreetProps(
           x: rng.range(cb.minX, cb.maxX),
           y: rng.range(cb.minY, cb.maxY),
         };
-        if (!pointInPoly(cand, zone) || isInWaterOrMoat(cand) || isOnAnyRoad(cand, 0.4)) continue;
+        const isTree = courtArea > 26 && rng.chance(0.36);
+        const size = isTree ? rng.range(1.75, 2.85) : rng.range(0.85, 1.55);
+        if (!pointInPoly(cand, zone) || isInWaterOrMoat(cand) || isOnAnyRoad(cand, Math.max(0.85, size * 0.58))) continue;
         if (isOnInnerOrOuterFort(cand, 1.0)) continue;
         if (blk.paths.some(([pa, pb]) => pointToSegmentDist(cand, pa, pb) < 0.95)) continue;
-        if (blk.gardenBeds.some((bed) => pointInPoly(cand, bed))) continue;
-
-        const isTree = courtArea > 22 && rng.chance(0.36);
-        const size = isTree ? rng.range(1.75, 2.85) : rng.range(0.85, 1.55);
+        if (isNearAnyGardenBed(cand, Math.max(0.7, size * 0.52))) continue;
         if (!isClearOfAllBuildings(cand, size * 0.52)) continue;
         if (props.some((pr) => dist(cand, pr.pos) < (pr.w + size) * 0.5)) continue;
 

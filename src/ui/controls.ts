@@ -303,6 +303,8 @@ export class ControlsPanel {
       'geometry'
     );
     this.addCheckbox(gMap, 'Кольцевая дорога вдоль стен', 'hasRingRoad', 'geometry');
+    this.addRange(gMap, 'Ширина улицы (клеток)', 'streetWidth', 1.0, 3.2, 0.1, 'geometry');
+    this.addRange(gMap, 'Ширина переулка (клеток)', 'alleyWidth', 0.7, 2.0, 0.1, 'geometry');
     this.addRange(gMap, 'Высота холмов (влияет на A*)', 'hillStrength', 0, 1, 0.05, 'geometry');
     this.addCheckbox(gMap, 'Показать изолинии рельефа (H)', 'showContours', 'render');
     this.addPresets(gMap);
@@ -329,7 +331,9 @@ export class ControlsPanel {
     // --- 2. Порт, море, гладкие реки (острова, притоки) и поля ---
     const gEnv = this.makeGroup('Порт / море, реки и поля', true);
     this.addSeaSideSelect(gEnv);
-    this.addRange(gEnv, 'Количество пирсов в гавани', 'pierCount', 1, 6, 1, 'geometry');
+    this.addRange(gEnv, 'Количество грузовых пирсов в гавани', 'pierCount', 1, 5, 1, 'geometry');
+    this.addCheckbox(gEnv, 'Большой Маяк (входимое знаковое здание)', 'hasLighthouse', 'geometry');
+    this.addCheckbox(gEnv, 'Корабельная верфь (отдельная зона стройки)', 'hasShipyard', 'geometry');
     this.addCheckbox(
       gEnv,
       'Портовые мосты через устье (отдельно от городских)',
@@ -393,6 +397,30 @@ export class ControlsPanel {
     // --- 3. Замки (0–2, 6 форм) и многослойные укрепления ---
     const gWall = this.makeGroup('Замки, стены (внутр./внеш.) и ров', true);
     this.addCitadelCountSelect(gWall);
+    this.addSelect(
+      gWall,
+      'Эпоха / стиль замков',
+      'citadelEra',
+      [
+        { value: 'mix', label: 'Микс (случайная эпоха)' },
+        { value: 'romanesque', label: 'Романский (массивный донжон-крепость)' },
+        { value: 'medieval', label: 'Средневековый (плотная цитадель + флигели)' },
+        { value: 'gothic', label: 'Готический (крестообразный дворец + шпили)' },
+        { value: 'late_medieval', label: 'Позднее средневековье (Шато / дворец-каре)' },
+      ],
+      'geometry'
+    );
+    this.addSelect(
+      gWall,
+      'Стены вокруг замков',
+      'citadelWalls',
+      [
+        { value: 'auto', label: 'Авто по эпохе (шато без стен, крепости со стенами)' },
+        { value: 'walled', label: 'Всегда с крепостной стеной' },
+        { value: 'unwalled', label: 'Без стен (открытый замок / дворец)' },
+      ],
+      'geometry'
+    );
     this.addSelect(
       gWall,
       'Форма замков / цитаделей',
@@ -512,12 +540,16 @@ export class ControlsPanel {
     this.addRange(gLots, 'Зазор между домами', 'buildingGap', 0.3, 2.2, 0.05, 'geometry');
     this.addRange(gLots, 'Шанс Г-образных домов', 'lShapeChance', 0, 0.75, 0.05, 'geometry');
     this.addCheckbox(gLots, 'Заборы внутренних дворов', 'courtyardFences', 'geometry');
+    this.addCheckbox(
+      gLots,
+      'Урбанизированный город (плитка вокруг домов)',
+      'urbanizedPaving',
+      'geometry'
+    );
 
     // --- 5. Улицы и площади ---
     const gRoads = this.makeGroup('Улицы, переулки и площади', false);
-    this.addRange(gRoads, 'Ширина главных трактов', 'mainRoadWidth', 2.2, 5.0, 0.2, 'geometry');
-    this.addRange(gRoads, 'Ширина обычных улиц', 'streetWidth', 1.4, 3.4, 0.1, 'geometry');
-    this.addRange(gRoads, 'Ширина переулков', 'alleyWidth', 1.0, 2.2, 0.1, 'geometry');
+    this.addRange(gRoads, 'Ширина главных трактов', 'mainRoadWidth', 1.6, 3.8, 0.1, 'geometry');
     this.addRange(gRoads, 'Извилистость улиц', 'roadCurviness', 0, 1, 0.05, 'geometry');
     this.addRange(gRoads, 'Плотность улиц', 'streetDensity', 0.1, 1, 0.05, 'geometry');
     this.addRange(gRoads, 'Плотность переулков', 'alleyDensity', 0, 1, 0.05, 'geometry');
@@ -678,9 +710,7 @@ export class ControlsPanel {
     select.addEventListener('change', () => {
       const ss = select.value as SeaSide;
       this.config.seaSide = ss;
-      if (ss !== 'none' && this.config.moatType === 'dry') {
-        this.config.moatType = 'water';
-      } else if (ss === 'none' && this.config.riverMode === 'none' && this.config.moatType === 'water') {
+      if (this.config.riverMode === 'none' && this.config.moatType === 'water') {
         this.config.moatType = 'dry';
       }
       this.sync();
@@ -701,8 +731,8 @@ export class ControlsPanel {
     const select = document.createElement('select');
     const opts: { value: MoatType; label: string }[] = [
       { value: 'none', label: 'Без рва' },
-      { value: 'water', label: 'Водный ров (сливается с рекой / морем)' },
-      { value: 'dry', label: 'Сухой ров с кольями (без реки и моря)' },
+      { value: 'water', label: 'Водный ров (питается от реки)' },
+      { value: 'dry', label: 'Сухой ров с кольями (без реки)' },
     ];
     for (const o of opts) {
       const opt = document.createElement('option');
@@ -720,11 +750,10 @@ export class ControlsPanel {
     select.addEventListener('change', () => {
       const mt = select.value as MoatType;
       this.config.moatType = mt;
-      if (mt === 'water' && this.config.riverMode === 'none' && this.config.seaSide === 'none') {
+      if (mt === 'water' && this.config.riverMode === 'none') {
         this.config.riverMode = 'edge';
       } else if (mt === 'dry') {
         this.config.riverMode = 'none';
-        this.config.seaSide = 'none';
       }
       this.sync();
       this.cb.onChange('geometry', false);
@@ -763,7 +792,7 @@ export class ControlsPanel {
     select.addEventListener('change', () => {
       const rm = select.value as RiverMode;
       this.config.riverMode = rm;
-      if (rm === 'none' && this.config.seaSide === 'none' && this.config.moatType === 'water') {
+      if (rm === 'none' && this.config.moatType === 'water') {
         this.config.moatType = 'dry';
       } else if (rm !== 'none' && this.config.moatType === 'dry') {
         this.config.moatType = 'water';

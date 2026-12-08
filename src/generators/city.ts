@@ -1,16 +1,30 @@
 import { RNG } from '../core/rng';
 import {
   diffPolys,
+  ensurePositiveWinding,
+  isPavedGreenSliver,
   offsetPoly,
+  pointInPoly,
+  pointInPolyWithHoles,
   polyArea,
   polyBounds,
   polyCentroid,
   simplifyPoly,
+  subtractPolysFromPWH,
   unionPolysWithHoles,
+  unionPWHWithPolys,
 } from '../core/poly';
+import { nearestOnPolyline } from '../core/spline';
+import { add, clamp, dist, dot, mid, norm, perp, scale, sub } from '../core/vec';
 import type { Building, CityBlock, CityConfig, CityData, District, Polygon } from '../types';
 import { generateCitadels } from './citadel';
-import { assignDistrict, finalizeDistrictBounds, generateDistricts } from './districts';
+import {
+  assignDistrict,
+  computeHarborSubDistrictZones,
+  finalizeDistrictBounds,
+  findHarborSubDistrict,
+  generateDistricts,
+} from './districts';
 import {
   buildUnifiedWaterPolys,
   carveRiverValleyIntoHeightMap,
@@ -27,7 +41,12 @@ import { finalizeRoadsAfterCitadels, generateRoads } from './roads';
 import { generateNaturalLandscapeProps } from './river_field';
 import { generateHeightMap } from './terrain_height';
 import { generateVillageCity } from './village';
-import { alignInnerWallGatesToRoads, alignOuterDefenseToRoadsAndWater, generateWalls } from './walls';
+import {
+  alignInnerWallGatesToRoads,
+  alignOuterDefenseToRoadsAndWater,
+  generateWalls,
+  relocateGatesAwayFromRiver,
+} from './walls';
 
 /**
  * ЧИСТЫЙ ПОСЛЕДОВАТЕЛЬНЫЙ ПАЙПЛАЙН ГОРОДА v12:
@@ -163,6 +182,7 @@ export function generateCity(rawConfig: CityConfig): CityData {
     walls.gates,
     rootRng.fork(151)
   );
+  relocateGatesAwayFromRiver(walls, river, sea, config);
   populateSeaHarbor(sea, river, config, rootRng.fork(161));
   carveRiverValleyIntoHeightMap(heightMap, river, sea);
 
@@ -233,6 +253,15 @@ export function generateCity(rawConfig: CityConfig): CityData {
       [],
       river
     );
+    computeHarborSubDistrictZones(
+      districts,
+      sea,
+      river,
+      walls.wallOuterPoly,
+      walls.moatPoly,
+      walls.effectiveMoatType,
+      config
+    );
 
     const isUnwalled = !config.hasWalls || config.wallType === 'none';
     const innerBase = offsetPoly(walls.wallInnerPoly, isUnwalled ? 0.5 : 1.0);
@@ -266,7 +295,7 @@ export function generateCity(rawConfig: CityConfig): CityData {
     }
 
     finalizeDistrictBounds(districts, blocks, []);
-    alignInnerWallGatesToRoads(walls.innerWall, initialRoadRes.roads, config, walls.moatPoly, walls.moatBridges);
+    alignInnerWallGatesToRoads(walls.innerWall, initialRoadRes.roads, config, walls.moatPoly, walls.moatBridges, river, sea);
     alignOuterDefenseToRoadsAndWater(walls.outerDefense, initialRoadRes.roads, river, sea, config);
 
     return {
@@ -340,6 +369,41 @@ export function generateCity(rawConfig: CityConfig): CityData {
     citadels,
     river
   );
+  computeHarborSubDistrictZones(
+    districts,
+    sea,
+    river,
+    walls.wallOuterPoly,
+    walls.moatPoly,
+    walls.effectiveMoatType,
+    config
+  );
+
+  // Заполняем кликабельные паспорта для каждой верфи / сухого дока (v33)
+  if (sea && sea.dryDocks && sea.dryDocks.length > 0) {
+    const dockRng = rootRng.fork(771);
+    const shipNames = [
+      'Торговый когг «Морская Чайка»',
+      'Королевская каравелла «Альбатрос»',
+      'Военная галера «Гроза Рифов»',
+      'Купеческий неф «Золотой Якорь»',
+      'Быстроходный бриг «Северный Ветер»',
+    ];
+    const stages = [
+      'Сборка дубового набора и шпангоутов',
+      'Обшивка бортов и конопатка смолой',
+      'Установка палубных бимсов и мачтовых степсов',
+    ];
+    sea.dryDocks.forEach((dd, idx) => {
+      const subD = findHarborSubDistrict(dd.pos, districts);
+      dd.id = `drydock_${idx + 1}`;
+      dd.code = `${subD?.code ?? 'ВФ'}-С${idx + 1}`;
+      dd.title = idx === 0 ? 'Большой сухой док-эллинг' : `Малый стапель верфи №${idx + 1}`;
+      dd.shipName = dockRng.pick(shipNames);
+      dd.stage = dockRng.pick(stages);
+      dd.districtId = subD?.id;
+    });
+  }
 
   // --- ЭТАП 5: ЗНАКОВЫЕ ЗДАНИЯ В РАЙОНАХ -> И ТОЛЬКО ПОТОМ НАРЕЗКА СВОБОДНЫХ ЗОН НА ДОМА И ПЕРЕУЛКИ ---
   const lotsRes = generateLots(
@@ -359,19 +423,17 @@ export function generateCity(rawConfig: CityConfig): CityData {
     sea,
     citadels,
     districts,
-    rootRng.fork(404)
+    rootRng.fork(404),
+    [...roadRes.riverBridges, ...walls.moatBridges, ...roadRes.portBridges]
   );
 
   const finalRoads = lotsRes.keptRoads;
-  const finalPavedSurface =
-    finalRoads.length !== roadRes.roads.length
-      ? unionPolysWithHoles([
-          ...plazas.map((p) => p.polygon),
-          ...finalRoads.filter((r) => r.tier !== 'dirt').map((r) => r.polygon),
-        ])
-      : roadRes.pavedSurface;
+  const finalPavedSurface = unionPolysWithHoles([
+    ...plazas.map((p) => p.polygon),
+    ...finalRoads.filter((r) => r.tier !== 'dirt').map((r) => r.polygon),
+  ]);
 
-  alignInnerWallGatesToRoads(walls.innerWall, finalRoads, config, walls.moatPoly, walls.moatBridges);
+  alignInnerWallGatesToRoads(walls.innerWall, finalRoads, config, walls.moatPoly, walls.moatBridges, river, sea);
   alignOuterDefenseToRoadsAndWater(walls.outerDefense, finalRoads, river, sea, config);
 
   // --- ЭТАП 6: ПОЛЯ, ИНТЕРЬЕРЫ, МЕБЕЛЬ И УЛИЧНЫЙ ДЕКОР ---
@@ -432,6 +494,17 @@ export function generateCity(rawConfig: CityConfig): CityData {
   // Донжоны и флигели ВСЕХ цитаделей
   citadels.forEach((cit, cIdx) => {
     const citDist = assignDistrict(cit.center, districts, sea, walls.innerWall, river);
+    const eraRoofColor =
+      cit.era === 'gothic'
+        ? '#2e3545'
+        : cit.era === 'late_medieval'
+          ? '#364d6b'
+          : cit.era === 'romanesque'
+            ? '#7c766b'
+            : cIdx === 0
+              ? '#485466'
+              : '#594b42';
+
     const keepLot: BuildingLot = {
       footprint: cit.keepFootprint,
       frontEdge: cit.keepFrontEdge,
@@ -439,7 +512,7 @@ export function generateCity(rawConfig: CityConfig): CityData {
       type: 'castle',
       residentialTier: 'noble',
       wallStyle: 'stone',
-      roofColor: cIdx === 0 ? '#485466' : '#594b42',
+      roofColor: eraRoofColor,
       districtId: citDist.id,
       blockId: `citadel_keep_${cIdx}`,
       isLandmark: true,
@@ -454,6 +527,7 @@ export function generateCity(rawConfig: CityConfig): CityData {
       config,
       interiorsRng.fork(9001 + cIdx * 100)
     );
+    keep.castleEra = cit.era ?? 'medieval';
     populateBuildingProps(keep, config, propsRng.fork(9007 + cIdx * 100));
     buildings.push(keep);
 
@@ -484,9 +558,482 @@ export function generateCity(rawConfig: CityConfig): CityData {
     });
   });
 
+  // --- УНИКАЛЬНОЕ ВХОДИМОЕ ЗНАКОВОЕ ЗДАНИЕ: БОЛЬШОЙ МАЯК ГАВАНИ (v32) ---
+  if (sea && config.hasLighthouse !== false && sea.harborBeacons.length > 0) {
+    const beacon = sea.harborBeacons[0];
+    const r = Math.max(4.2, beacon.radius);
+    const c = beacon.center;
+    const beamAngle =
+      sea.side === 'south'
+        ? Math.PI * 0.5
+        : sea.side === 'north'
+          ? -Math.PI * 0.5
+          : sea.side === 'east'
+            ? 0
+            : Math.PI;
+    // Входная дверь Маяка смотрит ровно НАЗАД по каменному брусчатому молу (в сторону порта!)
+    const landAngle = beamAngle + Math.PI;
+
+    // 8-гранный крупный каменный контур башни Маяка (одна из граней ровно перпендикулярна каменному пирсу!)
+    const octPts: { x: number; y: number }[] = [];
+    for (let i = 0; i < 8; i++) {
+      const a = landAngle - Math.PI / 8 + (i / 8) * Math.PI * 2;
+      octPts.push({ x: c.x + Math.cos(a) * r, y: c.y + Math.sin(a) * r });
+    }
+    const lhFootprint = ensurePositiveWinding(octPts);
+    // Находим грань, смотрящую к каменному пирсу (ближайшую к `c + landDir * r`)
+    const landProbe = { x: c.x + Math.cos(landAngle) * r, y: c.y + Math.sin(landAngle) * r };
+    let frontA = lhFootprint[0];
+    let frontB = lhFootprint[1];
+    let bestFD = Infinity;
+    for (let i = 0; i < lhFootprint.length; i++) {
+      const a = lhFootprint[i];
+      const b = lhFootprint[(i + 1) % lhFootprint.length];
+      const d = dist(mid(a, b), landProbe);
+      if (d < bestFD) {
+        bestFD = d;
+        frontA = a;
+        frontB = b;
+      }
+    }
+
+    const harborDistObj =
+      findHarborSubDistrict(c, districts) ??
+      districts.find((d) => d.type === 'harbor') ??
+      districts[0];
+    const lhLot: BuildingLot = {
+      footprint: lhFootprint,
+      frontEdge: [frontA, frontB],
+      rotation: landAngle + Math.PI * 0.5,
+      type: 'barracks',
+      residentialTier: 'common',
+      wallStyle: 'stone',
+      roofColor: '#9e342d',
+      districtId: harborDistObj.id,
+      blockId: 'harbor_lighthouse',
+      isLandmark: true,
+      authoredRooms: [
+        {
+          role: 'rotunda',
+          polygon: lhFootprint,
+          floorMaterial: 'stone_tile',
+        },
+      ],
+    };
+
+    const lhBuilding = generateBuildingInterior(
+      'b_harbor_lighthouse',
+      lhLot,
+      [],
+      harborDistObj,
+      99,
+      config,
+      interiorsRng.fork(9551)
+    );
+    lhBuilding.isLighthouse = true;
+    lhBuilding.lighthouseBeamAngle = beamAngle;
+    lhBuilding.location = {
+      ...lhBuilding.location,
+      code: `${harborDistObj.code}-М`,
+      title: 'Большой Маяк Гавани',
+      districtId: harborDistObj.id,
+    };
+    populateBuildingProps(lhBuilding, config, propsRng.fork(9557));
+    buildings.push(lhBuilding);
+  }
+
   finalizeDistrictBounds(districts, lotsRes.blocks, buildings);
 
+  // --- ЭТАП 6.5 (v33): ГАРАНТИРОВАННЫЕ КАМЕННЫЕ ДОРОЖКИ ПРЯМО КО ВХОДУ КАЖДОГО ГОРОДСКОГО ДОМА! ---
+  const doorWalkwayPolys: Polygon[] = [];
+  // Для дорожек к дверям городских домов берём СТРОГО внутригородские каменные улицы (не загородные за стеной!)
+  const pavedUrbanRoads = finalRoads.filter(
+    (r) =>
+      r.tier !== 'dirt' &&
+      !r.id.startsWith('r_port_') &&
+      r.points.length >= 2 &&
+      r.points.some((p) => pointInPoly(p, walls.wallInnerPoly))
+  );
+  const mergedAlleyOutersPre: Polygon[] = lotsRes.alleyPaving
+    .map((pwh) => pwh.outer)
+    .filter((p) => p.length >= 3);
+
+  const segmentHitsOtherBuilding = (a: { x: number; y: number }, b: { x: number; y: number }, ownId: string): boolean => {
+    const steps = Math.max(3, Math.ceil(dist(a, b) / 0.85));
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      const p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+      for (const ob of buildings) {
+        if (ob.id === ownId) continue;
+        if (pointInPoly(p, ob.footprint)) return true;
+      }
+    }
+    return false;
+  };
+
+  const pushWalkRibbon = (a: { x: number; y: number }, b: { x: number; y: number }, halfW: number) => {
+    const v = sub(b, a);
+    const l = Math.hypot(v.x, v.y);
+    if (l < 0.15) return;
+    const d = norm(v);
+    const s = perp(d);
+    const midP = mid(a, b);
+    const st = add(a, scale(d, -0.35));
+    let en = add(b, scale(d, 0.45));
+    // Не даём дорожке вылезать за дорожное полотно в песчаный берег или воду реки (v47)!
+    if (
+      river &&
+      (river.waterPolys.some((wp) => pointInPoly(en, wp)) ||
+        river.bankPolys.some((bp) => pointInPoly(en, bp)))
+    ) {
+      en = b;
+    }
+    if (!pointInPoly(midP, walls.wallInnerPoly)) return;
+    if (citadels.some((c) => pointInPoly(midP, c.outerPoly) || pointInPoly(en, c.outerPoly))) return;
+    if (
+      river &&
+      (river.waterPolys.some((wp) => pointInPoly(midP, wp) || pointInPoly(en, wp)) ||
+        river.bankPolys.some((bp) => pointInPoly(midP, bp) || pointInPoly(en, bp)))
+    ) {
+      return;
+    }
+    if (sea && (pointInPoly(midP, sea.waterPoly) || pointInPoly(en, sea.waterPoly))) return;
+    doorWalkwayPolys.push(
+      ensurePositiveWinding([
+        add(st, scale(s, -halfW)),
+        add(st, scale(s, halfW)),
+        add(en, scale(s, halfW)),
+        add(en, scale(s, -halfW)),
+      ])
+    );
+  };
+
+  for (const b of buildings) {
+    if (b.type === 'castle' || b.isLighthouse) continue;
+    const bCen = polyCentroid(b.footprint);
+    const inCity = pointInPoly(bCen, walls.wallInnerPoly);
+    if (!inCity) continue; // В порту дома стоят на сплошной каменной платформе, в пригороде — грунтовые дороги
+
+    const entranceDoors = (b.floors[0]?.doors ?? []).filter((d) => d.isEntrance);
+    const doorTargets: { a: { x: number; y: number }; b: { x: number; y: number } }[] =
+      entranceDoors.length > 0
+        ? entranceDoors
+        : [{ a: b.frontEdge[0], b: b.frontEdge[1] }];
+
+    for (const d of doorTargets) {
+      const dm = mid(d.a, d.b);
+      const dVec = sub(d.b, d.a);
+      const dLen = Math.hypot(dVec.x, dVec.y);
+      if (dLen < 0.4) continue;
+      const dTang = norm(dVec);
+      let outN = perp(dTang);
+      if (dot(outN, sub(dm, bCen)) < 0) outN = scale(outN, -1);
+
+      const halfW = b.isLandmark
+        ? clamp(dLen * 0.68, 0.92, 1.45)
+        : clamp(dLen * 0.58, 0.65, 0.88);
+
+      // 1) Прямая каменная дорожка от парадной двери (`isEntrance`) к ближайшей улице или площади:
+      //    в зелёном городе (`urbanizedPaving === false`) — только короткое крыльцо (<= 3.8 кл.),
+      //    чтобы не резать газоны длинными каменными полосами (v52)!
+      let bestDirect: { x: number; y: number } | null = null;
+      let bestDirectDist = config.urbanizedPaving ? 15.0 : 3.8;
+
+      for (const r of pavedUrbanRoads) {
+        const hit = nearestOnPolyline(dm, r.points);
+        const edgeDist = Math.max(0, hit.dist - r.width * 0.44);
+        if (edgeDist >= bestDirectDist) continue;
+        const toHit = sub(hit.point, dm);
+        const toLen = Math.hypot(toHit.x, toHit.y);
+        if (toLen > 0.25 && dot(norm(toHit), outN) < 0.05) continue;
+        if (segmentHitsOtherBuilding(dm, hit.point, b.id)) continue;
+        bestDirectDist = edgeDist;
+        bestDirect = hit.point;
+      }
+
+      for (const pl of plazas) {
+        const toPl = sub(pl.center, dm);
+        const plDist = Math.max(0, Math.hypot(toPl.x, toPl.y) - pl.radius * 0.85);
+        if (plDist < bestDirectDist && dot(norm(toPl), outN) >= 0.05 && !segmentHitsOtherBuilding(dm, pl.center, b.id)) {
+          bestDirectDist = plDist;
+          bestDirect = pl.center;
+        }
+      }
+
+      if (bestDirect) {
+        // ВСЕГДА доводим чёткую каменную дорожку от самого порога двери прямо в брусчатку улицы
+        // (даже если зазор всего 0.25 кл. — 0 зелёных щелей перед парадными дверями домов и лавок!)
+        if (bestDirectDist > 0.04) {
+          const cleanHalfW = b.isLandmark
+            ? Math.max(halfW, Math.min(dist(b.frontEdge[0], b.frontEdge[1]) * 0.34, 1.75))
+            : clamp(dLen * 0.72, 0.78, 1.05);
+          pushWalkRibbon(dm, bestDirect, cleanHalfW);
+        }
+        continue;
+      }
+
+      // В зелёном городе не тянем длинные Г-образные каменные рукава через траву двора!
+      if (!config.urbanizedPaving) continue;
+
+      // 2) Если прямой луч заслонён соседним домом или дорога сбоку — перебираем 6 ближайших
+      //    внутригородских улиц и прокладываем чистый прямой или Г-образный каменный подход от двери!
+      const stepOut = add(dm, scale(outN, 1.35));
+      const roadCands: { pt: { x: number; y: number }; d: number }[] = [];
+      for (const r of pavedUrbanRoads) {
+        const hit = nearestOnPolyline(stepOut, r.points);
+        if (hit.dist < 26.0 && pointInPoly(hit.point, walls.wallInnerPoly)) {
+          roadCands.push({ pt: hit.point, d: hit.dist });
+        }
+      }
+      for (const pl of plazas) {
+        const pd = Math.max(0, dist(stepOut, pl.center) - pl.radius * 0.85);
+        if (pd < 24.0) roadCands.push({ pt: pl.center, d: pd });
+      }
+      roadCands.sort((a, b) => a.d - b.d);
+
+      let linked = false;
+      for (const cand of roadCands.slice(0, 6)) {
+        const targetPt = cand.pt;
+        if (!segmentHitsOtherBuilding(stepOut, targetPt, b.id)) {
+          pushWalkRibbon(dm, stepOut, halfW);
+          pushWalkRibbon(stepOut, targetPt, halfW);
+          linked = true;
+          break;
+        }
+        const toTarget = sub(targetPt, stepOut);
+        const cornerA = add(stepOut, scale(dTang, dot(toTarget, dTang)));
+        const cornerB = add(stepOut, scale(outN, dot(toTarget, outN)));
+
+        if (!segmentHitsOtherBuilding(stepOut, cornerA, b.id) && !segmentHitsOtherBuilding(cornerA, targetPt, b.id)) {
+          pushWalkRibbon(dm, stepOut, halfW);
+          pushWalkRibbon(stepOut, cornerA, halfW);
+          pushWalkRibbon(cornerA, targetPt, halfW);
+          linked = true;
+          break;
+        }
+        if (!segmentHitsOtherBuilding(stepOut, cornerB, b.id) && !segmentHitsOtherBuilding(cornerB, targetPt, b.id)) {
+          pushWalkRibbon(dm, stepOut, halfW);
+          pushWalkRibbon(stepOut, cornerB, halfW);
+          pushWalkRibbon(cornerB, targetPt, halfW);
+          linked = true;
+          break;
+        }
+      }
+
+      if (!linked) {
+        for (const sideSgn of [-1, 1]) {
+          for (const shiftD of [3.5, 5.8]) {
+            const sideShift = add(stepOut, scale(dTang, sideSgn * shiftD));
+            if (segmentHitsOtherBuilding(stepOut, sideShift, b.id)) continue;
+            let bestFromSide: { x: number; y: number } | null = null;
+            let bestFromSideD = 20.0;
+            for (const r of pavedUrbanRoads) {
+              const hit = nearestOnPolyline(sideShift, r.points);
+              if (
+                hit.dist < bestFromSideD &&
+                pointInPoly(hit.point, walls.wallInnerPoly) &&
+                !segmentHitsOtherBuilding(sideShift, hit.point, b.id)
+              ) {
+                bestFromSideD = hit.dist;
+                bestFromSide = hit.point;
+              }
+            }
+            if (bestFromSide) {
+              pushWalkRibbon(dm, stepOut, halfW);
+              pushWalkRibbon(stepOut, sideShift, halfW);
+              pushWalkRibbon(sideShift, bestFromSide, halfW);
+              linked = true;
+              break;
+            }
+          }
+          if (linked) break;
+        }
+      }
+
+      if (!linked) {
+        for (const ap of mergedAlleyOutersPre) {
+          const cAp = polyCentroid(ap);
+          if (dist(stepOut, cAp) < 9.5 && !segmentHitsOtherBuilding(dm, cAp, b.id)) {
+            pushWalkRibbon(dm, cAp, halfW);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Объединяем В ОДИН МОНОЛИТНЫЙ ПОЛИГОН: площади + улицы + переулки + дорожки к дверям + каменные террасы открытых замков!
+  // -> 0 швов и 0 разрывов между брусчаткой замка, улиц, переулков и подходов к домам!
+  const unwalledStoneTerraces: Polygon[] = citadels
+    .filter((c) => c.hasWalls === false && c.era !== 'late_medieval' && c.era !== 'gothic' && c.innerPoly.length >= 3)
+    .map((c) => c.innerPoly);
+
+  // v43: lotsRes.alleyPaving вплавляется целиком через unionPWHWithPolys (с сохранением всех зелёных двориков-дыр!)
+
+  // ВПЛАВЛЯЕМ ОГРОМНУЮ КАМЕННУЮ ПЛАТФОРМУ ПОРТА (`sea.quayPoly`) НАПРЯМУЮ В `unifiedPavedSurface` (v31):
+  // - Вырезаем устье реки, чаши сухих доков, ров и (если есть стены) контур городских стен;
+  // - БЕЗ РВА платформа вплотную сливается со стенами и дорогами города в ОДНУ единую неразрывную брусчатку!
+  // Удаляем пустые узкие 0-домовые полосы травы на кромке между городом и портом (v36):
+  // в открытом городе без стен и без рва там должна быть единая брусчатка, примыкающая к улице города!
+  const isUnwalledNoMoat =
+    (!config.hasWalls || config.wallType === 'none') && walls.effectiveMoatType === 'none';
+
+  const blockHasBuilding = (blk: CityBlock): boolean => {
+    for (const b of buildings) {
+      if (pointInPoly(polyCentroid(b.footprint), blk.polygon)) return true;
+    }
+    return false;
+  };
+
+  if (sea && isUnwalledNoMoat) {
+    const seaExpand = offsetPoly(sea.quayPoly, -4.5);
+    const portTouchPoly = seaExpand.length >= 3 ? seaExpand : sea.quayPoly;
+    lotsRes.blocks = lotsRes.blocks.filter((blk) => {
+      if (blockHasBuilding(blk)) return true;
+      // Пустой 0-домовый квартал, лежащий прямо на стыке с портом -> убираем, чтобы он не резал зелёную траншею!
+      const c = polyCentroid(blk.polygon);
+      if (pointInPoly(c, portTouchPoly) || pointInPoly(c, sea.harborZonePoly)) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  // Каменная платформа порта аккуратно ПРИМЫКАЕТ к нижней улице города (0 зелёных полос без домов!):
+  let harborPlatformPieces: Polygon[] = [];
+  if (sea && sea.quayPoly.length >= 3) {
+    // Без стен и без рва чуть расширяем платформу в сторону города, чтобы она 100% дотянулась до нижней улицы города,
+    // а затем чисто вырезаем ТОЛЬКО реально застроенные кварталы и глубокое ядро города!
+    const baseQuayForUnion =
+      isUnwalledNoMoat && offsetPoly(sea.quayPoly, -4.2).length >= 3
+        ? offsetPoly(sea.quayPoly, -4.2)
+        : sea.quayPoly;
+
+    const quayClips: Polygon[] = [
+      ...(river
+        ? river.waterPolys.map((wp) => {
+            const exp = offsetPoly(wp, -0.45);
+            return exp.length >= 3 ? exp : wp;
+          })
+        : []),
+      ...(sea.dryDocks ?? []).map((dd) => dd.basinPoly),
+      ...(walls.effectiveMoatType !== 'none'
+        ? walls.moatPoly.map((mp) => {
+            const exp = offsetPoly(mp.outer, -0.75);
+            return exp.length >= 3 ? exp : mp.outer;
+          })
+        : []),
+      ...(walls.wallOuterPoly.length >= 3
+        ? !isUnwalledNoMoat
+          ? [walls.wallOuterPoly]
+          : [
+              // Подрезаем ТОЛЬКО по глубокому ядру города (+9.5 кл.) и реальным жилым кварталам с домами
+              // — пустая 2-клеточная полоса между городом и портом полностью заливается единой брусчаткой!
+              ...(offsetPoly(walls.wallInnerPoly, 9.5).length >= 3
+                ? [offsetPoly(walls.wallInnerPoly, 9.5)]
+                : []),
+              ...lotsRes.blocks
+                .filter((blk) => blockHasBuilding(blk))
+                .map((blk) => blk.polygon)
+                .filter((p) => p.length >= 3),
+              ...buildings
+                .filter((b) => pointInPoly(polyCentroid(b.footprint), walls.wallInnerPoly))
+                .map((b) => {
+                  const ex = offsetPoly(b.footprint, -0.5);
+                  return ex.length >= 3 ? ex : b.footprint;
+                }),
+            ]
+        : []),
+    ];
+    harborPlatformPieces = (
+      quayClips.length > 0 ? diffPolys([baseQuayForUnion], quayClips) : [baseQuayForUnion]
+    ).filter((p) => p.length >= 3 && polyArea(p) >= 8.0);
+  }
+
+  const bridgeheadAprons: Polygon[] = [];
+  for (const br of roadRes.riverBridges) {
+    const bDir = { x: Math.cos(br.angle), y: Math.sin(br.angle) };
+    const bSide = { x: -bDir.y, y: bDir.x };
+    const hw = br.width * 0.68;
+    for (const sgn of [-1, 1]) {
+      const landPt = add(br.center, scale(bDir, sgn * (br.length * 0.5 - 0.3)));
+      const outPt = add(landPt, scale(bDir, sgn * 2.4));
+      if (!pointInPoly(outPt, walls.wallInnerPoly)) continue;
+      if (river && river.waterPolys.some((wp) => pointInPoly(outPt, wp))) continue;
+      if (citadels.some((c) => pointInPoly(outPt, c.outerPoly))) continue;
+      bridgeheadAprons.push(
+        ensurePositiveWinding([
+          add(landPt, scale(bSide, -hw)),
+          add(landPt, scale(bSide, hw)),
+          add(outPt, scale(bSide, hw * 1.15)),
+          add(outPt, scale(bSide, -hw * 1.15)),
+        ])
+      );
+    }
+  }
+
+  let unifiedPavedSurface = unionPWHWithPolys(lotsRes.alleyPaving, [
+    ...plazas.map((p) => p.polygon),
+    ...finalRoads.filter((r) => r.tier !== 'dirt').map((r) => r.polygon),
+    ...unwalledStoneTerraces,
+    ...harborPlatformPieces,
+    ...doorWalkwayPolys,
+    ...bridgeheadAprons,
+  ]);
+
+  // Защищаем песчаный речной берег (`river.bankPolys`) от случайного наползания брусчатки,
+  // оставляя открытыми только реальные пролёты мостов (v48)!
+  if (river && river.bankPolys.length > 0 && unifiedPavedSurface.length > 0) {
+    const activeBridges = [
+      ...roadRes.riverBridges,
+      ...(config.portBridgesEnabled !== false ? roadRes.portBridges : []),
+    ];
+    const bridgeKeepZones: Polygon[] = activeBridges.map((br) => {
+      const bDir = { x: Math.cos(br.angle), y: Math.sin(br.angle) };
+      const bSide = { x: -bDir.y, y: bDir.x };
+      const hl = br.length * 0.5 + 1.8;
+      const hw = br.width * 0.85 + 0.6;
+      return ensurePositiveWinding([
+        add(add(br.center, scale(bDir, -hl)), scale(bSide, -hw)),
+        add(add(br.center, scale(bDir, hl)), scale(bSide, -hw)),
+        add(add(br.center, scale(bDir, hl)), scale(bSide, hw)),
+        add(add(br.center, scale(bDir, -hl)), scale(bSide, hw)),
+      ]);
+    });
+    const bankCuts =
+      bridgeKeepZones.length > 0
+        ? diffPolys(river.bankPolys, bridgeKeepZones)
+        : river.bankPolys;
+    if (bankCuts.length > 0) {
+      unifiedPavedSurface = subtractPolysFromPWH(unifiedPavedSurface, bankCuts);
+    }
+  }
+
+  const effectivePavedSurface =
+    unifiedPavedSurface.length > 0 ? unifiedPavedSurface : finalPavedSurface;
+
+  // Убираем любые грядки огородов, если они попали на каменную плитку (v52 — 0 огородов на брусчатке!)
+  const solidPavedCheck = effectivePavedSurface.map((pwh) => ({
+    outer: pwh.outer,
+    holes: pwh.holes.filter((h) => !isPavedGreenSliver(h, Boolean(config.urbanizedPaving))),
+  }));
+  const isPtOnStone = (pt: { x: number; y: number }): boolean =>
+    solidPavedCheck.some((pwh) => pointInPolyWithHoles(pt, pwh));
+  for (const blk of lotsRes.blocks) {
+    if (blk.gardenBeds.length > 0) {
+      blk.gardenBeds = blk.gardenBeds.filter((bed) => {
+        const c = polyCentroid(bed);
+        return !isPtOnStone(c) && bed.every((vp) => !isPtOnStone(vp));
+      });
+    }
+  }
+
   const allBridges = [...walls.moatBridges, ...roadRes.riverBridges, ...roadRes.portBridges];
+  if (river && river.rocks && allBridges.length > 0) {
+    river.rocks = river.rocks.filter(
+      (rk) => !allBridges.some((br) => dist(rk.pos, br.center) < Math.max(br.length, br.width) * 0.6 + 2.2)
+    );
+  }
   const streetProps = generateStreetProps(
     config,
     walls.wallOuterPoly,
@@ -496,7 +1043,7 @@ export function generateCity(rawConfig: CityConfig): CityData {
     plazas,
     finalRoads,
     lotsRes.suburbRoads,
-    finalPavedSurface,
+    effectivePavedSurface,
     unifiedWater,
     walls.moatPoly,
     river,
@@ -536,8 +1083,8 @@ export function generateCity(rawConfig: CityConfig): CityData {
     roadNodes: roadRes.roadNodes,
     roads: finalRoads,
     suburbRoads: lotsRes.suburbRoads,
-    pavedSurface: finalPavedSurface,
-    alleyPaving: lotsRes.alleyPaving,
+    pavedSurface: effectivePavedSurface,
+    alleyPaving: [],
     districts,
     blocks: lotsRes.blocks,
     buildings,

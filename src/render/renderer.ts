@@ -106,20 +106,23 @@ export function renderDistrictsOverlay(
     ctx.restore();
   }
 
-  const harborDist = city.districts.find((d) => d.type === 'harbor');
-  if (harborDist && city.sea && city.sea.harborZonePoly.length >= 3) {
-    const isHot = selectedDistrictId === harborDist.id;
-    if (showAll || isHot) {
-      ctx.save();
-      tracePoly(ctx, city.sea.harborZonePoly);
-      ctx.fillStyle = harborDist.color;
-      ctx.globalAlpha = isHot ? 0.9 : 0.52;
+  // Подсветка портовых подрайонов строго по их обрезанным `zonePolys` (0 перекрытия городских районов!)
+  for (const d of city.districts) {
+    if (d.type !== 'harbor' || !d.zonePolys || d.zonePolys.length === 0) continue;
+    const isHot = selectedDistrictId === d.id;
+    if (!showAll && !isHot) continue;
+    ctx.save();
+    ctx.fillStyle = d.color;
+    ctx.globalAlpha = isHot ? 0.9 : 0.52;
+    ctx.strokeStyle = d.strokeColor;
+    ctx.lineWidth = isHot ? 0.55 : 0.3;
+    for (const zp of d.zonePolys) {
+      if (zp.length < 3) continue;
+      tracePoly(ctx, zp);
       ctx.fill();
-      ctx.strokeStyle = harborDist.strokeColor;
-      ctx.lineWidth = isHot ? 0.55 : 0.3;
       ctx.stroke();
-      ctx.restore();
     }
+    ctx.restore();
   }
 
   if (selectedBuilding) {
@@ -175,7 +178,7 @@ export function renderDistrictsOverlay(
     }
     const boxes: LabelBox[] = [];
     for (const d of city.districts) {
-      if (d.buildingIds.length === 0 && d.blockIds.length === 0) continue;
+      if (d.buildingIds.length === 0 && d.blockIds.length === 0 && (!d.zonePolys || d.zonePolys.length === 0)) continue;
       const title = `[${d.code}] ${d.name}`;
       const tw = ctx.measureText(title).width + 2.2;
       boxes.push({

@@ -82,7 +82,7 @@ let debounceTimer = 0;
 let viewport: Viewport;
 
 function renderInspectorCard(info: SelectionInfo | null): void {
-  if (!info || (!info.district && !info.building)) {
+  if (!info || (!info.district && !info.building && !info.dryDock)) {
     inspectorCard.classList.add('hidden');
     return;
   }
@@ -150,6 +150,31 @@ function renderInspectorCard(info: SelectionInfo | null): void {
         </div>
         <div class="hc-bsub">${escapeHtml(tierBadge)} • Стены: ${b.wallStyle === 'stone' ? 'камень' : 'дерево'} • Комнат: ${rooms.length}</div>
         <div class="hc-tags">${roomTags}</div>
+      </div>
+    `);
+  }
+
+  if (info.dryDock) {
+    const dd = info.dryDock;
+    const closeBtnHtml = info.district
+      ? ''
+      : '<button type="button" class="hc-close-btn" title="Закрыть (Esc)">×</button>';
+    const lenFt = Math.round(dd.length * 5);
+    const widFt = Math.round(dd.width * 5);
+    parts.push(`
+      <div class="hc-building">
+        <div class="hc-head">
+          <div class="hc-btitle">
+            <span class="hc-code">${escapeHtml(dd.code ?? 'ВФ-С')}</span>
+            <strong>${escapeHtml(dd.title ?? 'Сухой док верфи')}</strong>
+          </div>
+          ${closeBtnHtml}
+        </div>
+        <div class="hc-bsub">Верфь-стапель • Габариты дока: ${lenFt}×${widFt} фт • 2 портовых крана</div>
+        <div class="hc-tags">
+          <span class="hc-tag">Строится: ${escapeHtml(dd.shipName ?? 'Корабль')}</span>
+          <span class="hc-tag">${escapeHtml(dd.stage ?? 'Сборка корпуса')}</span>
+        </div>
       </div>
     `);
   }

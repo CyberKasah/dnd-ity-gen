@@ -15,7 +15,7 @@ import {
   rectPoly,
   simplifyPoly,
 } from '../core/poly';
-import { nearestOnPolyline, polylineToRibbon } from '../core/spline';
+import { nearestOnPolyline, polylineLength, polylineToRibbon, resamplePolyline } from '../core/spline';
 import {
   add,
   angleOf,
@@ -33,6 +33,7 @@ import {
   sub,
 } from '../core/vec';
 import type {
+  Bridge,
   BuildingType,
   CitadelData,
   CityBlock,
@@ -104,16 +105,17 @@ function isPolyStrictlyInside(inner: Polygon, outer: Polygon): boolean {
 function isClearOfRoadsAndPlazas(
   poly: Polygon,
   roads: Road[],
-  plazas: Plaza[]
+  plazas: Plaza[],
+  extraMargin = 0.32
 ): boolean {
   const b = polyBounds(poly);
   const cx = (b.minX + b.maxX) * 0.5;
   const cy = (b.minY + b.maxY) * 0.5;
   const bRad = Math.hypot(b.w, b.h) * 0.5 + 1.0;
 
-  const samplePts: Vec2[] = [...poly];
+  const samplePts: Vec2[] = [...poly, polyCentroid(poly)];
   for (const [e1, e2] of polyEdges(poly)) {
-    samplePts.push(mid(e1, e2));
+    samplePts.push(lerp(e1, e2, 0.25), mid(e1, e2), lerp(e1, e2, 0.75));
   }
 
   for (const pl of plazas) {
@@ -133,7 +135,7 @@ function isClearOfRoadsAndPlazas(
     ) {
       continue;
     }
-    const minClear = r.width * 0.5 + 0.25;
+    const minClear = r.width * 0.5 + extraMargin;
     for (const p of samplePts) {
       if (nearestOnPolyline(p, r.points).dist < minClear) return false;
     }
@@ -270,20 +272,50 @@ function findNearestStreetEdgeOfHouse(
   plazas: Plaza[]
 ): Segment {
   const edges = polyEdges(poly);
+  const c = polyCentroid(poly);
   let best: Segment = edges[0];
-  let bestD = Infinity;
+  let bestScore = Infinity;
+
   for (const seg of edges) {
-    if (dist(seg[0], seg[1]) < 1.3) continue;
+    const segLen = dist(seg[0], seg[1]);
+    if (segLen < 1.8) continue;
     const m = mid(seg[0], seg[1]);
+    const dir = norm(sub(seg[1], seg[0]));
+    let outN = perp(dir);
+    if (dot(outN, sub(m, c)) < 0) outN = scale(outN, -1);
+
     let d = Infinity;
+    let targetPt: Vec2 | null = null;
     for (const pl of plazas) {
-      d = Math.min(d, Math.abs(dist(m, pl.center) - pl.radius));
+      const pd = Math.max(0, dist(m, pl.center) - pl.radius);
+      if (pd < d) {
+        d = pd;
+        targetPt = pl.center;
+      }
     }
     for (const r of roads) {
-      d = Math.min(d, Math.max(0, nearestOnPolyline(m, r.points).dist - r.width * 0.5));
+      if (r.tier === 'dirt' || r.points.length < 2) continue;
+      const hit = nearestOnPolyline(m, r.points);
+      const rd = Math.max(0, hit.dist - r.width * 0.5);
+      if (rd < d) {
+        d = rd;
+        targetPt = hit.point;
+      }
     }
-    if (d < bestD) {
-      bestD = d;
+
+    // Штрафуем задние/боковые стены, смотрящие ПРОТИВ улицы, чтобы парадная дверь ВСЕГДА выходила к улице!
+    let facingPen = 0;
+    if (targetPt) {
+      const toRoad = sub(targetPt, m);
+      const tl = Math.hypot(toRoad.x, toRoad.y);
+      if (tl > 0.25) {
+        const align = dot(outN, norm(toRoad));
+        if (align < 0.25) facingPen = (0.25 - align) * 8.0;
+      }
+    }
+    const score = d + facingPen;
+    if (score < bestScore) {
+      bestScore = score;
       best = seg;
     }
   }
@@ -341,18 +373,21 @@ function pickResidentialTier(
   rng: RNG
 ): ResidentialTier {
   if (district.type === 'slums') {
-    return area < 34 || rng.chance(0.78) ? 'slum' : 'common';
+    return area < 38 || rng.chance(0.84) ? 'slum' : 'common';
   }
   if (district.type === 'noble') {
-    return area >= 44 ? 'noble' : rng.chance(0.65) ? 'noble' : 'merchant';
+    return area >= 36 ? 'noble' : rng.chance(0.74) ? 'noble' : 'merchant';
   }
   if (district.type === 'market') {
-    return area >= 42 ? 'merchant' : rng.chance(0.55) ? 'merchant' : 'common';
+    return area >= 34 || rng.chance(0.72) ? 'merchant' : 'common';
+  }
+  if (district.type === 'military') {
+    return area >= 44 && rng.chance(0.45) ? 'merchant' : 'common';
   }
   if (district.type === 'harbor' || district.type === 'craft') {
-    return area < 24 && rng.chance(0.45) ? 'slum' : 'common';
+    return area >= 46 && rng.chance(0.25) ? 'merchant' : area < 24 && rng.chance(0.42) ? 'slum' : 'common';
   }
-  return area >= 48 && rng.chance(0.35) ? 'merchant' : area < 23 && rng.chance(0.3) ? 'slum' : 'common';
+  return area >= 44 && rng.chance(0.38) ? 'merchant' : area < 22 && rng.chance(0.22) ? 'slum' : 'common';
 }
 
 function chooseBackgroundType(
@@ -369,21 +404,32 @@ function chooseBackgroundType(
 
   const fallback = (): BuildingType => (en.house ? 'house' : rng.pick(bgAllowed));
 
-  if (nearHarbor || district.type === 'harbor') {
-    if (area >= 32 && en.warehouse && rng.chance(0.52)) return 'warehouse';
-    if (en.shop && rng.chance(0.35)) return 'shop';
+  // Знатный район — богатые жилые дома и редкие престижные лавки ювелиров/портных (0 складов!)
+  if (district.type === 'noble') {
+    if (nearMainPlaza && en.shop && rng.chance(0.35)) return 'shop';
+    if (en.shop && rng.chance(0.14)) return 'shop';
+    return fallback();
   }
-  if ((district.type === 'market' || nearMainPlaza) && en.shop && rng.chance(0.55)) {
+  if (nearHarbor || district.type === 'harbor') {
+    if (area >= 30 && en.warehouse && rng.chance(0.55)) return 'warehouse';
+    if (en.shop && rng.chance(0.38)) return 'shop';
+  }
+  // Торговый квартал и центр у Главной площади — плотные торговые лавки и купеческие дома!
+  if ((district.type === 'market' || nearMainPlaza) && en.shop && rng.chance(0.68)) {
     return 'shop';
   }
+  // Ремесленный посад — мастерские-лавки и склады материалов
   if (district.type === 'craft') {
-    if (area >= 40 && en.warehouse && rng.chance(0.28)) return 'warehouse';
-    if (en.shop && rng.chance(0.32)) return 'shop';
+    if (area >= 38 && en.warehouse && rng.chance(0.34)) return 'warehouse';
+    if (en.shop && rng.chance(0.44)) return 'shop';
   }
-  if (district.type === 'slums' && area >= 40 && en.warehouse && rng.chance(0.24)) {
-    return 'warehouse';
+  // Трущобы — мелкие дома и редкие тёмные склады
+  if (district.type === 'slums') {
+    if (area >= 40 && en.warehouse && rng.chance(0.22)) return 'warehouse';
+    if (en.shop && rng.chance(0.08)) return 'shop';
+    return fallback();
   }
-  if (en.shop && rng.chance(0.18)) return 'shop';
+  if (en.shop && rng.chance(0.22)) return 'shop';
   return fallback();
 }
 
@@ -661,7 +707,8 @@ function subdivideMacroWardIntoInsulas(
   alleyGap: number,
   depth: number,
   rng: RNG,
-  out: Polygon[]
+  out: Polygon[],
+  outAlleySegs: { a: Vec2; b: Vec2; width: number }[] = []
 ): void {
   const area = polyArea(poly);
   if (area < 32) return;
@@ -691,14 +738,202 @@ function subdivideMacroWardIntoInsulas(
     out.push(poly);
     return;
   }
+
+  // Записываем реальный проезд-переулок ровно по линии разреза между инсулами (v35):
+  // между рядами домов внутри больших кварталов теперь идёт настоящая каменная улочка,
+  // а не пустая полоса газона!
+  const stripHalf = Math.max(0.75, alleyGap * 0.44);
+  const pad = 4.0;
+  const cutBox = cutAlongU
+    ? uvBoxPoly(obb.dirU, obb.dirV, cutCoord - stripHalf, cutCoord + stripHalf, obb.vMin - pad, obb.vMax + pad)
+    : uvBoxPoly(obb.dirU, obb.dirV, obb.uMin - pad, obb.uMax + pad, cutCoord - stripHalf, cutCoord + stripHalf);
+  const cutStrips = intersectPolys(poly, cutBox);
+  for (const cs of cutStrips) {
+    if (cs.length < 3 || polyArea(cs) < 2.5) continue;
+    const axis = cutAlongU ? obb.dirV : obb.dirU;
+    const ortho = cutAlongU ? obb.dirU : obb.dirV;
+    let pMin = Infinity;
+    let pMax = -Infinity;
+    for (const pt of cs) {
+      const pr = dot(pt, axis);
+      if (pr < pMin) pMin = pr;
+      if (pr > pMax) pMax = pr;
+    }
+    if (pMax - pMin >= 3.5) {
+      // Продлеваем концы на +1.35 кл., чтобы переулок влился в окружающие улицы без зазора!
+      const pA = add(scale(ortho, cutCoord), scale(axis, pMin - 1.35));
+      const pB = add(scale(ortho, cutCoord), scale(axis, pMax + 1.35));
+      outAlleySegs.push({ a: pA, b: pB, width: clamp(alleyGap * 0.88, 1.55, 2.2) });
+    }
+  }
+
   for (const p of pieces) {
-    subdivideMacroWardIntoInsulas(p, targetArea, maxSpan, alleyGap, depth + 1, rng, out);
+    subdivideMacroWardIntoInsulas(p, targetArea, maxSpan, alleyGap, depth + 1, rng, out, outAlleySegs);
   }
 }
 
 /**
- * Шаг 2 MFCG-нарезки: рекурсивная OBB-субдивизия квартала/полосы в плотные дома-многоугольники,
- * на 100% повторяющие кривизну и углы улиц, стен и набережных (как в rainy_vale.json / feywall.json)!
+ * Вписывает КРАСИВЫЙ ЛОГИЧНЫЙ АРХИТЕКТУРНЫЙ ДОМ с прямыми углами (90° прямоугольник или Г-образный дом)
+ * строго внутрь произвольного (даже косого или изогнутого у реки) участка `poly` (v34)!
+ * - 0 кривых трапеций, 0 гнутых стен, 0 уродливых треугольных обрезков!
+ */
+function fitArchitecturalHouseInLot(
+  poly: Polygon,
+  obb: MinOBB,
+  minHouseArea: number,
+  minSide: number,
+  maxSide: number,
+  lShapeChance: number,
+  rng: RNG,
+  streetHint: Vec2 | null = null
+): Polygon | null {
+  const { dirU, dirV, uMin, uMax, vMin, vMax } = obb;
+  const uSpan = uMax - uMin;
+  const vSpan = vMax - vMin;
+  if (uSpan < 3.55 || vSpan < 3.4) return null;
+
+  const toW = (u: number, v: number): Vec2 => add(scale(dirU, u), scale(dirV, v));
+  const rectFits = (a0: number, a1: number, b0: number, b1: number): boolean => {
+    const r = ensurePositiveWinding([toW(a0, b0), toW(a1, b0), toW(a1, b1), toW(a0, b1)]);
+    return isPolyStrictlyInside(r, poly);
+  };
+
+  // 1) Быстрый тест: если почти весь OBB-прямоугольник сам влезает внутрь участка -> идеальный ровный дом!
+  let best = { a0: uMin, a1: uMax, b0: vMin, b1: vMax, area: 0 };
+  const pad = 0.08;
+  const capU = Math.min(uSpan - pad * 2, maxSide);
+  const capV = Math.min(vSpan - pad * 2, maxSide);
+
+  if (capU >= 3.55 && capV >= 3.4) {
+    const cU = (uMin + uMax) * 0.5;
+    const cV = (vMin + vMax) * 0.5;
+    const a0 = cU - capU * 0.5;
+    const a1 = cU + capU * 0.5;
+    const b0 = cV - capV * 0.5;
+    const b1 = cV + capV * 0.5;
+    if (rectFits(a0, a1, b0, b1)) {
+      best = { a0, a1, b0, b1, area: capU * capV };
+    }
+  }
+
+  // 2) Если участок трапециевидный, треугольный или изогнутый — находим лучший чистый
+  //    прямоугольник, ПРИЖАТЫЙ К БЛИЖАЙШЕЙ УЛИЦЕ (`streetHint`), а не висящий в середине травы!
+  if (best.area < minHouseArea) {
+    const minW = Math.max(3.6, minSide * 0.88);
+    const minH = Math.max(3.4, minSide * 0.84);
+    const maxW = Math.min(uSpan, maxSide);
+    const maxH = Math.min(vSpan, maxSide);
+    const stepPos = 0.65;
+    const stepDim = 0.75;
+    let bestScore = -Infinity;
+
+    for (let w = maxW; w >= minW; w -= stepDim) {
+      for (let h = maxH; h >= minH; h -= stepDim) {
+        const candArea = w * h;
+        if (candArea < minHouseArea) continue;
+        if (Math.max(w, h) / Math.max(0.1, Math.min(w, h)) > 2.35) continue;
+
+        for (let a0 = uMin + 0.05; a0 <= uMax - w - 0.05; a0 += stepPos) {
+          for (let b0 = vMin + 0.05; b0 <= vMax - h - 0.05; b0 += stepPos) {
+            if (!rectFits(a0, a0 + w, b0, b0 + h)) continue;
+            const cPt = toW(a0 + w * 0.5, b0 + h * 0.5);
+            const streetBonus = streetHint ? -dist(cPt, streetHint) * 2.4 : 0;
+            const score = candArea + streetBonus;
+            if (score > bestScore) {
+              bestScore = score;
+              best = { a0, a1: a0 + w, b0, b1: b0 + h, area: candArea };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (best.area < minHouseArea) return null;
+
+  let w = best.a1 - best.a0;
+  let h = best.b1 - best.b0;
+  // Защита от чересчур вытянутых «сосисок» (максимум 2.35:1)
+  if (w / Math.max(0.1, h) > 2.35) {
+    const targetW = h * 2.2;
+    const cut = (w - targetW) * 0.5;
+    best.a0 += cut;
+    best.a1 -= cut;
+    w = targetW;
+  } else if (h / Math.max(0.1, w) > 2.35) {
+    const targetH = w * 2.2;
+    const cut = (h - targetH) * 0.5;
+    best.b0 += cut;
+    best.b1 -= cut;
+    h = targetH;
+  }
+
+  if (w < 3.55 || h < 3.4 || w * h < minHouseArea) return null;
+
+  // 3) Для средних и крупных домов (`>= 6.3 × 5.4`) добавляем красивые логичные 90° Г-образные
+  //    и ступенчатые архитектурные формы (как в настоящем средневековом городе!)
+  if (w >= 6.3 && h >= 5.4 && rng.chance(clamp(lShapeChance, 0.2, 0.48))) {
+    const nw = clamp(w * rng.range(0.32, 0.44), 2.1, w - 3.4);
+    const nh = clamp(h * rng.range(0.32, 0.44), 1.9, h - 3.3);
+    if (w - nw >= 3.4 && h - nh >= 3.3) {
+      const cornerIdx = rng.int(0, 3);
+      const { a0, a1, b0, b1 } = best;
+      let lPts: Vec2[];
+      if (cornerIdx === 0) {
+        lPts = [
+          toW(a0, b0),
+          toW(a1, b0),
+          toW(a1, b1 - nh),
+          toW(a1 - nw, b1 - nh),
+          toW(a1 - nw, b1),
+          toW(a0, b1),
+        ];
+      } else if (cornerIdx === 1) {
+        lPts = [
+          toW(a0, b0),
+          toW(a1, b0),
+          toW(a1, b1),
+          toW(a0 + nw, b1),
+          toW(a0 + nw, b1 - nh),
+          toW(a0, b1 - nh),
+        ];
+      } else if (cornerIdx === 2) {
+        lPts = [
+          toW(a0, b0),
+          toW(a1 - nw, b0),
+          toW(a1 - nw, b0 + nh),
+          toW(a1, b0 + nh),
+          toW(a1, b1),
+          toW(a0, b1),
+        ];
+      } else {
+        lPts = [
+          toW(a0 + nw, b0),
+          toW(a1, b0),
+          toW(a1, b1),
+          toW(a0, b1),
+          toW(a0, b0 + nh),
+          toW(a0 + nw, b0 + nh),
+        ];
+      }
+      const lPoly = ensurePositiveWinding(lPts);
+      if (polyArea(lPoly) >= minHouseArea && isPolyStrictlyInside(lPoly, poly)) {
+        return lPoly;
+      }
+    }
+  }
+
+  return ensurePositiveWinding([
+    toW(best.a0, best.b0),
+    toW(best.a1, best.b0),
+    toW(best.a1, best.b1),
+    toW(best.a0, best.b1),
+  ]);
+}
+
+/**
+ * Шаг 2 нарезки квартала (v34): рекурсивная OBB-субдивизия квартала/полосы с вписыванием
+ * чистых архитектурных 90° домов (прямоугольники и Г-образные дома без кривых трапеций и клиньев)!
  */
 function subdivideInsulaIntoHousesOBB(
   poly: Polygon,
@@ -709,8 +944,25 @@ function subdivideInsulaIntoHousesOBB(
   wallGap: number,
   depth: number,
   rng: RNG,
-  out: Polygon[]
+  out: Polygon[],
+  lShapeChance = 0.28,
+  roadsForSnap: Road[] = []
 ): void {
+  const nearestRoadHint = (p: Polygon): Vec2 | null => {
+    if (roadsForSnap.length === 0) return null;
+    const cen = polyCentroid(p);
+    let bestPt: Vec2 | null = null;
+    let bestD = Infinity;
+    for (const r of roadsForSnap) {
+      if (r.tier === 'dirt' || r.points.length < 2) continue;
+      const hit = nearestOnPolyline(cen, r.points);
+      if (hit.dist < bestD) {
+        bestD = hit.dist;
+        bestPt = hit.point;
+      }
+    }
+    return bestPt;
+  };
   const area = polyArea(poly);
   if (area < minHouseArea) return;
 
@@ -718,9 +970,7 @@ function subdivideInsulaIntoHousesOBB(
   const longSpan = Math.max(obb.uSpan, obb.vSpan);
   const shortSpan = Math.min(obb.uSpan, obb.vSpan);
 
-  // Отбрасываем слишком узкие обрезки-иголки (< 3.45 кл.) и сильно вогнутые артефакты
-  if (shortSpan < 3.45) return;
-  const fillRatio = area / Math.max(1e-4, obb.uSpan * obb.vSpan);
+  if (shortSpan < 3.55) return;
 
   const shouldStop =
     depth >= 6 ||
@@ -728,31 +978,42 @@ function subdivideInsulaIntoHousesOBB(
     longSpan < minSide * 1.85;
 
   if (shouldStop) {
-    if (fillRatio >= 0.48 && shortSpan >= 3.55 && area >= minHouseArea) {
-      const clean = simplifyPoly(cleanPoly(poly, 0.1), 0.1);
-      if (clean.length >= 4 && clean.length <= 8 && polyArea(clean) >= minHouseArea) {
-        out.push(ensurePositiveWinding(clean));
-      }
-    }
+    const fitted = fitArchitecturalHouseInLot(
+      poly,
+      obb,
+      minHouseArea,
+      minSide,
+      maxSide,
+      lShapeChance,
+      rng,
+      nearestRoadHint(poly)
+    );
+    if (fitted) out.push(fitted);
     return;
   }
 
-  // Выбираем более длинную сторону OBB (иногда немного смещаем линию разреза для живого средневекового ритма!)
   const cutAlongU = obb.uSpan >= obb.vSpan;
   const lo = cutAlongU ? obb.uMin : obb.vMin;
   const hi = cutAlongU ? obb.uMax : obb.vMax;
   const span = hi - lo;
 
-  // Гарантируем, что обе половинки будут не уже minSide
   const safeMargin = Math.min(0.42, (minSide * 0.92) / Math.max(1, span));
-  const t = rng.range(Math.max(0.34, safeMargin), Math.min(0.66, 1 - safeMargin));
+  const t = rng.range(Math.max(0.35, safeMargin), Math.min(0.65, 1 - safeMargin));
   const cutCoord = lo + span * t;
 
   const pieces = splitPolyAlongOBB(poly, obb, cutAlongU, cutCoord, wallGap);
   if (pieces.length < 2) {
-    if (fillRatio >= 0.5 && shortSpan >= 3.6 && area >= minHouseArea) {
-      out.push(poly);
-    }
+    const fitted = fitArchitecturalHouseInLot(
+      poly,
+      obb,
+      minHouseArea,
+      minSide,
+      maxSide,
+      lShapeChance,
+      rng,
+      nearestRoadHint(poly)
+    );
+    if (fitted) out.push(fitted);
     return;
   }
 
@@ -766,10 +1027,15 @@ function subdivideInsulaIntoHousesOBB(
       wallGap,
       depth + 1,
       rng,
-      out
+      out,
+      lShapeChance,
+      roadsForSnap
     );
   }
 }
+
+void subdivideMacroWardIntoInsulas;
+void subdivideInsulaIntoHousesOBB;
 
 export function generateLots(
   config: CityConfig,
@@ -788,41 +1054,43 @@ export function generateLots(
   sea: SeaData | null,
   citadels: CitadelData[],
   districts: District[],
-  rng: RNG
+  rng: RNG,
+  bridges: Bridge[] = []
 ): LotsResult {
   const isUnwalled = !config.hasWalls || config.wallType === 'none';
-  const wallSetback = isUnwalled ? 0.6 : 1.18;
+  // Аккуратный отступ от стен, башен, внутренней стены и замков (v53):
+  // дома не врезаются в укрепления, но вокруг внутренней стены и башен больше нет 8-клеточных мёртвых пустырей!
+  const wallSetback = isUnwalled ? 0.9 : 1.35;
   const innerZone = offsetPoly(wallInnerPoly, wallSetback);
   const buildableBase = innerZone.length >= 3 ? innerZone : wallInnerPoly;
   const cityCenter = polyCentroid(wallInnerPoly);
   const cityBounds = polyBounds(wallInnerPoly);
   const cityMaxR = Math.hypot(cityBounds.w, cityBounds.h) * 0.5;
 
-  // Базовые не-уличные вырезы (площади, башни, внутренняя стена, река, море, замки)
-  const kerb = 0.58;
+  const kerb = 0.36;
   const staticClips: Polygon[] = [];
   for (const pl of plazas) {
     if (pl.polygon.length >= 3) {
-      const exp = offsetPoly(pl.polygon, -kerb);
+      const exp = offsetPoly(pl.polygon, -1.05);
       staticClips.push(exp.length >= 3 ? exp : pl.polygon);
     }
   }
   for (const d of junctionDisks) {
-    const exp = offsetPoly(d, -0.35);
+    const exp = offsetPoly(d, -0.45);
     staticClips.push(exp.length >= 3 ? exp : d);
   }
   for (const t of towers) {
-    staticClips.push(circlePoly(t.center, t.radius + 1.5, 12));
+    staticClips.push(circlePoly(t.center, t.radius + 1.05, 12));
   }
   if (innerWall && innerWall.outline.length >= 3) {
     const loop = [...innerWall.outline, innerWall.outline[0]];
-    const rib = polylineToRibbon(loop, innerWall.thickness * 0.5 + 1.45);
+    const rib = polylineToRibbon(loop, innerWall.thickness * 0.5 + 0.85);
     if (rib.length >= 3) staticClips.push(rib);
     for (const it of innerWall.towers) {
-      staticClips.push(circlePoly(it.center, it.radius + 1.45, 12));
+      staticClips.push(circlePoly(it.center, it.radius + 0.85, 12));
     }
     for (const bs of innerWall.bastions) {
-      const bPad = offsetPoly(bs.polygon, -1.2);
+      const bPad = offsetPoly(bs.polygon, -1.0);
       staticClips.push(bPad.length >= 3 ? bPad : bs.polygon);
     }
   }
@@ -834,26 +1102,30 @@ export function generateLots(
   }
   if (river) {
     for (const bp of river.bankPolys) {
-      const riverClear = offsetPoly(bp, -0.45);
+      const riverClear = offsetPoly(bp, -0.75);
       staticClips.push(riverClear.length >= 3 ? riverClear : bp);
     }
   }
   for (const cit of citadels) {
-    const citClear = offsetPoly(cit.outerPoly, -1.7);
+    const citClear = offsetPoly(cit.outerPoly, -1.25);
     staticClips.push(citClear.length >= 3 ? citClear : cit.outerPoly);
     for (const ct of cit.towers) {
-      staticClips.push(circlePoly(ct.center, ct.radius + 1.25, 10));
+      staticClips.push(circlePoly(ct.center, ct.radius + 1.15, 12));
     }
   }
 
   const minS = clamp(config.minHouseSize, 4.2, 10.0);
   const maxS = Math.max(minS + 1.8, config.maxHouseSize);
+  // Честный зазор между домами по ползунку `buildingGap` и режиму застройки (v52):
+  // - `dense_row`: плотная рядная застройка (0.38..1.0 кл.)
+  // - `frontage`: классические бургажи вдоль улиц (0.58..2.2 кл.)
+  // - `chaotic`: свободные проулки между развёрнутыми домами (0.78..2.4 кл.)
   const effectiveGap =
     config.buildingMode === 'dense_row'
-      ? clamp(Math.max(1.0, config.buildingGap), 1.0, 1.35)
+      ? clamp(config.buildingGap * 0.58, 0.38, 1.0)
       : config.buildingMode === 'chaotic'
-        ? Math.max(1.15, config.buildingGap * 1.15)
-        : clamp(Math.max(1.15, config.buildingGap), 1.15, 2.4);
+        ? clamp(config.buildingGap * 1.15, 0.78, 2.4)
+        : clamp(config.buildingGap, 0.58, 2.2);
   const minArea = Math.max(15, minS * minS * 0.56);
 
   interface PreparedBlock {
@@ -918,88 +1190,109 @@ export function generateLots(
     sea,
     innerWall,
     river,
-    rng.fork(707)
+    rng.fork(707),
+    bridges
   );
 
-  // Если хоть одно знаковое здание (особняк, храм, ратуша, таверна...) не влезло —
-  // до 3 раз аккуратно убираем 2–3 мешающих внутренних переулка/улочки (не главные тракты и не мосты!),
-  // объединяя мелкие кварталы в просторные участки!
-  if (lmRes.unplacedTypes.length > 0) {
-    let bestRoads = activeRoads;
-    let bestPrepared = prepared;
-    let bestLmRes = lmRes;
+  // v50: НИКОГДА не удаляем уже построенные улицы города — каркас улиц с домами и без домов
+  // остаётся 100% идентичным, чтобы дома не вырастали посреди дорог!
 
-    const isPrunableMinorRoad = (r: Road): boolean => {
-      if (r.tier !== 'alley' && r.tier !== 'street') return false;
-      if (r.points.length < 2) return false;
-      // Не трогаем улицы снаружи городских стен (портовые съезды к пирсам и т.д.)
-      const midPt = r.points[Math.floor(r.points.length * 0.5)];
-      if (!pointInPoly(midPt, wallInnerPoly)) return false;
-      // Не трогаем мосты через реку!
-      if (river && r.points.some((p) => river.waterPolys.some((wp) => pointInPoly(p, wp)))) {
-        return false;
-      }
-      // Не трогаем портовую зону
-      if (sea && pointInPoly(midPt, sea.harborZonePoly)) return false;
-      return true;
-    };
+  const keptRoads = activeRoads.slice();
 
-    const prunedIds = new Set<string>();
-    for (let pass = 0; pass < 3 && bestLmRes.unplacedTypes.length > 0; pass++) {
-      const candidates = activeRoads
-        .filter((r) => !prunedIds.has(r.id) && isPrunableMinorRoad(r))
-        .sort((a, b) => {
-          // Сначала убираем короткие переулки, затем короткие второстепенные улочки
-          const tierScoreA = a.tier === 'alley' ? 0 : 100;
-          const tierScoreB = b.tier === 'alley' ? 0 : 100;
-          return tierScoreA + a.points.length - (tierScoreB + b.points.length);
-        });
+  // Защита от дублирования/скученности знаковых мест (v32):
+  // - В городе максимум 1 Ратуша и 1 главный Храм/Собор (если не задано явно больше — но даже при клике на карте не лепим вплотную!);
+  // - Таверны не ставятся ближе 22 кл. друг от друга, чтобы не стояли впритык!
+  const filteredLandmarks: BuildingLot[] = [];
+  let townhallCount = 0;
+  let templeCount = 0;
+  const placedTavernCenters: Vec2[] = [];
 
-      if (candidates.length === 0) break;
-      const dropCount = Math.min(3, candidates.length);
-      for (let d = 0; d < dropCount; d++) {
-        prunedIds.add(candidates[d].id);
-      }
-
-      const nextRoads = activeRoads.filter((r) => !prunedIds.has(r.id));
-      const nextPrepared = buildPreparedBlocks(nextRoads);
-      const nextLmRes = generateLandmarks(
-        config,
-        nextPrepared.map((p) => ({ blockId: p.blockId, poly: p.poly, chains: p.chains })),
-        plazas,
-        gates,
-        districts,
-        sea,
-        innerWall,
-        river,
-        rng.fork(707 + pass * 17)
-      );
-
-      activeRoads = nextRoads;
-      if (nextLmRes.unplacedTypes.length < bestLmRes.unplacedTypes.length) {
-        bestRoads = nextRoads;
-        bestPrepared = nextPrepared;
-        bestLmRes = nextLmRes;
-      }
+  for (const lm of lmRes.lots) {
+    const c = polyCentroid(lm.footprint);
+    if (lm.type === 'townhall') {
+      if (townhallCount >= 1) continue;
+      townhallCount++;
+    } else if (lm.type === 'temple') {
+      if (templeCount >= 1) continue;
+      templeCount++;
+    } else if (lm.type === 'tavern') {
+      if (placedTavernCenters.some((tc) => dist(tc, c) < 22.0)) continue;
+      placedTavernCenters.push(c);
     }
-
-    activeRoads = bestRoads;
-    prepared = bestPrepared;
-    lmRes = bestLmRes;
+    filteredLandmarks.push(lm);
   }
 
-  const keptRoads = activeRoads;
-  const lots: BuildingLot[] = [...lmRes.lots];
+  const lots: BuildingLot[] = [...filteredLandmarks];
+
+  // --- ЭТАП 1.5 (v28): ЧИСТЫЕ ПАРАДНЫЕ ПЛОЩАДКИ ПЕРЕД ВХОДОМ ЗНАКОВЫХ ЗДАНИЙ ---
+  // Никаких кривых П-образных тупиковых дорог вокруг кузниц и никаких «пальцев» в газон!
+  // Знаковые здания стоят фасадом прямо по красной линии улиц; если редкое знаковое здание
+  // (например, собор в парке) встало чуть в глубине квартала (1.5..6.5 кл.), перед его главным
+  // фасадом рисуется ровный прямоугольный мощёный парадный двор, сливающийся с улицей!
+  const landmarkAprons: Polygon[] = [];
+  if (filteredLandmarks.length > 0) {
+    const pavedCityRoads = keptRoads.filter((r) => r.tier !== 'dirt' && r.points.length >= 2);
+    for (const lm of filteredLandmarks) {
+      const fA = lm.frontEdge[0];
+      const fB = lm.frontEdge[1];
+      const fLen = dist(fA, fB);
+      if (fLen < 2.4) continue;
+      const fm = mid(fA, fB);
+
+      let bestPt: Vec2 | null = null;
+      let bestD = 7.5;
+      for (const r of pavedCityRoads) {
+        const hit = nearestOnPolyline(fm, r.points);
+        if (hit.dist < bestD) {
+          bestD = hit.dist;
+          bestPt = hit.point;
+        }
+      }
+      // Если фасад уже на улице (<= 1.6 кл.) — ничего лишнего не дорисовываем!
+      if (!bestPt || bestD <= 1.6) continue;
+
+      const toRoad = sub(bestPt, fm);
+      const apronDir = norm(toRoad);
+      const sideDir = perp(apronDir);
+      // Широкая ровная парадная площадка (не узкий «отросток»!) шириной 65% фасада (3.4..6.5 кл.)
+      const halfW = clamp(fLen * 0.34, 1.7, 3.4);
+      const startPt = add(fm, scale(apronDir, -0.3));
+      const endPt = add(bestPt, scale(apronDir, 0.4));
+      const apron = ensurePositiveWinding([
+        add(startPt, scale(sideDir, -halfW)),
+        add(startPt, scale(sideDir, halfW)),
+        add(endPt, scale(sideDir, halfW)),
+        add(endPt, scale(sideDir, -halfW)),
+      ]);
+
+      // Проверяем, чтобы площадка не залезала в воду, замок или соседние знаковые здания
+      const aMid = polyCentroid(apron);
+      const badApron =
+        (river !== null && river.waterPolys.some((wp) => pointInPoly(aMid, wp))) ||
+        (sea !== null && pointInPoly(aMid, sea.waterPoly)) ||
+        citadels.some((c) => pointInPoly(aMid, c.outerPoly));
+      if (!badApron) {
+        landmarkAprons.push(apron);
+      }
+    }
+  }
+  // Магниты знатного притяжения (усадьбы знати + главная цитадель):
+  // дома вокруг них автоматически получают каменную кладку, богатые крыши и более просторные участки!
+  const nobleMagnets: Vec2[] = [
+    ...filteredLandmarks.filter((l) => l.type === 'manor').map((l) => polyCentroid(l.footprint)),
+    ...citadels.map((c) => c.center),
+  ];
   const blocks: CityBlock[] = [];
   const privateCourtyardsMFCG: Polygon[] = [];
+  const openGapPavePolys: Polygon[] = [];
   const anyBgEnabled =
     config.enabledBuildings.house ||
     config.enabledBuildings.shop ||
     config.enabledBuildings.warehouse;
 
-  // ЖЕЛЕЗНАЯ ЗАЩИТА v12: НИ ОДИН ДОМ НИ ПРИ КАКИХ УСЛОВИЯХ НЕ МОЖЕТ ПОПАСТЬ В ЦИТАДЕЛЬ, БАШНЮ, ВОДУ ИЛИ СТЕНУ!
+  // Защита цитаделей, башен, воды и предмостных выездов без выжигания соседних кварталов (v53)
   const citadelKeepOutPolys: Polygon[] = citadels.map((cit) => {
-    const pad = offsetPoly(cit.outerPoly, -1.55);
+    const pad = offsetPoly(cit.outerPoly, -1.2);
     return pad.length >= 3 ? pad : cit.outerPoly;
   });
 
@@ -1015,12 +1308,12 @@ export function generateLots(
       }
       if (intersectPolys(poly, ko).length > 0) return false;
       for (const ct of cit.towers) {
-        if (pts.some((p) => dist(p, ct.center) < ct.radius + 1.1)) return false;
+        if (pts.some((p) => dist(p, ct.center) < ct.radius + 1.05)) return false;
       }
     }
 
     for (const t of towers) {
-      if (pts.some((p) => dist(p, t.center) < t.radius + 1.15)) return false;
+      if (pts.some((p) => dist(p, t.center) < t.radius + 1.0)) return false;
     }
 
     if (river) {
@@ -1040,6 +1333,19 @@ export function generateLots(
       }
     }
 
+    if (bridges.length > 0) {
+      for (const br of bridges) {
+        const bDir: Vec2 = { x: Math.cos(br.angle), y: Math.sin(br.angle) };
+        const landA = add(br.center, scale(bDir, -br.length * 0.5));
+        const landB = add(br.center, scale(bDir, br.length * 0.5));
+        const exitA = add(landA, scale(bDir, -1.8));
+        const exitB = add(landB, scale(bDir, 1.8));
+        for (const p of pts) {
+          if (dist(p, exitA) < 2.8 || dist(p, exitB) < 2.8) return false;
+        }
+      }
+    }
+
     return true;
   };
 
@@ -1055,8 +1361,11 @@ export function generateLots(
       ? clamp(maxS * 0.65, localMin + 1.2, 7.2)
       : clamp(maxS * (0.88 + wealth * 0.24), localMin + 1.5, 13.5);
 
-    const occupiedPolys: Polygon[] = [...(lmRes.occupiedByBlock.get(blockId) ?? [])];
-    const blockLots: BuildingLot[] = lmRes.lots.filter((l) => l.blockId === blockId);
+    const occupiedPolys: Polygon[] = (lmRes.occupiedByBlock.get(blockId) ?? []).map((op) => {
+      const extraPad = offsetPoly(op, -0.45);
+      return extraPad.length >= 3 ? extraPad : op;
+    });
+    const blockLots: BuildingLot[] = filteredLandmarks.filter((l) => l.blockId === blockId);
 
     const streetSegments: Segment[] = [];
     for (const chain of chains) {
@@ -1131,236 +1440,301 @@ export function generateLots(
       blockLots.push(lot);
       lots.push(lot);
 
-      const expanded = offsetPoly(housePoly, -Math.max(0.24, effectiveGap));
+      const expanded = offsetPoly(housePoly, -Math.max(0.36, effectiveGap));
       occupiedPolys.push(expanded.length >= 3 ? expanded : housePoly);
       return true;
     };
 
-    const useObbSubdivision =
-      anyBgEnabled && config.buildingMode !== 'chaotic' && config.layout !== 'chaotic';
+    // РАЗНАЯ ГЕНЕРАЦИЯ ДОМОВ И ПЛОТНОСТЬ ПО РАЙОНАМ (v25):
+    // - `slums` (трущобы): плотные мелкие хаотичные хибары/домики (используют хаотичную/сверхплотную посадку!)
+    // - `noble` (знатный) + зона притяжения усадеб знати: просторные каменные особняки и дома с садами!
+    // - `market` (торговый): плотная рядная застройка вдоль улиц с лавками и навесами!
+    // - `harbor` (порт): длинные вытянутые склады и конторы!
+    // - `residential` / `craft` / `military`: кварталы-каре (дома-колодцы) и плотная OBB-нарезка,
+    //   ЧЕСТНО управляемая ползунком `config.buildingDensity`!
+    const blockCenterPt = polyCentroid(blockPoly);
+    const nearNobleMagnet = nobleMagnets.some((mp) => dist(mp, blockCenterPt) < 26.0);
+    const isNobleZone = district.type === 'noble' || nearNobleMagnet;
+    const isMarketZone = district.type === 'market';
+    const isHarborZone = district.type === 'harbor';
 
-    if (useObbSubdivision) {
-      // === ЕДИНАЯ OBB-НАРЕЗКА КВАРТАЛОВ ДЛЯ ВСЕХ ПЛАНИРОВОК (mfcg_wards, organic, grid, radial, linear, voronoi, desire_paths):
-      // 1) Вычитаем знаковые здания с проходом >= 1.35 клетки вокруг них.
-      // 2) Режем крупные кварталы на инсулы с полноценными мощёными переулками (~2.1–2.8 кл. = 10–14 фт).
-      // 3) Крупные инсулы образуют кварталы-каре с зелёным двориком внутри; остальные делятся OBB-нарезкой
-      //    с ГАРАНТИРОВАННЫМ ИГРОВЫМ ПРОХОДОМ >= 1.10 клетки (5+ фт) между КАЖДОЙ парой соседних домов!
-      const isOrthoLayout = config.layout === 'grid' || config.layout === 'linear';
+    // === 3 ЧЁТКИХ АЛГОРИТМА ЗАСТРОЙКИ + ЧЕСТНАЯ ПЛОТНОСТЬ `buildingDensity` (v52) ===
+    const isDenseRow = config.buildingMode === 'dense_row';
+    const useChaoticScatter =
+      anyBgEnabled && (config.buildingMode === 'chaotic' || config.layout === 'chaotic');
+    const useObbSubdivision = false;
+    const rawDensity = clamp(config.buildingDensity, 0.3, 1.0);
 
-      const landmarkClips = blockLots
-        .flatMap((l) => (l.yardPoly ? [l.footprint, l.yardPoly] : [l.footprint]))
-        .map((p) => {
-          const ex = offsetPoly(p, -1.4);
-          return ex.length >= 3 ? ex : p;
-        });
-
-      const freeWardPieces =
-        landmarkClips.length > 0 ? diffPolysPreserveHoles([blockPoly], landmarkClips) : [blockPoly];
-
-      const insulas: Polygon[] = [];
-      const alleyGap = clamp(Math.max(2.05, config.alleyWidth * 1.55), 2.05, 2.85);
-      const targetInsulaArea = clamp(
-        (isOrthoLayout ? 480 : 440) - config.alleyDensity * 165,
-        240,
-        460
-      );
-      const maxInsulaSpan = clamp(31 - config.alleyDensity * 7.0, 21, 32);
-
-      for (const piece of freeWardPieces) {
-        if (polyArea(piece) < minArea * 1.25) continue;
-        subdivideMacroWardIntoInsulas(
-          piece,
-          targetInsulaArea,
-          maxInsulaSpan,
-          alleyGap,
-          0,
-          rng,
-          insulas
-        );
+    // Проверка, что грань реально выходит на улицу/площадь (по 3 точкам, а не только по середине — 0 пропущенных кварталов!)
+    const isChainOnStreet = (chain: Vec2[], totalLen: number): boolean => {
+      for (const frac of [0.22, 0.5, 0.78]) {
+        const pt = sampleChainAt(chain, totalLen * frac);
+        for (const pl of plazas) {
+          if (dist(pt, pl.center) <= pl.radius + 2.8) return true;
+        }
+        for (const r of keptRoads) {
+          if (r.tier === 'dirt' || r.points.length < 2) continue;
+          if (nearestOnPolyline(pt, r.points).dist <= r.width * 0.5 + 2.6) return true;
+        }
       }
+      return false;
+    };
 
-      const houseMinArea = isSlumDist ? Math.max(15, minArea * 0.85) : Math.max(18, minArea * 0.95);
-      const houseMaxArea = isSlumDist
-        ? 36
-        : district.type === 'noble' || district.type === 'market'
-          ? 66
-          : 50;
-      const houseMinSide = isSlumDist ? 3.85 : 4.25;
-      const houseMaxSide = isSlumDist ? 7.4 : district.type === 'noble' ? 10.4 : 8.8;
-      // МИНИМУМ 1 ПОЛНАЯ КЛЕТКА D&D (1.05–1.65 кл.) между домами, чтобы персонаж мог свободно пройти!
-      const wallGap =
-        config.buildingMode === 'dense_row'
-          ? clamp(Math.max(1.02, config.buildingGap), 1.02, 1.32)
-          : clamp(Math.max(1.15, config.buildingGap), 1.15, 1.85);
+    if (anyBgEnabled && !useChaoticScatter) {
+      const lineHousesAlongChains = (
+        targetPoly: Polygon,
+        targetChains: Vec2[][],
+        densityBoost = 1.0
+      ) => {
+        const minDepth = isSlumDist ? 3.5 : isNobleZone ? 4.8 : Math.max(3.8, localMin * 0.76);
+        const maxDepth = isSlumDist ? 5.8 : isNobleZone ? 8.8 : isHarborZone ? 8.6 : Math.min(8.4, localMax * 0.88);
+        const minFront = isSlumDist ? 3.6 : isNobleZone ? 5.0 : Math.max(3.9, localMin * 0.82);
+        const maxFront = isSlumDist ? 6.0 : isNobleZone ? 9.8 : isHarborZone ? 10.2 : Math.min(9.2, localMax * 0.94);
 
-      const commitMfcgHouse = (hPoly: Polygon): void => {
-        const area = polyArea(hPoly);
-        if (area < houseMinArea) return;
-        const c = polyCentroid(hPoly);
-        if (isUnwalled) {
-          const edgeFrac = dist(c, cityCenter) / Math.max(1, cityMaxR);
-          if (edgeFrac > 0.72 && rng.chance((edgeFrac - 0.72) * 2.1)) return;
+        // Зазор по фасаду напрямую следует за `buildingGap` и режимом застройки!
+        const gapBetween = isDenseRow
+          ? clamp(config.buildingGap * 0.48, 0.34, 0.92)
+          : isNobleZone
+            ? clamp(config.buildingGap * 1.25, 0.85, 2.4)
+            : isMarketZone || isSlumDist
+              ? clamp(config.buildingGap * 0.82, 0.48, 1.65)
+              : clamp(config.buildingGap, 0.58, 2.2);
+
+        const effDensity = clamp(rawDensity * densityBoost, 0.28, 1.0);
+        // Вероятность пропуска участка на улице: при density=0.35 -> ~55% пропусков (просторный зелёный город),
+        // при density=0.65 -> ~26%, при density=0.90..1.0 -> ~0..4% (плотные улицы)!
+        const skipChance = isDenseRow
+          ? clamp((0.82 - effDensity) * 0.72, 0, 0.45)
+          : clamp((0.95 - effDensity) * 0.92, 0, 0.62);
+
+        const sortedChains = targetChains
+          .slice()
+          .sort((a, b) => chainLength(b) - chainLength(a));
+
+        for (const chain of sortedChains) {
+          const totalLen = chainLength(chain);
+          if (totalLen < minFront * 0.85) continue;
+          if (!isChainOnStreet(chain, totalLen)) continue;
+
+          let cursor = isDenseRow ? 0.15 : 0.22;
+          while (cursor + minFront * 0.82 < totalLen - 0.15) {
+            if (skipChance > 0.01 && rng.chance(skipChance)) {
+              cursor += rng.range(minFront * 0.75, minFront * 1.35);
+              continue;
+            }
+
+            const remain = totalLen - 0.15 - cursor;
+            const targetW =
+              remain < minFront * 1.55
+                ? clamp(remain, minFront, maxFront)
+                : clamp(rng.range(minFront * 1.0, maxFront), minFront, remain);
+            const targetD = clamp(rng.range(minDepth * 1.02, maxDepth), minDepth, maxDepth);
+
+            const pStart = sampleChainAt(chain, cursor);
+            const pEnd = sampleChainAt(chain, Math.min(totalLen - 0.1, cursor + targetW));
+            const chordLen = dist(pStart, pEnd);
+            if (chordLen < minFront * 0.8) {
+              cursor += 0.9;
+              continue;
+            }
+
+            const dir = norm(sub(pEnd, pStart));
+            let inward = perp(dir);
+            const midSeg = lerp(pStart, pEnd, 0.5);
+            if (!pointInPoly(add(midSeg, scale(inward, 0.55)), targetPoly)) {
+              inward = scale(inward, -1);
+              if (!pointInPoly(add(midSeg, scale(inward, 0.55)), targetPoly)) {
+                cursor += 1.0;
+                continue;
+              }
+            }
+
+            const pMidCurve = sampleChainAt(chain, Math.min(totalLen - 0.1, cursor + chordLen * 0.5));
+            const sagitta = Math.max(0, dot(sub(pMidCurve, midSeg), inward));
+            const baseSb = (isDenseRow ? 0.04 : 0.08) + sagitta;
+            const rot = normalizeHouseAngle(angleOf(dir));
+            const lChance = isDenseRow
+              ? clamp(config.lShapeChance * 0.55, 0.05, 0.28)
+              : isSlumDist
+                ? 0.08
+                : Math.max(0.2, config.lShapeChance);
+
+            const sizeAttempts: [number, number, number][] = [
+              [Math.round(chordLen * 2) / 2, Math.round(targetD * 2) / 2, baseSb],
+              [Math.round(chordLen * 2) / 2, Math.round(targetD * 0.82 * 2) / 2, baseSb + 0.06],
+              [Math.round(chordLen * 0.88 * 2) / 2, Math.round(targetD * 0.76 * 2) / 2, baseSb + 0.1],
+              [Math.round(chordLen * 0.78 * 2) / 2, minDepth, baseSb + 0.14],
+              [Math.max(3.6, Math.round(minFront * 2) / 2), minDepth, baseSb + 0.18],
+            ];
+
+            let placedW = 0;
+            for (const [tryW, tryD, setback] of sizeAttempts) {
+              if (tryW < 3.55 || tryD < 3.45) continue;
+              if (Math.max(tryW, tryD) / Math.min(tryW, tryD) > 2.35) continue;
+              const { poly, frontEdge } = buildCleanArchitecturalHouse(
+                pStart,
+                dir,
+                inward,
+                tryW,
+                tryD,
+                setback,
+                lChance,
+                rng
+              );
+              if (!isPolyStrictlyInside(poly, targetPoly)) continue;
+              if (tryCommitBgHouse(poly, frontEdge, rot)) {
+                placedW = tryW;
+                break;
+              }
+            }
+
+            cursor += placedW > 0 ? placedW + gapBetween : 0.95;
+          }
         }
-        if (overlapsAny(hPoly, occupiedPolys)) return;
-        if (!isClearOfRoadsAndPlazas(hPoly, keptRoads, plazas)) return;
-        if (!isClearOfProtectedZones(hPoly)) return;
-
-        // Входная дверь смотрит на ближайшую главную дорогу или на внешнюю сторону инсулы
-        const frontEdge = findNearestStreetEdgeOfHouse(hPoly, keptRoads, plazas);
-        const obb = computeMinOBB(hPoly);
-        const rot = normalizeHouseAngle(obb.angle);
-
-        const nearMainPlaza =
-          plazas.length > 0 && dist(c, plazas[0].center) < plazas[0].radius + 13.0;
-        const nearHarbor =
-          sea !== null && nearestOnPolyline(c, sea.coastLine).dist < 22.0;
-
-        const type = chooseBackgroundType(config, district, area, nearMainPlaza, nearHarbor, rng);
-        if (!type) return;
-
-        const resTier = pickResidentialTier(district, area, rng);
-        let awningEdge: Segment | undefined;
-        let awningColor: string | undefined;
-        if (type === 'shop' && dist(frontEdge[0], frontEdge[1]) >= 2.6) {
-          awningEdge = [
-            lerp(frontEdge[0], frontEdge[1], 0.16),
-            lerp(frontEdge[0], frontEdge[1], 0.84),
-          ];
-          awningColor = rng.pick(SHOP_AWNING_COLORS);
-        }
-
-        const roofColor =
-          resTier === 'noble' || resTier === 'merchant'
-            ? rng.pick(ROOF_PALETTE_RICH)
-            : rng.pick(ROOF_PALETTE_POOR);
-
-        const lot: BuildingLot = {
-          footprint: hPoly,
-          frontEdge,
-          rotation: rot,
-          type,
-          residentialTier: resTier,
-          wallStyle: wallStyleForType(type, resTier, rng),
-          roofColor,
-          districtId: district.id,
-          blockId,
-          awningEdge,
-          awningColor,
-        };
-        blockLots.push(lot);
-        lots.push(lot);
-        const padH = offsetPoly(hPoly, -Math.max(0.48, wallGap * 0.45));
-        occupiedPolys.push(padH.length >= 3 ? padH : hPoly);
       };
 
-      for (let insIdx = 0; insIdx < insulas.length; insIdx++) {
-        const ins = insulas[insIdx];
-        const insArea = polyArea(ins);
-        const obb = computeMinOBB(ins);
-        const minDim = Math.min(obb.uSpan, obb.vSpan);
+      // 1) Выстраиваем чистые Watabou-ряды домов СТРОГО ПО ВСЕМ УЛИЧНЫМ ГРАНЯМ квартала!
+      const distBoost = isSlumDist ? 1.08 : isMarketZone ? 1.06 : isNobleZone ? 0.9 : 1.0;
+      const spChains = extractFrontageChains(blockPoly, keptRoads, plazas);
+      lineHousesAlongChains(blockPoly, spChains, distBoost);
 
-        // КВАРТАЛ-КАРЕ С ЗЕЛЁНЫМ ДВОРИКОМ (как на скрине rainy_vale.json!)
-        let builtCourtyardRing = false;
-        if (insArea >= 185 && minDim >= 14.2 && rng.chance(0.58)) {
-          const ringDepth = rng.range(4.5, 5.6);
-          const u0 = obb.uMin + ringDepth;
-          const u1 = obb.uMax - ringDepth;
-          const v0 = obb.vMin + ringDepth;
-          const v1 = obb.vMax - ringDepth;
+      // 2) Интеллектуальная дозастройка пустых/разреженных кварталов по OBB (v53):
+      //    работает для скошенных кварталов пятиугольника/треугольника и кварталов у внутренней стены,
+      //    где фасадная линия короткая или обрезана башнями, но внутри полно места!
+      const blkArea = polyArea(blockPoly);
+      const usedAreaSoFar = blockLots.reduce((acc, l) => acc + polyArea(l.footprint), 0);
+      const targetCoverage = isDenseRow
+        ? clamp(rawDensity * 0.52, 0.16, 0.54)
+        : clamp(rawDensity * 0.42, 0.12, 0.44);
 
-          if (u1 - u0 >= 4.4 && v1 - v0 >= 4.4) {
-            const rawYard = uvBoxPoly(obb.dirU, obb.dirV, u0, u1, v0, v1);
-            const safeIn = offsetPoly(ins, 3.6);
-            const yardClipped = safeIn.length >= 3 ? intersectPolys(rawYard, safeIn) : [];
-            const yardPoly = yardClipped.sort((a, b) => polyArea(b) - polyArea(a))[0];
+      if (blkArea >= minArea * 1.35 && usedAreaSoFar / Math.max(1, blkArea) < targetCoverage * 0.72) {
+        const freePieces = diffPolys([blockPoly], occupiedPolys);
+        for (const fp of freePieces) {
+          if (polyArea(fp) < minArea * 1.25) continue;
+          const obbHouses: Polygon[] = [];
+          subdivideInsulaIntoHousesOBB(
+            fp,
+            minArea * 0.88,
+            Math.max(minArea * 2.2, localMax * localMax * 0.68),
+            Math.max(3.8, localMin * 0.82),
+            Math.min(10.5, localMax * 0.92),
+            Math.max(0.55, effectiveGap * 0.95),
+            0,
+            rng,
+            obbHouses,
+            isSlumDist ? 0.08 : config.lShapeChance,
+            keptRoads
+          );
+          for (const hp of obbHouses) {
+            if (rng.chance(clamp(1 - rawDensity * 1.05, 0, 0.55))) continue;
+            const fEdge = findNearestStreetEdgeOfHouse(hp, keptRoads, plazas);
+            const fAng = normalizeHouseAngle(angleOf(sub(fEdge[1], fEdge[0])));
+            tryCommitBgHouse(hp, fEdge, fAng);
+          }
+        }
+      }
 
-            if (yardPoly && polyArea(yardPoly) >= 16) {
-              builtCourtyardRing = true;
-              privateCourtyardsMFCG.push(yardPoly);
-
-              // Создаём отдельный CityBlock под этот зелёный дворик (чтобы props.ts поставил колодец, кусты и грядки!)
-              const yardBeds: Polygon[] = [];
-              const innerYard = offsetPoly(yardPoly, 0.9);
-              if (innerYard.length >= 3 && polyArea(innerYard) > 10 && rng.chance(0.55)) {
-                const yb = polyBounds(innerYard);
-                const bw = Math.min(2.8, yb.w * 0.55);
-                const bh = Math.min(1.6, yb.h * 0.42);
-                const bc = polyCentroid(innerYard);
-                const bed = rectPoly(bc.x - bw * 0.5, bc.y - bh * 0.5, bw, bh).map((p) =>
-                  rotateAround(p, bc, obb.angle)
-                );
-                if (bed.every((p) => pointInPoly(p, innerYard))) yardBeds.push(bed);
+      // 3) Второй внутренний ряд домов в очень глубоких кварталах при высокой плотности (`>= 0.78` или `dense_row >= 0.68`)!
+      const allowSecondRow = isDenseRow ? rawDensity >= 0.68 : rawDensity >= 0.82;
+      if (allowSecondRow && blockLots.length >= 2) {
+        const blkObb = computeMinOBB(blockPoly);
+        const minSpan = Math.min(blkObb.uSpan, blkObb.vSpan);
+        if (minSpan >= 20.5 && polyArea(blockPoly) >= 340) {
+          const innerRing = offsetPoly(blockPoly, Math.max(6.8, localMax * 0.72));
+          if (innerRing.length >= 4 && polyArea(innerRing) >= minArea * 2.2) {
+            const innerEdges = polyEdges(innerRing).filter(([a, b]) => dist(a, b) >= localMin);
+            for (const [eA, eB] of innerEdges) {
+              const eLen = dist(eA, eB);
+              const dir = norm(sub(eB, eA));
+              let inward = perp(dir);
+              if (!pointInPoly(add(mid(eA, eB), scale(inward, 0.5)), innerRing)) {
+                inward = scale(inward, -1);
               }
-              blocks.push({
-                id: `${blockId}_yard_${insIdx}`,
-                districtId: district.id,
-                polygon: ins,
-                courtyardPoly: yardPoly,
-                paths: [],
-                fences: [],
-                gardenBeds: yardBeds,
-              });
-
-              // Нарезаем периметр каре на 4 чистых полосы без дыр -> OBB-нарезка каждой полосы на дома!
-              const pad = 4.0;
-              const gapH = wallGap * 0.55;
-              const stripBoxes: Polygon[] = [
-                uvBoxPoly(obb.dirU, obb.dirV, obb.uMin - pad, obb.uMax + pad, obb.vMin - pad, v0 - gapH),
-                uvBoxPoly(obb.dirU, obb.dirV, obb.uMin - pad, obb.uMax + pad, v1 + gapH, obb.vMax + pad),
-                uvBoxPoly(obb.dirU, obb.dirV, obb.uMin - pad, u0 - gapH, v0 + gapH, v1 - gapH),
-                uvBoxPoly(obb.dirU, obb.dirV, u1 + gapH, obb.uMax + pad, v0 + gapH, v1 - gapH),
-              ];
-
-              const ringHouses: Polygon[] = [];
-              for (const sb of stripBoxes) {
-                for (const strip of intersectPolys(ins, sb)) {
-                  if (polyArea(strip) < houseMinArea) continue;
-                  subdivideInsulaIntoHousesOBB(
-                    strip,
-                    houseMinArea,
-                    houseMaxArea,
-                    houseMinSide,
-                    houseMaxSide,
-                    wallGap,
-                    0,
-                    rng,
-                    ringHouses
-                  );
+              let cur = 0.4;
+              while (cur + localMin * 0.85 < eLen - 0.3) {
+                if (rng.chance(isDenseRow ? 0.25 : 0.42)) {
+                  cur += rng.range(3.5, 5.5);
+                  continue;
+                }
+                const w = clamp(Math.round(rng.range(localMin * 0.85, localMax * 0.72) * 2) / 2, 4.0, 7.5);
+                const d = clamp(Math.round(rng.range(localMin * 0.78, localMax * 0.64) * 2) / 2, 3.8, 6.2);
+                const p0 = add(eA, scale(dir, cur));
+                const { poly, frontEdge } = buildCleanArchitecturalHouse(p0, dir, inward, w, d, 0.1, 0.14, rng);
+                if (tryCommitBgHouse(poly, frontEdge, normalizeHouseAngle(angleOf(dir)))) {
+                  cur += w + Math.max(1.25, effectiveGap * 1.15);
+                } else {
+                  cur += 1.4;
                 }
               }
-              for (const hp of ringHouses) commitMfcgHouse(hp);
             }
           }
         }
+      }
+    } else if (useChaoticScatter) {
+      // ХАОТИЧНАЯ ЗАСТРОЙКА v52 (2 фазы):
+      // Фаза 1: кривые «средневековые» дома вдоль улиц с живым угловым разбросом (±14°) и разным отступом от края;
+      // Фаза 2: органическая подсадка дворовых хибар/мастерских внутри квартала с честным учётом `buildingDensity`!
+      const sortedChains = extractFrontageChains(blockPoly, keptRoads, plazas).sort(
+        (a, b) => chainLength(b) - chainLength(a)
+      );
+      const minF = Math.max(3.7, localMin * 0.8);
+      const maxF = Math.min(8.0, localMax * 0.84);
+      const chaoticSkip = clamp((0.96 - rawDensity) * 0.88, 0.04, 0.62);
 
-        // Если не каре — плотная OBB-субдивизия всей инсулы на прижатые друг к другу дома!
-        if (!builtCourtyardRing) {
-          const insHouses: Polygon[] = [];
-          subdivideInsulaIntoHousesOBB(
-            ins,
-            houseMinArea,
-            houseMaxArea,
-            houseMinSide,
-            houseMaxSide,
-            wallGap,
-            0,
-            rng,
-            insHouses
+      for (const chain of sortedChains) {
+        const totalLen = chainLength(chain);
+        if (totalLen < minF || !isChainOnStreet(chain, totalLen)) continue;
+        let cursor = 0.3;
+        while (cursor + minF < totalLen - 0.2) {
+          if (rng.chance(chaoticSkip)) {
+            cursor += rng.range(2.6, 5.0);
+            continue;
+          }
+          const w = Math.round(rng.range(minF, maxF) * 2) / 2;
+          const h = Math.round(rng.range(minF * 0.9, maxF * 0.88) * 2) / 2;
+          const p0 = sampleChainAt(chain, cursor);
+          const p1 = sampleChainAt(chain, Math.min(totalLen - 0.1, cursor + w));
+          if (dist(p0, p1) < minF * 0.75) {
+            cursor += 1.2;
+            continue;
+          }
+          const baseDir = norm(sub(p1, p0));
+          let baseIn = perp(baseDir);
+          if (!pointInPoly(add(mid(p0, p1), scale(baseIn, 0.6)), blockPoly)) {
+            baseIn = scale(baseIn, -1);
+          }
+          const jitterAng = rng.range(-0.24, 0.24);
+          const cA = Math.cos(jitterAng);
+          const sA = Math.sin(jitterAng);
+          const dir: Vec2 = { x: baseDir.x * cA - baseDir.y * sA, y: baseDir.x * sA + baseDir.y * cA };
+          const inward: Vec2 = { x: baseIn.x * cA - baseIn.y * sA, y: baseIn.x * sA + baseIn.y * cA };
+          const setback = rng.range(0.18, 1.55);
+          const { poly } = buildCleanArchitecturalHouse(
+            p0,
+            dir,
+            inward,
+            w,
+            h,
+            setback,
+            isSlumDist ? 0.12 : config.lShapeChance,
+            rng
           );
-          for (const hp of insHouses) commitMfcgHouse(hp);
+          const frontEdge = findNearestStreetEdgeOfHouse(poly, keptRoads, plazas);
+          const placed = tryCommitBgHouse(poly, frontEdge, normalizeHouseAngle(angleOf(dir)));
+          cursor += placed ? w + Math.max(0.85, effectiveGap) : 1.35;
         }
       }
-    } else if (anyBgEnabled && config.buildingMode === 'chaotic') {
+
+      // Фаза 2: внутренняя дворово-проулочная подсадка для плотных хаотичных кварталов
       const b = polyBounds(blockPoly);
       const blockArea = polyArea(blockPoly);
       const attempts = Math.min(
-        130,
-        Math.max(28, Math.round((blockArea / 11) * config.buildingDensity))
+        95,
+        Math.max(12, Math.round((blockArea / 14) * rawDensity * rawDensity))
       );
-
       for (let attempt = 0; attempt < attempts; attempt++) {
-        const w = Math.round(rng.range(localMin * 0.9, localMax * 0.88) * 2) / 2;
-        const h = Math.round(rng.range(localMin * 0.82, localMax * 0.8) * 2) / 2;
+        const w = Math.round(rng.range(localMin * 0.84, localMax * 0.78) * 2) / 2;
+        const h = Math.round(rng.range(localMin * 0.78, localMax * 0.72) * 2) / 2;
         const cx = rng.range(b.minX + w * 0.35, b.maxX - w * 0.35);
         const cy = rng.range(b.minY + h * 0.35, b.maxY - h * 0.35);
         const center: Vec2 = { x: cx, y: cy };
@@ -1369,17 +1743,19 @@ export function generateLots(
         let baseAng = rng.range(-Math.PI * 0.25, Math.PI * 0.25);
         let bestRoadD = Infinity;
         for (const r of keptRoads) {
+          if (r.tier === 'dirt' || r.points.length < 2) continue;
           const hit = nearestOnPolyline(center, r.points);
           if (hit.dist < bestRoadD) {
             bestRoadD = hit.dist;
             baseAng = normalizeHouseAngle(angleOf(hit.tangent));
           }
         }
-        const rot = baseAng + rng.range(-0.4, 0.4);
+        if (bestRoadD > 12.5) continue;
+
+        const rot = baseAng + rng.range(-0.36, 0.36);
         const dir: Vec2 = { x: Math.cos(rot), y: Math.sin(rot) };
         const inward = perp(dir);
         const pStart = add(add(center, scale(dir, -w * 0.5)), scale(inward, -h * 0.5));
-
         const { poly } = buildCleanArchitecturalHouse(
           pStart,
           dir,
@@ -1387,122 +1763,11 @@ export function generateLots(
           w,
           h,
           0,
-          isSlumDist ? 0.08 : config.lShapeChance,
+          isSlumDist ? 0.1 : config.lShapeChance,
           rng
         );
         const frontEdge = findNearestStreetEdgeOfHouse(poly, keptRoads, plazas);
         tryCommitBgHouse(poly, frontEdge, rot);
-      }
-    } else if (anyBgEnabled) {
-      const minDepth = Math.max(3.8, localMin * 0.74);
-
-      for (const chain of chains) {
-        const totalLen = chainLength(chain);
-        if (totalLen < localMin * 0.68) continue;
-
-        let cursor = 0.25;
-        while (cursor + localMin * 0.65 < totalLen - 0.25) {
-          if (
-            config.buildingMode !== 'dense_row' &&
-            cursor > totalLen * 0.28 &&
-            cursor < totalLen * 0.72 &&
-            rng.chance((1 - config.buildingDensity) * 0.75)
-          ) {
-            cursor += rng.range(2.2, 3.4);
-            continue;
-          }
-
-          const remain = totalLen - 0.25 - cursor;
-          const targetW =
-            remain < localMin * 1.45
-              ? Math.max(localMin * 0.8, remain)
-              : clamp(rng.range(localMin * 0.9, localMax * 0.92), localMin * 0.85, remain);
-          const targetD = clamp(rng.range(localMin * 0.92, localMax * 0.88), minDepth, 10.2);
-
-          const pStart = sampleChainAt(chain, cursor);
-          const pEnd = sampleChainAt(chain, Math.min(totalLen, cursor + targetW));
-          const chordLen = dist(pStart, pEnd);
-          if (chordLen < 3.4) {
-            cursor += 1.0;
-            continue;
-          }
-
-          const rawDir = norm(sub(pEnd, pStart));
-          const rawAngle = angleOf(rawDir);
-          const normAngle = normalizeHouseAngle(rawAngle);
-          const isNearOrtho = config.layout === 'mfcg_wards' ? Math.abs(normAngle) < 0.06 : Math.abs(normAngle) < 0.16;
-
-          let dir = rawDir;
-          let rot = normAngle;
-          if (isNearOrtho) {
-            const snapped = Math.round(rawAngle / (Math.PI * 0.5)) * (Math.PI * 0.5);
-            dir = { x: Math.cos(snapped), y: Math.sin(snapped) };
-            rot = 0;
-          }
-          const inward = perp(dir);
-
-          const baseSb = config.layout === 'mfcg_wards' ? 0.14 : 0.22;
-          const sizeAttempts: [number, number, number][] = [
-            [Math.round(chordLen * 2) / 2, Math.round(targetD * 2) / 2, baseSb],
-            [Math.round(chordLen * 2) / 2, Math.round(targetD * 0.8 * 2) / 2, baseSb + 0.06],
-            [Math.round(chordLen * 0.88 * 2) / 2, Math.round(targetD * 0.76 * 2) / 2, baseSb + 0.12],
-            [Math.round(chordLen * 0.8 * 2) / 2, minDepth, baseSb + 0.2],
-            [Math.max(3.8, Math.round(localMin * 0.84 * 2) / 2), minDepth, baseSb + 0.32],
-            [Math.max(3.6, Math.round(localMin * 0.74 * 2) / 2), 3.7, baseSb + 0.45],
-          ];
-
-          let placedW = 0;
-          for (const [tryW, tryD, setback] of sizeAttempts) {
-            if (tryW < 3.8 || tryD < 3.7) continue;
-            const { poly, frontEdge } = buildCleanArchitecturalHouse(
-              pStart,
-              dir,
-              inward,
-              tryW,
-              tryD,
-              setback,
-              isSlumDist ? 0.08 : config.lShapeChance,
-              rng
-            );
-            if (tryCommitBgHouse(poly, frontEdge, rot)) {
-              placedW = tryW;
-              break;
-            }
-          }
-
-          cursor += placedW > 0 ? placedW + effectiveGap : 1.1;
-        }
-      }
-
-      const usedNow = blockLots.flatMap((l) =>
-        l.yardPoly ? [l.footprint, l.yardPoly] : [l.footprint]
-      );
-      const remPre = diffPolys([blockPoly], usedNow);
-      for (const r of remPre) {
-        if (polyArea(r) < 62) continue;
-        const rb = polyBounds(r);
-        for (let attempt = 0; attempt < 18; attempt++) {
-          const w = Math.round(rng.range(localMin * 0.9, Math.min(localMax, 8.5)) * 2) / 2;
-          const h = Math.round(rng.range(localMin * 0.8, Math.min(localMax * 0.8, 7.5)) * 2) / 2;
-          const cx = rng.range(rb.minX + w * 0.45, rb.maxX - w * 0.45);
-          const cy = rng.range(rb.minY + h * 0.45, rb.maxY - h * 0.45);
-          const pStart: Vec2 = {
-            x: Math.round((cx - w * 0.5) * 2) / 2,
-            y: Math.round((cy - h * 0.5) * 2) / 2,
-          };
-          const { poly } = buildCleanArchitecturalHouse(
-            pStart,
-            { x: 1, y: 0 },
-            { x: 0, y: 1 },
-            w,
-            h,
-            0,
-            isSlumDist ? 0.05 : 0.22,
-            rng
-          );
-          const frontEdge = findNearestStreetEdgeOfHouse(poly, keptRoads, plazas);
-          tryCommitBgHouse(poly, frontEdge, 0);
-        }
       }
     }
 
@@ -1514,14 +1779,51 @@ export function generateLots(
     }
 
     if (useObbSubdivision) {
+      // Выделяем СТРОГО внутреннюю зелёную лужайку двора (>= 2.05 кл. от ВСЕХ стен домов — v44):
+      // не расширяем её обратно к домам, чтобы вокруг каждого дома оставалась сплошная каменная плитка (-1.85),
+      // а деревья, кусты и редкие огороды ставились строго на зелёной траве внутри просторных дворов!
+      const remObb = diffPolys([blockPoly], allUsedInBlock);
+      let obbCourt: Polygon = [];
+      let bestObbArea = 0;
+      for (const rm of remObb) {
+        if (polyArea(rm) < 28) continue;
+        const eroded = offsetPoly(rm, 2.05);
+        if (eroded.length < 3) continue;
+        const a = polyArea(eroded);
+        if (a > bestObbArea) {
+          bestObbArea = a;
+          obbCourt = eroded;
+        }
+      }
+
+      const obbBeds: Polygon[] = [];
+      const allowObbVeggie =
+        (district.type === 'residential' || district.type === 'slums' || district.type === 'craft') &&
+        rng.chance(0.34);
+      if (allowObbVeggie && obbCourt.length >= 3 && bestObbArea > 26) {
+        const innerC = offsetPoly(obbCourt, 0.55);
+        if (innerC.length >= 3 && polyArea(innerC) > 16) {
+          const cb = polyBounds(innerC);
+          if (cb.w >= 4.2 && cb.h >= 3.2) {
+            const bc = polyCentroid(innerC);
+            const bw = clamp(cb.w * 0.48, 2.3, 3.6);
+            const bh = clamp(cb.h * 0.42, 1.4, 2.0);
+            const bed = rectPoly(bc.x - bw * 0.5, bc.y - bh * 0.5, bw, bh);
+            const existingBeds = blocks.flatMap((b) => b.gardenBeds);
+            if (bed.every((p) => pointInPoly(p, innerC)) && !overlapsAny(bed, existingBeds)) {
+              obbBeds.push(bed);
+            }
+          }
+        }
+      }
       blocks.push({
         id: blockId,
         districtId: district.id,
         polygon: blockPoly,
-        courtyardPoly: [],
+        courtyardPoly: bestObbArea > 12 ? obbCourt : [],
         paths: [],
         fences: [],
-        gardenBeds: [],
+        gardenBeds: obbBeds,
       });
       continue;
     }
@@ -1529,11 +1831,46 @@ export function generateLots(
     const remaining = diffPolys([blockPoly], allUsedInBlock);
     let courtyardPoly: Polygon = [];
     let maxCourtArea = 0;
+
+    // Проверяем, окружён ли остаток домами (настоящий закрытый двор Watabou)
+    // или это открытый уличный треугольник/щель (который нужно замостить, чтобы не было дыр!)
+    const computeEnclosureRatio = (poly: Polygon): number => {
+      let totalP = 0;
+      let shelteredP = 0;
+      for (const [cA, cB] of polyEdges(poly)) {
+        const l = dist(cA, cB);
+        if (l < 0.2) continue;
+        totalP += l;
+        const m = mid(cA, cB);
+        const shelteredByHouse = blockLots.some((lot) =>
+          polyEdges(lot.footprint).some(([h1, h2]) => pointToSegmentDist(m, h1, h2) < 1.15)
+        );
+        const shelteredByWall = polyEdges(wallInnerPoly).some(
+          ([w1, w2]) => pointToSegmentDist(m, w1, w2) < 1.6
+        );
+        if (shelteredByHouse || shelteredByWall) {
+          shelteredP += l;
+        }
+      }
+      return totalP > 1e-4 ? shelteredP / totalP : 0;
+    };
+
     for (const r of remaining) {
       const a = polyArea(r);
-      if (a > maxCourtArea) {
+      if (a < 5) continue;
+      const enc = computeEnclosureRatio(r);
+      const erodedCore = offsetPoly(r, 1.85);
+      const hasUsableCore = erodedCore.length >= 3 && polyArea(erodedCore) >= 12;
+      const isGenuineCourtyard =
+        blockLots.length >= 2 && a >= 38 && hasUsableCore && (enc >= 0.52 || a >= 95);
+
+      if (isGenuineCourtyard && a > maxCourtArea) {
         maxCourtArea = a;
         courtyardPoly = r;
+      } else if (!isGenuineCourtyard && a < 68) {
+        // Любой узкий или незамкнутый уличный клин/дырка без полноценного двора -> замащиваем!
+        const expGap = offsetPoly(r, -0.42);
+        openGapPavePolys.push(expGap.length >= 3 ? expGap : r);
       }
     }
 
@@ -1541,7 +1878,7 @@ export function generateLots(
     const fences: Segment[] = [];
     const gardenBeds: Polygon[] = [];
 
-    if (courtyardPoly.length >= 3 && maxCourtArea > 14) {
+    if (courtyardPoly.length >= 3 && maxCourtArea >= 32) {
       const courtCenter = polyCentroid(courtyardPoly);
       let bestGatePt: Vec2 | null = null;
       let bestGateD = Infinity;
@@ -1558,51 +1895,145 @@ export function generateLots(
           }
         }
       }
-      if (bestGatePt) paths.push([bestGatePt, courtCenter]);
-
-      for (const lot of blockLots) {
-        const lc = polyCentroid(lot.footprint);
-        const dirToCourt = norm(sub(courtCenter, lc));
-        const backPt = add(lc, scale(dirToCourt, 2.5));
-        if (pointInPoly(backPt, courtyardPoly) && dist(backPt, courtCenter) < 13) {
-          paths.push([backPt, courtCenter]);
+      // В зелёном городе (без сплошной плитки) добавляем мягкие протоптанные тропинки во дворах (v52)
+      if (!config.urbanizedPaving && bestGatePt && maxCourtArea >= 36) {
+        if (
+          pointInPoly(courtCenter, courtyardPoly) &&
+          !blockLots.some((l) => pointInPoly(courtCenter, l.footprint))
+        ) {
+          paths.push([bestGatePt, courtCenter]);
+          let linkedBacks = 0;
+          for (const bl of blockLots) {
+            if (linkedBacks >= 3) break;
+            let nearestEdgeMid: Vec2 | null = null;
+            let bestED = 8.5;
+            for (const [e1, e2] of polyEdges(bl.footprint)) {
+              const em = mid(e1, e2);
+              const d = dist(em, courtCenter);
+              if (d < bestED) {
+                bestED = d;
+                nearestEdgeMid = em;
+              }
+            }
+            if (nearestEdgeMid && bestED >= 1.6 && bestED <= 7.8) {
+              const stepIn = lerp(nearestEdgeMid, courtCenter, 0.15);
+              if (
+                pointInPoly(stepIn, courtyardPoly) &&
+                !blockLots.some((o) => pointInPoly(mid(stepIn, courtCenter), o.footprint))
+              ) {
+                paths.push([stepIn, courtCenter]);
+                linkedBacks++;
+              }
+            }
+          }
         }
       }
 
-      const innerCourt = offsetPoly(courtyardPoly, 1.25);
-      if (innerCourt.length >= 3 && polyArea(innerCourt) > 14) {
-        const cb = polyBounds(innerCourt);
-        const bedTarget = Math.min(
-          5,
-          Math.max(1, Math.floor((polyArea(innerCourt) / 14) * (0.4 + config.greeneryDensity * 0.8)))
-        );
-        for (let attempt = 0; attempt < bedTarget * 5 && gardenBeds.length < bedTarget; attempt++) {
-          const bw = rng.range(2.2, 3.8);
-          const bh = rng.range(1.2, 2.1);
-          const bx = rng.range(cb.minX + 0.4, Math.max(cb.minX + 0.5, cb.maxX - bw - 0.4));
-          const by = rng.range(cb.minY + 0.4, Math.max(cb.minY + 0.5, cb.maxY - bh - 0.4));
-          const ang = rng.range(-0.25, 0.25);
-          const bc: Vec2 = { x: bx + bw * 0.5, y: by + bh * 0.5 };
-          const bed = rectPoly(bx, by, bw, bh).map((p) => rotateAround(p, bc, ang));
-          if (
-            bed.every((p) => pointInPoly(p, innerCourt)) &&
-            !paths.some(([pa, pb]) => pointToSegmentDist(bc, pa, pb) < 1.25) &&
-            !overlapsAny(bed, gardenBeds)
-          ) {
+      // НАСТОЯЩИЕ WATABOU-ОГОРОДЫ (v50):
+      // Выделенный огородный участок внутри просторного закрытого двора, огороженный аккуратным
+      // деревянным заборчиком с калиткой и 2–4 параллельными грядками овощей и зелени!
+      const innerCourt = offsetPoly(courtyardPoly, 1.55);
+      const innerCourtBox =
+        innerCourt.length >= 3
+          ? polyBounds(innerCourt)
+          : { w: 0, h: 0, minX: 0, maxX: 0, minY: 0, maxY: 0 };
+      const allowRegVeggie =
+        (district.type === 'residential' || district.type === 'slums' || district.type === 'craft') &&
+        config.greeneryDensity > 0.15 &&
+        rng.chance(0.54);
+
+      if (
+        allowRegVeggie &&
+        innerCourt.length >= 3 &&
+        polyArea(innerCourt) >= 32 &&
+        innerCourtBox.w >= 5.2 &&
+        innerCourtBox.h >= 4.6
+      ) {
+        const courtObb = computeMinOBB(innerCourt);
+        const dirU = courtObb.dirU;
+        const dirV = courtObb.dirV;
+        const uSpan = courtObb.uSpan;
+        const vSpan = courtObb.vSpan;
+
+        const bedW = clamp(uSpan * 0.68, 3.0, 4.8);
+        const bedH = 1.25;
+        const rowGap = 0.55;
+        const maxRows = Math.min(4, Math.max(2, Math.floor((vSpan - 1.1 + rowGap) / (bedH + rowGap))));
+        const uMid = (courtObb.uMin + courtObb.uMax) * 0.5;
+        const vMid = (courtObb.vMin + courtObb.vMax) * 0.5;
+        const totalBlockH = maxRows * bedH + Math.max(0, maxRows - 1) * rowGap;
+
+        const plotU0 = uMid - bedW * 0.5 - 0.55;
+        const plotU1 = uMid + bedW * 0.5 + 0.55;
+        const plotV0 = vMid - totalBlockH * 0.5 - 0.55;
+        const plotV1 = vMid + totalBlockH * 0.5 + 0.55;
+        const plotCorners = uvBoxPoly(dirU, dirV, plotU0, plotU1, plotV0, plotV1);
+
+        if (
+          plotCorners.every((p) => pointInPoly(p, innerCourt)) &&
+          !overlapsAny(
+            offsetPoly(plotCorners, -0.45).length >= 3 ? offsetPoly(plotCorners, -0.45) : plotCorners,
+            blocks.flatMap((b) => b.gardenBeds)
+          )
+        ) {
+          for (let rIdx = 0; rIdx < maxRows; rIdx++) {
+            const v0 = vMid - totalBlockH * 0.5 + rIdx * (bedH + rowGap);
+            const v1 = v0 + bedH;
+            const u0 = uMid - bedW * 0.5;
+            const u1 = uMid + bedW * 0.5;
+            const bed = uvBoxPoly(dirU, dirV, u0, u1, v0, v1);
             gardenBeds.push(bed);
           }
+
+          // Ограждаем весь огородный участок аккуратным заборчиком с входом-калиткой на передней стороне!
+          const [g0, g1, g2, g3] = plotCorners;
+          const gateMid = mid(g0, g1);
+          const gateDir = norm(sub(g1, g0));
+          const gateHalf = Math.min(0.65, dist(g0, g1) * 0.18);
+          if (dist(g0, gateMid) - gateHalf > 0.6) {
+            fences.push([g0, add(gateMid, scale(gateDir, -gateHalf))]);
+            fences.push([add(gateMid, scale(gateDir, gateHalf)), g1]);
+          }
+          fences.push([g1, g2], [g2, g3], [g3, g0]);
         }
       }
 
-      if (config.courtyardFences) {
+      // Аккуратные деревянные заборы дворов вдоль открытых к улице сторон двора
+      const allowFencesHere =
+        config.courtyardFences &&
+        blockLots.length >= 2 &&
+        maxCourtArea >= 36 &&
+        (district.type === 'residential' || district.type === 'craft' || district.type === 'slums');
+
+      if (allowFencesHere) {
         for (const [cA, cB] of polyEdges(courtyardPoly)) {
           const segLen = dist(cA, cB);
-          if (segLen < 1.6) continue;
-          const m = mid(cA, cB);
-          const onStreet = streetSegments.some(([sA, sB]) => pointToSegmentDist(m, sA, sB) < 0.7);
-          if (onStreet && (!bestGatePt || dist(m, bestGatePt) > 1.4)) {
-            fences.push([cA, cB]);
-          }
+          if (segLen < 3.8 || segLen > 13.0) continue;
+          const dirF = norm(sub(cB, cA));
+          const fA = add(cA, scale(dirF, 0.55));
+          const fB = add(cB, scale(dirF, -0.55));
+          if (dist(fA, fB) < 2.6) continue;
+
+          const m = mid(fA, fB);
+          const onStreet = streetSegments.some(([sA, sB]) => pointToSegmentDist(m, sA, sB) < 0.9);
+          if (!onStreet) continue;
+          if (bestGatePt && dist(m, bestGatePt) < 2.1) continue;
+
+          const hitsHouseOrAwning = blockLots.some((lot) => {
+            for (const pt of [fA, m, fB]) {
+              if (pointInPoly(pt, lot.footprint)) return true;
+              for (const [e1, e2] of polyEdges(lot.footprint)) {
+                if (pointToSegmentDist(pt, e1, e2) < 1.05) return true;
+              }
+              if (lot.awningEdge && pointToSegmentDist(pt, lot.awningEdge[0], lot.awningEdge[1]) < 1.45) {
+                return true;
+              }
+            }
+            return false;
+          });
+          if (hitsHouseOrAwning) continue;
+
+          fences.push([fA, fB]);
         }
       }
     }
@@ -1631,7 +2062,8 @@ export function generateLots(
     river,
     districts,
     lmRes.placedCounts.manor,
-    rng.fork(888)
+    rng.fork(888),
+    bridges
   );
   const outsideBuildingPolys: Polygon[] = [];
   for (const s of subRes.lots) {
@@ -1640,43 +2072,119 @@ export function generateLots(
     if (s.yardPoly) outsideBuildingPolys.push(s.yardPoly);
   }
 
-  // ЕДИНОЕ МОЩЕНИЕ УЛОЧЕК, ПЕРЕУЛКОВ И 1-КЛЕТОЧНЫХ ПРОХОДОВ ДЛЯ ВСЕХ ПЛАНИРОВОК ГОРОДА!
-  // (замкнутые зелёные дворики-каре, дворы кварталов, сады особняков, замки и вода вычитаются -> остаются зелёными!)
+  // ЕСТЕСТВЕННОЕ КАМЕННОЕ МОЩЕНИЕ ВОКРУГ ДОМОВ И В УЗКИХ ПРОУЛКАХ (v45):
+  // - Каждый городской дом получает аккуратную каменную отмостку/дорожку по периметру (~0.78 кл. = ~4 фт),
+  //   а узкие проходы (< 2.5 кл.) между стоящими рядом домами сшиваются в единую брусчатку.
+  // - Внутренние дворы, сады, кусты и лужайки между домами остаются живыми и зелёными!
   let alleyPaving: PolygonWithHoles[] = [];
   if (lots.length > 0) {
     try {
-      const innerHouses = lots
-        .filter(
-          (l) =>
-            l.blockId !== 'suburb_gate' &&
-            l.blockId !== 'suburb_lane' &&
-            !l.blockId.startsWith('suburb_estate')
-        )
-        .map((l) => offsetPoly(l.footprint, -2.05))
-        .filter((p) => p.length >= 3);
+      const urbanLots = lots.filter(
+        (l) =>
+          l.blockId !== 'suburb_gate' &&
+          l.blockId !== 'suburb_lane' &&
+          !l.blockId.startsWith('suburb_estate') &&
+          l.blockId !== 'harbor_docks' &&
+          l.blockId !== 'harbor_warehouses' &&
+          l.blockId !== 'harbor_sailors' &&
+          l.blockId !== 'harbor_shipyard_homes' &&
+          l.blockId !== 'harbor_shipyard_store'
+      );
 
-      let streetPC = fastUnionPC(innerHouses);
-      const clipIn = offsetPoly(wallInnerPoly, 0.3);
-      if (clipIn.length >= 3 && streetPC.length > 0) {
-        const allowPolys: Polygon[] = [clipIn];
-        if (sea && sea.harborZonePoly.length >= 3) allowPolys.push(sea.harborZonePoly);
-        streetPC = polygonClipping.intersection(streetPC, fastUnionPC(allowPolys));
+      // Режим мощения вокруг домов (v52):
+      // - `urbanizedPaving === false` (по умолчанию): чистый зелёный город с чёткими улицами и тропинками,
+      //   без сплошной заливки дворов брусчаткой!
+      // - `urbanizedPaving === true`: урбанизированный каменный город со сплошной плиткой вокруг домов и переулками!
+      const pavingPieces: Polygon[] = [...landmarkAprons];
+      if (config.urbanizedPaving) {
+        pavingPieces.push(...openGapPavePolys);
+        const tightPads: { center: Vec2; pad: Polygon }[] = [];
+
+        for (const l of urbanLots) {
+          const apron = offsetPoly(l.footprint, -0.78);
+          if (apron.length >= 3) {
+            pavingPieces.push(apron);
+          }
+          const tight = offsetPoly(l.footprint, -1.15);
+          if (tight.length >= 3) {
+            tightPads.push({ center: polyCentroid(l.footprint), pad: tight });
+          }
+          if (l.yardPoly && l.yardPoly.length >= 3 && (l.yardKind === 'forge_yard' || l.yardKind === 'paddock')) {
+            const yExp = offsetPoly(l.yardPoly, -0.95);
+            if (yExp.length >= 3) {
+              pavingPieces.push(yExp);
+            }
+          }
+        }
+
+        for (let i = 0; i < tightPads.length; i++) {
+          const a = tightPads[i];
+          for (let j = i + 1; j < tightPads.length; j++) {
+            const b = tightPads[j];
+            if (dist(a.center, b.center) > 16.5) continue;
+            const shared = intersectPolys(a.pad, b.pad);
+            for (const sp of shared) {
+              if (sp.length >= 3 && polyArea(sp) >= 0.6) {
+                pavingPieces.push(sp);
+              }
+            }
+          }
+        }
       }
 
-      const cutPolys: Polygon[] = [
-        ...privateCourtyardsMFCG,
-        ...blocks
-          .filter((blk) => blk.courtyardPoly.length >= 3 && !blk.id.includes('_yard_'))
-          .map((blk) => blk.courtyardPoly),
-        ...lots.filter((l) => l.yardPoly && l.yardPoly.length >= 3).map((l) => l.yardPoly!),
-        ...citadels.map((c) => c.outerPoly),
-        ...(sea ? [sea.waterPoly] : []),
-        ...(river ? [...river.waterPolys, ...river.bankPolys] : []),
-      ];
-      if (cutPolys.length > 0 && streetPC.length > 0) {
-        streetPC = polygonClipping.difference(streetPC, fastUnionPC(cutPolys));
+      if (pavingPieces.length > 0) {
+        let streetPC = fastUnionPC(pavingPieces);
+        const clipIn = offsetPoly(wallInnerPoly, 0.35);
+        if (clipIn.length >= 3 && streetPC.length > 0) {
+          const allowPolys: Polygon[] = [clipIn];
+          if (sea && sea.harborZonePoly.length >= 3) allowPolys.push(sea.harborZonePoly);
+          streetPC = polygonClipping.intersection(streetPC, fastUnionPC(allowPolys));
+        }
+
+        const cutPolys: Polygon[] = [
+          ...privateCourtyardsMFCG,
+          ...lots
+            .filter((l) => l.yardPoly && l.yardPoly.length >= 3 && l.yardKind === 'garden')
+            .map((l) => l.yardPoly!),
+          ...citadels.map((c) => c.outerPoly),
+          ...(sea ? [sea.waterPoly, sea.beachPoly] : []),
+          ...(river ? [...river.waterPolys, ...river.bankPolys] : []),
+        ];
+        if (cutPolys.length > 0 && streetPC.length > 0) {
+          streetPC = polygonClipping.difference(streetPC, fastUnionPC(cutPolys));
+        }
+
+        const urbanCenters = urbanLots.map((l) => polyCentroid(l.footprint));
+        const apronCenters = landmarkAprons.map((ap) => polyCentroid(ap));
+
+        alleyPaving = pcToPWHList(streetPC).filter((pwh) => {
+          if (polyArea(pwh.outer) < 5.0) return false;
+          const bP = polyBounds(pwh.outer);
+          for (const c of urbanCenters) {
+            if (
+              c.x >= bP.minX - 0.5 &&
+              c.x <= bP.maxX + 0.5 &&
+              c.y >= bP.minY - 0.5 &&
+              c.y <= bP.maxY + 0.5 &&
+              pointInPoly(c, pwh.outer)
+            ) {
+              return true;
+            }
+          }
+          for (const c of apronCenters) {
+            if (
+              c.x >= bP.minX - 0.5 &&
+              c.x <= bP.maxX + 0.5 &&
+              c.y >= bP.minY - 0.5 &&
+              c.y <= bP.maxY + 0.5 &&
+              pointInPoly(c, pwh.outer)
+            ) {
+              return true;
+            }
+          }
+          return false;
+        });
       }
-      alleyPaving = pcToPWHList(streetPC);
     } catch {
       alleyPaving = [];
     }

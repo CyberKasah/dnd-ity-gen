@@ -381,30 +381,181 @@ export function intersectPolys(a: Polygon, b: Polygon): Polygon[] {
   }
 }
 
-export function unionPolys(polys: Polygon[]): Polygon[] {
-  const valid = polys.filter((p) => p.length >= 3);
-  if (valid.length === 0) return [];
-  if (valid.length === 1) return valid;
+/**
+ * Очищает полигон перед булевыми операциями `polygon-clipping` (v35):
+ * убирает NaN/Infinity, округляет координаты до 1e-4, удаляет дубли вершин и вырожденные обрезки (< 0.08).
+ */
+function sanitizePolyForUnion(poly: Polygon): PCPoly | null {
+  if (poly.length < 3) return null;
+  const pts: Vec2[] = [];
+  for (const p of poly) {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+    const rx = Math.round(p.x * 10000) / 10000;
+    const ry = Math.round(p.y * 10000) / 10000;
+    if (pts.length > 0) {
+      const prev = pts[pts.length - 1];
+      if (Math.hypot(rx - prev.x, ry - prev.y) < 1e-3) continue;
+    }
+    pts.push({ x: rx, y: ry });
+  }
+  while (pts.length > 2 && Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y) < 1e-3) {
+    pts.pop();
+  }
+  if (pts.length < 3 || polyArea(pts) < 0.08) return null;
+  return toPCPoly(ensurePositiveWinding(pts));
+}
+
+/**
+ * Устойчивое булево объединение: сначала пробует быстрый батч, а при редкой ошибке
+ * точности в `polygon-clipping` объединяет батчами по 10 шт. с поштучным пропуском сбойного полигона,
+ * чтобы НИКОГДА не возвращать сырые перекрывающиеся полигоны (причину зелёных XOR-дыр на перекрёстках!).
+ */
+function resilientUnionPC(pcPolys: PCPoly[]): PCMultiPolygon {
+  if (pcPolys.length === 0) return [];
+  if (pcPolys.length === 1) return [pcPolys[0]];
+
   try {
-    const [first, ...rest] = valid.map(toPCPoly);
-    const res = polygonClipping.union(first, ...rest);
-    return fromMultiPoly(res);
+    return polygonClipping.union(pcPolys[0], ...pcPolys.slice(1));
   } catch {
-    return valid;
+    // Пошаговое объединение чанками по 10 полигонов
+    let acc: PCMultiPolygon = [pcPolys[0]];
+    const chunkSize = 10;
+    for (let i = 1; i < pcPolys.length; i += chunkSize) {
+      const chunk = pcPolys.slice(i, i + chunkSize);
+      try {
+        acc = polygonClipping.union(acc, ...chunk);
+      } catch {
+        for (const p of chunk) {
+          try {
+            acc = polygonClipping.union(acc, p);
+          } catch {
+            // Пропускаем единственный вырожденный полигон, сохраняя всю цельную сеть!
+          }
+        }
+      }
+    }
+    return acc;
   }
 }
 
+export function unionPolys(polys: Polygon[]): Polygon[] {
+  const pcPolys: PCPoly[] = [];
+  for (const p of polys) {
+    const sp = sanitizePolyForUnion(p);
+    if (sp) pcPolys.push(sp);
+  }
+  if (pcPolys.length === 0) return [];
+  if (pcPolys.length === 1) return fromMultiPoly([pcPolys[0]]);
+  return fromMultiPoly(resilientUnionPC(pcPolys));
+}
+
 export function unionPolysWithHoles(polys: Polygon[]): PolygonWithHoles[] {
-  const valid = polys.filter((p) => p.length >= 3);
-  if (valid.length === 0) return [];
-  if (valid.length === 1) return [{ outer: ensurePositiveWinding(valid[0]), holes: [] }];
+  const pcPolys: PCPoly[] = [];
+  for (const p of polys) {
+    const sp = sanitizePolyForUnion(p);
+    if (sp) pcPolys.push(sp);
+  }
+  if (pcPolys.length === 0) return [];
+  if (pcPolys.length === 1) return fromMultiPolyWithHoles([pcPolys[0]]);
+  return fromMultiPolyWithHoles(resilientUnionPC(pcPolys));
+}
+
+/**
+ * Бесшовно объединяет список `PolygonWithHoles` (СОХРАНЯЯ их внутренние дыры-дворы `holes`!)
+ * с обычными полигонами дорог, площадей, портовых платформ и подходов к дверям (v43).
+ */
+export function unionPWHWithPolys(
+  pwhList: PolygonWithHoles[],
+  polys: Polygon[]
+): PolygonWithHoles[] {
+  const pcPolys: PCPoly[] = [];
+  for (const pwh of pwhList) {
+    const outerPC = sanitizePolyForUnion(pwh.outer);
+    if (!outerPC || outerPC.length === 0) continue;
+    const rings: PCRing[] = [outerPC[0]];
+    for (const h of pwh.holes) {
+      const hPC = sanitizePolyForUnion(h);
+      if (hPC && hPC.length > 0) {
+        rings.push(hPC[0]);
+      }
+    }
+    pcPolys.push(rings);
+  }
+  for (const p of polys) {
+    const sp = sanitizePolyForUnion(p);
+    if (sp) pcPolys.push(sp);
+  }
+  if (pcPolys.length === 0) return [];
+  if (pcPolys.length === 1) return fromMultiPolyWithHoles([pcPolys[0]]);
+  return fromMultiPolyWithHoles(resilientUnionPC(pcPolys));
+}
+
+/**
+ * Вычитает набор полигонов (`cutPolys`, например песчаный берег реки вне мостов)
+ * из списка `PolygonWithHoles[]`, гарантируя 0 наползаний брусчатки на речной берег!
+ */
+export function subtractPolysFromPWH(
+  pwhList: PolygonWithHoles[],
+  cutPolys: Polygon[]
+): PolygonWithHoles[] {
+  if (pwhList.length === 0 || cutPolys.length === 0) return pwhList;
+  const subjPC: PCPoly[] = [];
+  for (const pwh of pwhList) {
+    const outerPC = sanitizePolyForUnion(pwh.outer);
+    if (!outerPC || outerPC.length === 0) continue;
+    const rings: PCRing[] = [outerPC[0]];
+    for (const h of pwh.holes) {
+      const hPC = sanitizePolyForUnion(h);
+      if (hPC && hPC.length > 0) rings.push(hPC[0]);
+    }
+    subjPC.push(rings);
+  }
+  const clipPC: PCPoly[] = [];
+  for (const cp of cutPolys) {
+    const sp = sanitizePolyForUnion(cp);
+    if (sp) clipPC.push(sp);
+  }
+  if (subjPC.length === 0 || clipPC.length === 0) return pwhList;
   try {
-    const [first, ...rest] = valid.map(toPCPoly);
-    const res = polygonClipping.union(first, ...rest);
+    const res = polygonClipping.difference(subjPC, ...clipPC);
     return fromMultiPolyWithHoles(res);
   } catch {
-    return valid.map((p) => ({ outer: ensurePositiveWinding(p), holes: [] }));
+    return pwhList;
   }
+}
+
+/**
+ * Единое правило (v52) для `terrain.ts`, `props.ts` и `city.ts`:
+ * определяет, является ли зелёный островок (дыра в брусчатке) слишком мелким обрезком,
+ * который замащивается камнем.
+ * - При `urbanizedPaving === false` (зелёный город) замащиваются ТОЛЬКО микро-щели (< 10 кл.² или < 1.65 кл. шириной);
+ * - При `urbanizedPaving === true` замащиваются все тесные клинья (< 28 кл.² или < 2.95 кл. шириной).
+ * 100% синхронизация гарантирует, что деревья/кусты/клумбы/грядки НИКОГДА не прорастают сквозь плитку!
+ */
+export function isPavedGreenSliver(poly: Polygon, urbanizedPaving: boolean): boolean {
+  const area = polyArea(poly);
+  // В обычном городе (и в режиме планировки улиц) НИКОГДА не заливаем настоящие кварталы камнем (v54)!
+  // Отсекаем только микроскопические технические щели (< 2.4 кл.² или < 0.85 кл. шириной).
+  if (!urbanizedPaving) {
+    // Убираем микро-точки и узкие треугольные обрезки внутри перекрёстков (< 12 кл.² или < 1.8 кл. шириной),
+    // куда физически не поместится ни один дом, оставляя 100% настоящих зелёных кварталов нетронутыми (v55)!
+    if (area < 12.0) return true;
+    let perim = 0;
+    for (let i = 0; i < poly.length; i++) {
+      perim += dist(poly[i], poly[(i + 1) % poly.length]);
+    }
+    if (perim < 1e-4) return true;
+    return (4 * area) / perim < 1.8;
+  }
+
+  // В урбанизированном режиме замащиваем только тесные щели между домами (< 18 кл.² или < 2.35 кл.)
+  if (area < 18.0) return true;
+  let perim = 0;
+  for (let i = 0; i < poly.length; i++) {
+    perim += dist(poly[i], poly[(i + 1) % poly.length]);
+  }
+  if (perim < 1e-4) return true;
+  return (4 * area) / perim < 2.35;
 }
 
 export function clampPolyToBounds(

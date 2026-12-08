@@ -33,6 +33,7 @@ import {
 } from '../core/vec';
 import type {
   AuthoredRoomSpec,
+  Bridge,
   BuildingType,
   ChurchRoofStyle,
   CityConfig,
@@ -52,7 +53,7 @@ import type {
   Segment,
   Vec2,
 } from '../types';
-import { assignDistrict } from './districts';
+import { assignDistrict, findHarborSubDistrict } from './districts';
 
 export interface BuildingLot {
   footprint: Polygon;
@@ -466,7 +467,7 @@ function buildLandmarkTemplate(
   rng: RNG,
   forcedManorStyle?: ManorStyle
 ): BuiltLandmark | null {
-  const s = clamp(scaleF, 0.58, 1.45);
+  const s = clamp(scaleF, 0.38, 1.55);
   const pt = (u: number, v: number) => toWorldUV(origin, dir, inward, u, v);
   const rect = (u0: number, v0: number, u1: number, v1: number) =>
     uvRect(origin, dir, inward, u0, v0, u1, v1);
@@ -475,7 +476,7 @@ function buildLandmarkTemplate(
     const style =
       forcedManorStyle ??
       rng.pick<ManorStyle>(['l_rotunda', 'courtyard_villa', 'townhouse_palace', 'twin_wing']);
-    return buildManorByStyle(style, origin, dir, inward, rot, districtId, blockId, s, rng);
+    return buildManorByStyle(style, origin, dir, inward, rot, districtId, blockId, clamp(s * 1.12, 0.42, 1.6), rng);
   }
 
   if (type === 'temple') {
@@ -597,14 +598,14 @@ function buildLandmarkTemplate(
   }
 
   if (type === 'tavern') {
-    const tavW = 12.0 * s;
-    const d = 13.6 * s;
-    const splitU = 6.6 * s;
-    const kitchenEndV = 5.7 * s;
-    const patioStartV = 10.5 * s;
-    const washV0 = 5.0 * s;
-    const washV1 = 6.8 * s;
-    const washU1 = 2.4 * s;
+    const tavW = 14.2 * s;
+    const d = 15.2 * s;
+    const splitU = 8.0 * s;
+    const kitchenEndV = 6.4 * s;
+    const patioStartV = 11.6 * s;
+    const washV0 = 5.6 * s;
+    const washV1 = 7.6 * s;
+    const washU1 = 2.8 * s;
 
     const tavFootprint = ensurePositiveWinding([
       pt(0, 0.4 * s),
@@ -657,7 +658,7 @@ function buildLandmarkTemplate(
         lots: [
           {
             footprint: tavFootprint,
-            frontEdge: [pt(0, 0.4 * s), pt(tavW, 0.4 * s)],
+            frontEdge: [pt(0.4 * s, 0.4 * s), pt(splitU - 0.2 * s, 0.4 * s)],
             rotation: rot,
             type: 'tavern',
             wallStyle: 'stone',
@@ -696,7 +697,7 @@ function buildLandmarkTemplate(
       lots: [
         {
           footprint: tavFootprint,
-          frontEdge: [pt(0, 0.4 * s), pt(tavW, 0.4 * s)],
+          frontEdge: [pt(0.4 * s, 0.4 * s), pt(splitU - 0.2 * s, 0.4 * s)],
           rotation: rot,
           type: 'tavern',
           wallStyle: 'stone',
@@ -890,7 +891,8 @@ export function generateLandmarks(
   sea: SeaData | null,
   innerWall: InnerWallData | null,
   river: RiverData | null,
-  rng: RNG
+  rng: RNG,
+  bridges: Bridge[] = []
 ): LandmarksResult {
   const lots: BuildingLot[] = [];
   const occupiedByBlock = new Map<string, Polygon[]>();
@@ -987,7 +989,10 @@ export function generateLandmarks(
         ? manorStylesCycle[manorStyleCursor++ % manorStylesCycle.length]
         : undefined;
 
-    const scalesToTry = [baseScale, baseScale * 0.86, baseScale * 0.74, 0.65];
+    const scalesToTry =
+      req.type === 'tavern'
+        ? [Math.max(baseScale, 1.05), baseScale * 0.94, 0.84, 0.78]
+        : [baseScale, baseScale * 0.88, baseScale * 0.76, 0.66, 0.56, 0.48, 0.42];
     const manorTryOrder: (ManorStyle | undefined)[] =
       req.type === 'manor' ? [preferredManorStyle, 'townhouse_palace'] : [undefined];
 
@@ -1005,20 +1010,29 @@ export function generateLandmarks(
             const len = chainLen(chain);
             if (len < 6.0) continue;
 
-            for (const f of [0.03, 0.2, 0.4, 0.6, 0.78]) {
+            for (const f of [0.02, 0.14, 0.28, 0.42, 0.56, 0.70, 0.82]) {
               const d0 = len * f;
-              if (d0 + 6.0 > len) continue;
+              if (d0 + 5.0 > len) continue;
               const p0 = sampleChain(chain, d0);
-              const p1 = sampleChain(chain, Math.min(len, d0 + 10.0));
-              if (dist(p0, p1) < 4.5) continue;
+              const p1 = sampleChain(chain, Math.min(len, d0 + 9.0));
+              if (dist(p0, p1) < 3.8) continue;
 
               const dir = norm(sub(p1, p0));
-              const inward = perp(dir);
+              // Определяем реальную внутреннюю нормаль квартала (чтобы здание ВСЕГДА росло внутрь квартала!)
+              let inward = perp(dir);
+              const testIn = add(lerp(p0, p1, 0.5), scale(inward, 0.65));
+              if (!pointInPoly(testIn, blk.poly)) {
+                inward = scale(inward, -1);
+                if (!pointInPoly(add(lerp(p0, p1, 0.5), scale(inward, 0.65)), blk.poly)) continue;
+              }
               const rot = normalizeAngle(angleOf(dir));
+              // Сдвигаем origin на +0.32 кл. внутрь от кромки `blk.poly`, чтобы все фасадные вершины
+              // гарантированно проходили `isStrictlyInside` и здание стояло РОВНО по красной линии улицы!
+              const flushOrigin = add(p0, scale(inward, 0.32));
 
               const built = buildLandmarkTemplate(
                 req.type,
-                p0,
+                flushOrigin,
                 dir,
                 inward,
                 rot,
@@ -1033,6 +1047,16 @@ export function generateLandmarks(
 
               if (!isStrictlyInside(built.totalBoundsPoly, blk.poly)) continue;
               if (overlapsExisting(built.totalBoundsPoly, occ)) continue;
+              if (bridges.length > 0) {
+                const bCen = polyCentroid(built.totalBoundsPoly);
+                const minBrDist = req.type === 'tavern' ? 16.5 : 8.5;
+                const tooCloseBr = bridges.some(
+                  (br) =>
+                    dist(bCen, br.center) < minBrDist + br.length * 0.45 ||
+                    built.totalBoundsPoly.some((vp) => dist(vp, br.center) < (req.type === 'tavern' ? 13.5 : 6.8))
+                );
+                if (tooCloseBr) continue;
+              }
 
               for (const l of built.lots) {
                 lots.push(l);
@@ -1055,7 +1079,7 @@ export function generateLandmarks(
         .slice()
         .sort((a, b) => polyArea(b.blk.poly) - polyArea(a.blk.poly));
 
-      const angles = [
+      const baseAngles = [
         0,
         Math.PI * 0.5,
         Math.PI,
@@ -1066,18 +1090,41 @@ export function generateLandmarks(
         -Math.PI * 0.75,
       ];
 
-      for (const scaleF of [baseScale * 0.85, baseScale * 0.72, 0.6]) {
+      const p2Scales =
+        req.type === 'tavern'
+          ? [Math.max(baseScale, 1.0), baseScale * 0.9, 0.8]
+          : [baseScale * 0.92, baseScale * 0.78, baseScale * 0.66, 0.56, 0.48, 0.41];
+      for (const scaleF of p2Scales) {
         if (placed) break;
         for (const { blk, distObj } of largestBlocks) {
           if (placed) break;
-          if (polyArea(blk.poly) < 62) continue;
+          if (polyArea(blk.poly) < 28) continue;
           const occ = occupiedByBlock.get(blk.blockId) ?? [];
           const bb = polyBounds(blk.poly);
           const center0 = polyCentroid(blk.poly);
 
+          // Вычисляем направление самого длинного ребра квартала, чтобы знаковое здание
+          // идеально легло по геометрии диагонального/органического квартала!
+          let bestEdgeAng = 0;
+          let bestEdgeLen = 0;
+          for (const [eA, eB] of polyEdges(blk.poly)) {
+            const el = dist(eA, eB);
+            if (el > bestEdgeLen) {
+              bestEdgeLen = el;
+              bestEdgeAng = angleOf(sub(eB, eA));
+            }
+          }
+          const angles = [
+            bestEdgeAng,
+            bestEdgeAng + Math.PI * 0.5,
+            bestEdgeAng + Math.PI,
+            bestEdgeAng - Math.PI * 0.5,
+            ...baseAngles,
+          ];
+
           const testCenters: Vec2[] = [center0];
-          for (const fx of [0.3, 0.5, 0.7]) {
-            for (const fy of [0.3, 0.5, 0.7]) {
+          for (const fx of [0.2, 0.35, 0.5, 0.65, 0.8]) {
+            for (const fy of [0.2, 0.35, 0.5, 0.65, 0.8]) {
               const p: Vec2 = { x: bb.minX + bb.w * fx, y: bb.minY + bb.h * fy };
               if (pointInPoly(p, blk.poly)) testCenters.push(p);
             }
@@ -1123,6 +1170,16 @@ export function generateLandmarks(
               if (!built) continue;
               if (!isStrictlyInside(built.totalBoundsPoly, blk.poly)) continue;
               if (overlapsExisting(built.totalBoundsPoly, occ)) continue;
+              if (bridges.length > 0) {
+                const bCen = polyCentroid(built.totalBoundsPoly);
+                const minBrDist = req.type === 'tavern' ? 16.5 : 8.5;
+                const tooCloseBr = bridges.some(
+                  (br) =>
+                    dist(bCen, br.center) < minBrDist + br.length * 0.45 ||
+                    built.totalBoundsPoly.some((vp) => dist(vp, br.center) < (req.type === 'tavern' ? 13.5 : 6.8))
+                );
+                if (tooCloseBr) continue;
+              }
 
               for (const l of built.lots) {
                 lots.push(l);
@@ -1172,7 +1229,8 @@ export function generateSuburbsAndEstates(
   river: RiverData | null,
   districts: District[],
   existingPlacedManors: number,
-  rng: RNG
+  rng: RNG,
+  bridges: Bridge[] = []
 ): SuburbsResult {
   const W = config.gridWidth;
   const H = config.gridHeight;
@@ -1192,17 +1250,33 @@ export function generateSuburbsAndEstates(
     return false;
   };
 
-  const isFreeOutside = (poly: Polygon, allowHarborQuayEdge = false): boolean => {
+  // Чистый внутренний контур каменной платформы порта (отступ 1.35 кл. от краёв платформы,
+  // чтобы КАЖДОЕ портовое здание было со всех 4 сторон окружено ровной брусчаткой и не торчало в газон/ров!)
+  const harborSafeQuay: Polygon =
+    sea && sea.quayPoly.length >= 3 ? offsetPoly(sea.quayPoly, 1.05) : [];
+  const wallExpandedForHarbor: Polygon =
+    wallOuterPoly.length >= 3 ? offsetPoly(wallOuterPoly, -1.05) : [];
+  const moatExpandedForHarbor: Polygon[] =
+    moatPoly.map((mp) => {
+      const ex = offsetPoly(mp.outer, -1.25);
+      return ex.length >= 3 ? ex : mp.outer;
+    });
+
+  const isFreeOutside = (
+    poly: Polygon,
+    allowHarborQuayEdge = false,
+    requireStrictlyOnQuay = false
+  ): boolean => {
     const samplePts: Vec2[] = [...poly, polyCentroid(poly)];
     for (const [a, b] of polyEdges(poly)) samplePts.push(mid(a, b));
 
     for (const p of samplePts) {
       if (p.x < 1.8 || p.x > W - 1.8 || p.y < 1.8 || p.y > H - 1.8) return false;
-      if (config.hasWalls && config.wallType !== 'none' && pointInPoly(p, wallOuterPoly)) {
-        return false;
-      }
-      if (!config.hasWalls || config.wallType === 'none') {
-        if (pointInPoly(p, wallOuterPoly)) return false;
+      if (pointInPoly(p, wallOuterPoly)) return false;
+      if (requireStrictlyOnQuay) {
+        if (harborSafeQuay.length >= 3 && !pointInPoly(p, harborSafeQuay)) return false;
+        if (wallExpandedForHarbor.length >= 3 && pointInPoly(p, wallExpandedForHarbor)) return false;
+        if (moatExpandedForHarbor.some((mp) => pointInPoly(p, mp))) return false;
       }
       if (hitsWater(p)) return false;
       if (!allowHarborQuayEdge && sea && pointInPoly(p, sea.beachPoly)) return false;
@@ -1210,7 +1284,24 @@ export function generateSuburbsAndEstates(
         if (pointInPoly(p, outerDefense.palisadeOutline)) return false;
       }
       for (const r of [...roads, ...suburbRoads]) {
-        if (nearestOnPolyline(p, r.points).dist < r.width * 0.5 + 0.85) return false;
+        if (requireStrictlyOnQuay && sea && r.id.startsWith('r_port_')) {
+          const rStart = r.points[0];
+          const rEnd = r.points[r.points.length - 1];
+          const isLongitudinal =
+            rStart &&
+            rEnd &&
+            Math.abs(
+              dot(
+                norm(sub(rEnd, rStart)),
+                sea.side === 'south' || sea.side === 'north' ? { x: 1, y: 0 } : { x: 0, y: 1 }
+              )
+            ) > 0.85 &&
+            !pointInPoly(rStart, wallOuterPoly) &&
+            !pointInPoly(rEnd, wallOuterPoly);
+          if (isLongitudinal) continue;
+        }
+        const clearPad = requireStrictlyOnQuay ? 0.45 : 0.85;
+        if (nearestOnPolyline(p, r.points).dist < r.width * 0.5 + clearPad) return false;
       }
     }
     if (outerDefense) {
@@ -1239,6 +1330,28 @@ export function generateSuburbsAndEstates(
         if (dist(polyCentroid(poly), cr.pos) < 3.4) return false;
       }
     }
+    // Запрещаем портовым складам и пригородным домам перекрывать мосты и предмостные съезды (v49)!
+    if (bridges.length > 0) {
+      for (const br of bridges) {
+        const bDir: Vec2 = { x: Math.cos(br.angle), y: Math.sin(br.angle) };
+        const bSide: Vec2 = { x: -bDir.y, y: bDir.x };
+        const halfLen = br.length * 0.5 + 4.8;
+        const halfWid = br.width * 0.5 + 2.2;
+        const brZone = ensurePositiveWinding([
+          add(add(br.center, scale(bDir, -halfLen)), scale(bSide, -halfWid)),
+          add(add(br.center, scale(bDir, halfLen)), scale(bSide, -halfWid)),
+          add(add(br.center, scale(bDir, halfLen)), scale(bSide, halfWid)),
+          add(add(br.center, scale(bDir, -halfLen)), scale(bSide, halfWid)),
+        ]);
+        if (
+          samplePts.some((sp) => pointInPoly(sp, brZone)) ||
+          brZone.some((bp) => pointInPoly(bp, poly)) ||
+          intersectPolys(poly, brZone).length > 0
+        ) {
+          return false;
+        }
+      }
+    }
     return !overlapsExisting(poly, occupied);
   };
 
@@ -1263,7 +1376,10 @@ export function generateSuburbsAndEstates(
     return r;
   };
 
-  // --- 0. ПЛОТНЫЙ ПОРТОВЫЙ РАЙОН: склады, верфь-мастерские, доковые лавки и таверна моряков ---
+  // --- 0. СТРОГО УПОРЯДОЧЕННЫЙ ЗОНИРОВАННЫЙ ПОРТ НА КАМЕННОЙ ПЛАТФОРМЕ (v33):
+  // КАЖДОЕ здание порта стоит СТРОГО ВНУТРИ каменной платформы (`requireStrictlyOnQuay = true`,
+  // со всех 4 сторон окружено ровной брусчаткой!), выровнено по ровной оси набережной `alongCoast`
+  // и приписано к своему подрайону ([ВФ] Верфи / [ДК] Доки / [МС] Матросская слобода)!
   if (sea && sea.coastLine.length >= 8) {
     const seaOut: Vec2 =
       sea.side === 'south'
@@ -1275,93 +1391,312 @@ export function generateSuburbsAndEstates(
             : { x: -1, y: 0 };
     const seaIn = scale(seaOut, -1);
     const alongCoast = perp(seaOut);
+    const dryDocksList = config.hasShipyard !== false ? (sea.dryDocks ?? []) : [];
 
-    const qStart = Math.floor(sea.coastLine.length * 0.11);
-    const qEnd = Math.ceil(sea.coastLine.length * 0.89);
-    const harborSpan = sea.coastLine.slice(qStart, qEnd + 1);
+    const harborDistForPt = (pt: Vec2): string =>
+      findHarborSubDistrict(pt, districts)?.id ?? harborDist.id;
 
-    let dockSeq = 0;
-    let placedDockTavern = false;
+    // 0а) ЗОНА ВЕРФИ: главная корабельная мастерская + склад леса/снастей строго позади каждого сухого дока!
+    for (let ddIdx = 0; ddIdx < dryDocksList.length; ddIdx++) {
+      const dd = dryDocksList[ddIdx];
+      const swW = rng.range(8.8, 10.2);
+      const swD = rng.range(5.2, 6.0);
+      const wsDir = alongCoast;
 
-    for (let i = 1; i < harborSpan.length - 1; i++) {
-      const coastPt = harborSpan[i];
-      const nextPt = harborSpan[Math.min(harborSpan.length - 1, i + 1)];
-      const tang = norm(sub(nextPt, coastPt));
-      const dir = dot(tang, alongCoast) >= 0 ? tang : scale(tang, -1);
-
-      const nearDryDock = (sea.dryDocks ?? []).some((dd) => dist(dd.pos, coastPt) < 12.5);
-      const wantTavern =
-        !placedDockTavern && dockSeq >= 2 && config.enabledBuildings.tavern && !nearDryDock;
-      const isWarehouse = !wantTavern && (nearDryDock || dockSeq % 3 !== 2);
-
-      const w = wantTavern
-        ? rng.range(7.8, 9.2)
-        : isWarehouse
-          ? rng.range(7.2, 9.8)
-          : rng.range(5.0, 6.8);
-      const d = wantTavern
-        ? rng.range(5.4, 6.4)
-        : isWarehouse
-          ? rng.range(4.6, 6.0)
-          : rng.range(4.4, 5.4);
-
-      // Плотная посадка прямо за Портовым проспектом (~11.0..12.6 кл. от кромки воды)
-      let placedDock = false;
-      for (const distIn of [11.0, 11.7, 12.5]) {
-        const p0 = add(coastPt, scale(seaIn, distIn));
-        const p1 = add(p0, scale(dir, w));
-        const p2 = add(p1, scale(seaIn, d));
-        const p3 = add(p0, scale(seaIn, d));
+      for (const backOff of [dd.length * 0.5 + 5.2, dd.length * 0.5 + 6.4, dd.length * 0.5 + 7.6]) {
+        const baseCenter = add(dd.pos, scale(seaIn, backOff));
+        const p0 = add(baseCenter, scale(wsDir, -swW * 0.5));
+        const p1 = add(baseCenter, scale(wsDir, swW * 0.5));
+        const p2 = add(p1, scale(seaIn, swD));
+        const p3 = add(p0, scale(seaIn, swD));
         const poly = ensurePositiveWinding([p0, p1, p2, p3]);
+        if (!isFreeOutside(poly, true, true)) continue;
 
-        if (!isFreeOutside(poly, true)) continue;
+        const midU = lerp(p0, p1, 0.58);
+        const midBack = lerp(p3, p2, 0.58);
+        const midSide = lerp(p1, p2, 0.5);
+        const midDiv = lerp(midU, midBack, 0.5);
 
-        const bType: BuildingType = wantTavern
-          ? 'tavern'
-          : isWarehouse
-            ? config.enabledBuildings.warehouse
-              ? 'warehouse'
-              : 'shop'
-            : config.enabledBuildings.shop
-              ? 'shop'
-              : 'house';
+        const authoredRooms: AuthoredRoomSpec[] = [
+          {
+            role: 'workshop',
+            polygon: ensurePositiveWinding([p0, midU, midBack, p3]),
+            floorMaterial: 'wood_dark',
+          },
+          {
+            role: 'forge',
+            polygon: ensurePositiveWinding([midU, p1, midSide, midDiv]),
+            floorMaterial: 'stone_tile',
+          },
+          {
+            role: 'storage',
+            polygon: ensurePositiveWinding([midDiv, midSide, p2, midBack]),
+            floorMaterial: 'wood_dark',
+          },
+        ];
 
         subLots.push({
           footprint: poly,
           frontEdge: [p0, p1],
-          rotation: normalizeAngle(angleOf(dir)),
-          type: bType,
-          residentialTier: bType === 'tavern' ? 'merchant' : 'common',
-          wallStyle: isWarehouse || bType === 'tavern' ? 'stone' : 'timber',
-          roofColor:
-            bType === 'tavern'
-              ? '#8c3b2e'
-              : isWarehouse
-                ? '#4b5a6b'
-                : rng.pick(['#85583a', '#785038', '#5e656e']),
-          districtId: harborDist.id,
-          blockId: 'harbor_docks',
-          isLandmark: bType === 'tavern',
-          awningEdge:
-            bType === 'shop' || bType === 'tavern'
-              ? [lerp(p0, p1, 0.14), lerp(p0, p1, 0.86)]
-              : undefined,
-          awningColor:
-            bType === 'tavern'
-              ? '#9c352d'
-              : bType === 'shop'
-                ? rng.pick(['#355f8f', '#a63b32', '#b0862e'])
-                : undefined,
+          rotation: normalizeAngle(angleOf(wsDir)),
+          type: 'smithy',
+          residentialTier: 'common',
+          wallStyle: 'stone',
+          roofColor: '#48525c',
+          districtId: harborDistForPt(polyCentroid(poly)),
+          blockId: 'harbor_shipwright',
+          isLandmark: true,
+          authoredRooms,
         });
-        // Компактный зазор между портовыми складами (0.45 кл.) — единый плотный портовый фасад!
-        const pad = offsetPoly(poly, -0.45);
+        const pad = offsetPoly(poly, -1.1);
         occupied.push(pad.length >= 3 ? pad : poly);
-        if (bType === 'tavern') placedDockTavern = true;
-        dockSeq++;
-        placedDock = true;
+
+        // Рядом с мастерской верфи — склад корабельного леса и снастей строго на каменной платформе!
+        for (const sideSgn of [-1, 1]) {
+          const stW = rng.range(6.2, 7.6);
+          const stD = rng.range(4.6, 5.4);
+          const stCenter = add(baseCenter, scale(wsDir, sideSgn * (swW * 0.5 + stW * 0.5 + 1.5)));
+          const sp0 = add(stCenter, scale(wsDir, -stW * 0.5));
+          const sp1 = add(stCenter, scale(wsDir, stW * 0.5));
+          const sp2 = add(sp1, scale(seaIn, stD));
+          const sp3 = add(sp0, scale(seaIn, stD));
+          const spPoly = ensurePositiveWinding([sp0, sp1, sp2, sp3]);
+          if (!isFreeOutside(spPoly, true, true)) continue;
+          subLots.push({
+            footprint: spPoly,
+            frontEdge: [sp0, sp1],
+            rotation: normalizeAngle(angleOf(wsDir)),
+            type: config.enabledBuildings.warehouse ? 'warehouse' : 'shop',
+            residentialTier: 'common',
+            wallStyle: 'timber',
+            roofColor: '#635342',
+            districtId: harborDistForPt(polyCentroid(spPoly)),
+            blockId: 'harbor_shipyard_store',
+          });
+          const sPad = offsetPoly(spPoly, -1.0);
+          occupied.push(sPad.length >= 3 ? sPad : spPoly);
+          break;
+        }
         break;
       }
-      if (placedDock && w > 7.5) i++;
+    }
+
+    // 0б) РОВНЫЕ ПОРТОВЫЕ РЯДЫ НА КАМЕННОЙ ПЛАТФОРМЕ (строго выровнены по оси `alongCoast`,
+    //     с чистым шагом и 100% на брусчатке со всех 4 сторон!)
+    const qStart = Math.floor(sea.coastLine.length * 0.1);
+    const qEnd = Math.ceil(sea.coastLine.length * 0.9);
+    const harborSpan = sea.coastLine.slice(qStart, qEnd + 1);
+    const cargoPiers = sea.piers.filter((p) => p.style === 'wood');
+
+    let placedDockTavern = false;
+    let placedCustomsHouse = false;
+
+    // Выбираем ровную базовую линию для 1-го и 2-го ряда (ровно параллельно береговой оси!)
+    // 3 аккуратных ряда на каменной платформе (с 5.5-клеточным причальным променадом у воды и 2.5-кл. проездами между рядами!):
+    // работает даже в узких местах прямо под рвом, чтобы Матросская слобода и Доки ВСЕГДА были живыми и плотными!
+    const rowConfigs = [
+      { distOptions: [6.4, 7.5, 8.8, 10.1, 11.4], isBackRow: false },
+      { distOptions: [13.6, 14.9, 16.3, 17.8], isBackRow: true },
+      { distOptions: [20.2, 21.7, 23.2], isBackRow: true },
+    ];
+
+    for (const rowCfg of rowConfigs) {
+      let rowSeq = 0;
+      for (let i = 0; i < harborSpan.length - 1; i++) {
+        const coastPt = harborSpan[i];
+        const nextCoastPt = harborSpan[Math.min(harborSpan.length - 1, i + 1)];
+        const segTang = norm(sub(nextCoastPt, coastPt));
+        // Выравниваем здания строго вдоль локальной касательной портовой улицы (как в городе — без кривого наклона!)
+        const dir = dist(coastPt, nextCoastPt) > 0.5 ? segTang : alongCoast;
+
+        // Каждые 3–4 здания оставляем чистый поперечный переулок порта (как кварталы в городе!)
+        const isCornerSlot = rowSeq > 0 && rowSeq % 4 === 3;
+        if (rowSeq > 0 && rowSeq % 4 === 0) {
+          rowSeq++;
+          continue;
+        }
+
+        const subD = findHarborSubDistrict(add(coastPt, scale(seaIn, 9.5)), districts);
+        const inSailorsZone = subD?.harborSubZone === 'sailors';
+        const inShipyardZone =
+          subD?.harborSubZone === 'shipyard' || dryDocksList.some((dd) => dist(dd.pos, coastPt) < 16.0);
+        const nearCargoPier = !inSailorsZone && cargoPiers.some((pr) => dist(pr.start, coastPt) < 14.0);
+
+        const wantCustoms =
+          !rowCfg.isBackRow && !placedCustomsHouse && nearCargoPier && !inShipyardZone && config.enabledBuildings.shop;
+        const wantTavern =
+          !wantCustoms && !placedDockTavern && inSailorsZone && config.enabledBuildings.tavern;
+        const isWarehouse =
+          !wantCustoms &&
+          !wantTavern &&
+          !inSailorsZone &&
+          (rowCfg.isBackRow
+            ? inShipyardZone && config.enabledBuildings.warehouse && rng.chance(0.45)
+            : (inShipyardZone || nearCargoPier || rng.chance(0.48)));
+
+        let w = wantCustoms
+          ? rng.range(7.8, 9.0)
+          : wantTavern
+            ? rng.range(7.4, 8.6)
+            : isWarehouse
+              ? rng.range(6.8, 8.8)
+              : inSailorsZone
+                ? rng.range(4.6, 6.0)
+                : rng.range(5.0, 6.4);
+        let d = wantCustoms
+          ? rng.range(4.8, 5.6)
+          : wantTavern
+            ? rng.range(4.8, 5.6)
+            : isWarehouse
+              ? rng.range(4.4, 5.4)
+              : inSailorsZone
+                ? rng.range(4.0, 4.8)
+                : rng.range(4.2, 5.0);
+
+        // На углу портового переулка поворачиваем здание на 90° (глубиной вдоль берега, фасадом в переулок — как в городе!)
+        const turnNinety = isCornerSlot && !wantCustoms && !wantTavern && !isWarehouse;
+        if (turnNinety) {
+          const tmp = w;
+          w = d;
+          d = tmp;
+        }
+
+        let placedHere = false;
+        for (const distIn of rowCfg.distOptions) {
+          const p0 = add(coastPt, scale(seaIn, distIn));
+          const p1 = add(p0, scale(dir, w));
+          const p2 = add(p1, scale(seaIn, d));
+          const p3 = add(p0, scale(seaIn, d));
+          const poly = ensurePositiveWinding([p0, p1, p2, p3]);
+
+          // ЖЕЛЕЗНОЕ ПРАВИЛО v33: здание ставится ТОЛЬКО если все 4 стороны целиком на каменной платформе!
+          if (!isFreeOutside(poly, true, true)) continue;
+
+          const bType: BuildingType = wantTavern
+            ? 'tavern'
+            : wantCustoms
+              ? 'shop'
+              : isWarehouse
+                ? config.enabledBuildings.warehouse
+                  ? 'warehouse'
+                  : 'shop'
+                : config.enabledBuildings.shop && rng.chance(rowCfg.isBackRow ? 0.28 : 0.58)
+                  ? 'shop'
+                  : 'house';
+
+          // Ориентация фасада как в городе:
+          // - 1-й ряд смотрит на причальный променад [p0, p1] (или в переулок [p1, p2] на углу);
+          // - 2-й ряд смотрит на Портовый проспект [p3, p2] (или в переулок [p1, p2] на углу)!
+          const frontEdge: Segment = turnNinety
+            ? [p1, p2]
+            : rowCfg.isBackRow
+              ? [p3, p2]
+              : [p0, p1];
+          const rot = normalizeAngle(angleOf(sub(frontEdge[1], frontEdge[0])));
+
+          const dId = harborDistForPt(polyCentroid(poly));
+          subLots.push({
+            footprint: poly,
+            frontEdge,
+            rotation: rot,
+            type: bType,
+            residentialTier: wantCustoms || bType === 'tavern' ? 'merchant' : rowCfg.isBackRow ? 'common' : 'common',
+            wallStyle: wantCustoms || isWarehouse || bType === 'tavern' ? 'stone' : 'timber',
+            roofColor:
+              bType === 'tavern'
+                ? '#8c3b2e'
+                : wantCustoms
+                  ? '#485a70'
+                  : isWarehouse
+                    ? '#4f5d6b'
+                    : rng.pick(['#85583a', '#785038', '#685948']),
+            districtId: dId,
+            blockId: rowCfg.isBackRow
+              ? inShipyardZone
+                ? 'harbor_shipyard_homes'
+                : 'harbor_sailors'
+              : isWarehouse
+                ? 'harbor_warehouses'
+                : 'harbor_docks',
+            isLandmark: bType === 'tavern' || wantCustoms,
+            awningEdge:
+              bType === 'shop' || bType === 'tavern'
+                ? [lerp(frontEdge[0], frontEdge[1], 0.14), lerp(frontEdge[0], frontEdge[1], 0.86)]
+                : undefined,
+            awningColor:
+              bType === 'tavern'
+                ? '#9c352d'
+                : wantCustoms
+                  ? '#2f5d7c'
+                  : rng.pick(['#2d5b7a', '#8c5a2b', '#4d7042', '#8f3b32']),
+          });
+
+          const pad = offsetPoly(poly, -0.82);
+          occupied.push(pad.length >= 3 ? pad : poly);
+          if (wantTavern) placedDockTavern = true;
+          if (wantCustoms) placedCustomsHouse = true;
+          rowSeq++;
+          placedHere = true;
+          break;
+        }
+        if (placedHere) i += 1;
+      }
+    }
+
+    // ГАРАНТИРОВАННОЕ ЗАПОЛНЕНИЕ МАТРОССКОЙ СЛОБОДЫ (v37):
+    // Если в подрайоне `[МС] Матросская слобода` оказалось меньше 5 зданий (например, из-за изгиба рва),
+    // точечно дозаполняем её уютными домиками моряков, лавками снастей и Таверной моряков прямо внутри `zonePolys`!
+    const sailorsDist = districts.find((d) => d.type === 'harbor' && d.harborSubZone === 'sailors');
+    if (sailorsDist && sailorsDist.zonePolys && sailorsDist.zonePolys.length > 0) {
+      let sailorsCount = subLots.filter((l) => l.districtId === sailorsDist.id).length;
+      for (const zp of sailorsDist.zonePolys) {
+        if (sailorsCount >= 7) break;
+        const zb = polyBounds(zp);
+        const stepX = 6.2;
+        const stepY = 5.6;
+        for (let y = zb.minY + 1.8; y <= zb.maxY - 5.2 && sailorsCount < 7; y += stepY) {
+          for (let x = zb.minX + 1.8; x <= zb.maxX - 5.2 && sailorsCount < 7; x += stepX) {
+            const wantTav = !placedDockTavern && config.enabledBuildings.tavern;
+            const bw = wantTav ? 7.2 : rng.range(4.6, 5.8);
+            const bd = wantTav ? 4.8 : rng.range(3.9, 4.7);
+            const p0: Vec2 = { x, y };
+            const p1 = add(p0, scale(alongCoast, bw));
+            const p2 = add(p1, scale(seaIn, bd));
+            const p3 = add(p0, scale(seaIn, bd));
+            const poly = ensurePositiveWinding([p0, p1, p2, p3]);
+            const pc = polyCentroid(poly);
+            if (!pointInPoly(pc, zp)) continue;
+            if (nearestOnPolyline(pc, sea.coastLine).dist < 5.2 + bd * 0.5) continue;
+            if (!isFreeOutside(poly, true, true)) continue;
+
+            const isShop = !wantTav && config.enabledBuildings.shop && rng.chance(0.35);
+            const bType: BuildingType = wantTav ? 'tavern' : isShop ? 'shop' : 'house';
+            subLots.push({
+              footprint: poly,
+              frontEdge: [p0, p1],
+              rotation: normalizeAngle(angleOf(alongCoast)),
+              type: bType,
+              residentialTier: wantTav ? 'merchant' : rng.chance(0.6) ? 'common' : 'slum',
+              wallStyle: wantTav || rng.chance(0.25) ? 'stone' : 'timber',
+              roofColor: wantTav ? '#8c3b2e' : rng.pick(['#7a5438', '#6b4d35', '#876242', '#5c5852']),
+              districtId: sailorsDist.id,
+              blockId: 'harbor_sailors',
+              isLandmark: wantTav,
+              awningEdge:
+                wantTav || isShop ? [lerp(p0, p1, 0.16), lerp(p0, p1, 0.84)] : undefined,
+              awningColor: wantTav
+                ? '#9c352d'
+                : isShop
+                  ? rng.pick(['#2d5b7a', '#8c5a2b', '#4d7042'])
+                  : undefined,
+            });
+            const pad = offsetPoly(poly, -0.8);
+            occupied.push(pad.length >= 3 ? pad : poly);
+            if (wantTav) placedDockTavern = true;
+            sailorsCount++;
+          }
+        }
+      }
     }
   }
 
@@ -1595,12 +1930,31 @@ export function generateSuburbsAndEstates(
             }
           }
 
-          // Улочка появляется ТОЛЬКО если вдоль неё реально встали минимум 2 дома,
-          // и обрывается ровно у последнего дома (никаких пустых «червяков» в поле!)
+          // Прокладываем пригородную дорогу плавно от главного тракта мимо домов слободы
+          // дальше в поля до края карты (убирает тупиковые «сосиски» у ворот!)
           if (laneLotsTemp.length >= 2) {
             const maxReach = Math.max(...laneLotsTemp.map((x) => x.reach));
-            const laneEnd = add(branchOrigin, scale(laneDir, maxReach));
-            const laneRoad = addDirtRoad([branchOrigin, laneEnd], laneHalfW * 2);
+            const lastHousePt = add(branchOrigin, scale(laneDir, maxReach));
+
+            const outDir = norm(add(scale(laneDir, 0.82), scale(roadDir, 0.57)));
+            const trackPts: Vec2[] = [branchOrigin, lastHousePt];
+            let curPt = lastHousePt;
+            let hitBorder = false;
+            for (let stepIdx = 0; stepIdx < 48; stepIdx++) {
+              const wobble = scale(perp(outDir), Math.sin(stepIdx * 0.45 + side) * 0.55);
+              const nxt = add(add(curPt, scale(outDir, 3.2)), wobble);
+              if (hitsWater(nxt) || pointInPoly(nxt, wallOuterPoly)) break;
+              trackPts.push(nxt);
+              curPt = nxt;
+              if (nxt.x <= 0.5 || nxt.x >= W - 0.5 || nxt.y <= 0.5 || nxt.y >= H - 0.5) {
+                hitBorder = true;
+                break;
+              }
+            }
+
+            const finalTrack = hitBorder ? trackPts : [branchOrigin, lastHousePt];
+            const laneW = hitBorder ? 1.75 : 1.45;
+            const laneRoad = addDirtRoad(finalTrack, laneW);
             if (laneRoad) {
               for (const item of laneLotsTemp) {
                 subLots.push(item.lot);

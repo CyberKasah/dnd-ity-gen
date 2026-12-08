@@ -70,84 +70,278 @@ function makeRectPoly(center: Vec2, angle: number, length: number, width: number
   return ensurePositiveWinding(local.map((p) => add(center, rotate(p, angle))));
 }
 
-function buildCitySilhouette(
-  config: CityConfig,
-  center: Vec2,
-  rx: number,
-  ry: number,
-  rng: RNG
+/**
+ * Точно вписывает любой силуэт города внутрь безопасного прямоугольника `[minX..maxX, minY..maxY]`
+ * по фактическому bounding-box (исправляет перекос треугольника/пятиугольника и вылет за край карты!).
+ */
+function fitPolyToSafeBox(
+  pts: Vec2[],
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  fillScaleX = 1.0,
+  fillScaleY = 1.0,
+  shiftFracX = 0.0,
+  shiftFracY = 0.0
 ): Polygon {
-  const jitter = clamp(config.wallJitter, 0, 1);
-  const shape = config.cityShape;
-  const pts: Vec2[] = [];
+  if (pts.length < 3) return pts;
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  let y0 = Infinity;
+  let y1 = -Infinity;
+  for (const p of pts) {
+    if (p.x < x0) x0 = p.x;
+    if (p.x > x1) x1 = p.x;
+    if (p.y < y0) y0 = p.y;
+    if (p.y > y1) y1 = p.y;
+  }
+  const srcW = Math.max(1e-4, x1 - x0);
+  const srcH = Math.max(1e-4, y1 - y0);
+  const dstW = Math.max(20, maxX - minX);
+  const dstH = Math.max(16, maxY - minY);
 
-  if (shape === 'rectangle') {
-    const segs = 3;
-    const corners: Vec2[] = [
-      { x: center.x - rx, y: center.y - ry },
-      { x: center.x + rx, y: center.y - ry },
-      { x: center.x + rx, y: center.y + ry },
-      { x: center.x - rx, y: center.y + ry },
-    ];
-    for (let i = 0; i < 4; i++) {
-      const a = corners[i];
-      const b = corners[(i + 1) % 4];
-      for (let s = 0; s < segs; s++) {
-        pts.push(lerp(a, b, s / segs));
+  const targetW = dstW * clamp(fillScaleX, 0.78, 1.0);
+  const targetH = dstH * clamp(fillScaleY, 0.78, 1.0);
+  const sx = targetW / srcW;
+  const sy = targetH / srcH;
+  const slackX = dstW - targetW;
+  const slackY = dstH - targetH;
+  const offX = minX + slackX * clamp(0.5 + shiftFracX, 0.08, 0.92);
+  const offY = minY + slackY * clamp(0.5 + shiftFracY, 0.08, 0.92);
+
+  return ensurePositiveWinding(
+    cleanPoly(
+      pts.map((p) => ({
+        x: offX + (p.x - x0) * sx,
+        y: offY + (p.y - y0) * sy,
+      })),
+      0.35
+    )
+  );
+}
+
+/**
+ * Внешний буфер полигона со срезом (bevel) острых углов:
+ * на треугольнике (60°), прямоугольнике (90°), пяти-/шести-/восьмиугольнике ров и внешний вал
+ * НИКОГДА не взрываются острыми пиками и НЕ залезают под угловые башни!
+ */
+function offsetPolyOutwardBevel(poly: Polygon, outDist: number): Polygon {
+  const src = ensurePositiveWinding(cleanPoly(poly, 0.25));
+  const n = src.length;
+  if (n < 3 || outDist <= 1e-4) return src;
+
+  const out: Vec2[] = [];
+  for (let i = 0; i < n; i++) {
+    const prev = src[(i - 1 + n) % n];
+    const curr = src[i];
+    const next = src[(i + 1) % n];
+
+    const d1 = norm(sub(curr, prev));
+    const d2 = norm(sub(next, curr));
+    // В экранных координатах (CW = positive winding) внешняя нормаль = `-perp(dir)`
+    const n1 = scale(perp(d1), -1);
+    const n2 = scale(perp(d2), -1);
+
+    const p1 = add(curr, scale(n1, outDist));
+    const p2 = add(curr, scale(n2, outDist));
+
+    const dotN = clamp(n1.x * n2.x + n1.y * n2.y, -1, 1);
+    const bisX = n1.x + n2.x;
+    const bisY = n1.y + n2.y;
+    const bisLen = Math.hypot(bisX, bisY);
+
+    // Если угол тупой/плавный (dotN > 0.45, > ~117°) — аккуратный митр-стык;
+    // если угол острый/прямой (треугольник/квадрат/пятиугольник) — чистая фаска-срез без шипов!
+    if (dotN > 0.45 && bisLen > 1e-4) {
+      const miterScale = Math.min(1.35, 1 / Math.max(0.5, Math.sqrt((1 + dotN) * 0.5)));
+      out.push(add(curr, scale({ x: bisX / bisLen, y: bisY / bisLen }, outDist * miterScale)));
+    } else {
+      // Две точки на нормалях + средняя точка по биссектрисе -> плавный ровный обход башни!
+      out.push(p1);
+      if (bisLen > 1e-4) {
+        out.push(add(curr, scale({ x: bisX / bisLen, y: bisY / bisLen }, outDist * 1.04)));
       }
-    }
-  } else if (
-    shape === 'triangle' ||
-    shape === 'pentagon' ||
-    shape === 'hexagon' ||
-    shape === 'octagon'
-  ) {
-    const sides =
-      shape === 'triangle' ? 3 : shape === 'pentagon' ? 5 : shape === 'hexagon' ? 6 : 8;
-    const baseAng = shape === 'triangle' ? -Math.PI * 0.5 : -Math.PI * 0.5 + Math.PI / sides;
-    const corners: Vec2[] = [];
-    for (let i = 0; i < sides; i++) {
-      const a = baseAng + (i / sides) * Math.PI * 2;
-      corners.push({ x: center.x + Math.cos(a) * rx, y: center.y + Math.sin(a) * ry });
-    }
-    const subDiv = sides <= 5 ? 2 : 1;
-    for (let i = 0; i < sides; i++) {
-      const a = corners[i];
-      const b = corners[(i + 1) % sides];
-      for (let s = 0; s < subDiv; s++) {
-        pts.push(lerp(a, b, s / subDiv));
-      }
-    }
-  } else if (shape === 'oval') {
-    const n = 14;
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2;
-      const rMod = 1 + rng.range(-0.04, 0.04) * jitter;
-      pts.push({
-        x: center.x + Math.cos(a) * rx * rMod,
-        y: center.y + Math.sin(a) * ry * rMod,
-      });
-    }
-  } else {
-    const n = 14;
-    const p1 = rng.range(0, Math.PI * 2);
-    const p2 = rng.range(0, Math.PI * 2);
-    const p3 = rng.range(0, Math.PI * 2);
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2;
-      const wave =
-        Math.sin(a * 2 + p1) * 0.085 +
-        Math.sin(a * 3 + p2) * 0.055 +
-        Math.cos(a * 4 + p3) * 0.03;
-      const rMod = 1 + wave * (0.55 + jitter * 0.85) + rng.range(-0.035, 0.035) * jitter;
-      pts.push({
-        x: center.x + Math.cos(a) * rx * rMod,
-        y: center.y + Math.sin(a) * ry * rMod,
-      });
+      out.push(p2);
     }
   }
 
-  return ensurePositiveWinding(cleanPoly(pts, 0.4));
+  return ensurePositiveWinding(cleanPoly(out, 0.25));
+}
+
+/**
+ * Добавляет естественные исторические надломы и неровности стен вдоль полигона (v53),
+ * сохраняя узнаваемый силуэт формы, но делая КАЖДЫЙ город живым и неповторимым от сида к сиду!
+ */
+function addOrganicWallKinks(
+  verts: Vec2[],
+  kinkProb: number,
+  kinkAmp: number,
+  rng: RNG
+): Vec2[] {
+  const out: Vec2[] = [];
+  const n = verts.length;
+  for (let i = 0; i < n; i++) {
+    const a = verts[i];
+    const b = verts[(i + 1) % n];
+    out.push(a);
+    const len = dist(a, b);
+    if (len > 0.35 && rng.chance(kinkProb)) {
+      const t = rng.range(0.36, 0.64);
+      const midPt = lerp(a, b, t);
+      const dir = norm(sub(b, a));
+      const outN = scale(perp(dir), -1);
+      const bump = rng.range(-kinkAmp * 0.45, kinkAmp);
+      out.push(add(midPt, scale(outN, bump * len)));
+    }
+  }
+  return out;
+}
+
+function buildCitySilhouette(
+  config: CityConfig,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  rng: RNG
+): Polygon {
+  const jitter = clamp(config.wallJitter, 0, 1);
+  // Даже при малом `wallJitter` оставляем живую историческую неровность (0.35..1.17),
+  // чтобы формы городов выглядели живыми, асимметричными и менялись от сида к сиду (v53)!
+  const warp = 0.35 + jitter * 0.82;
+  const shape = config.cityShape;
+  let rawPts: Vec2[] = [];
+  let fillX = rng.range(0.92, 1.0);
+  let fillY = rng.range(0.91, 1.0);
+  const shiftX = rng.range(-0.22, 0.22);
+  const shiftY = rng.range(-0.22, 0.22);
+
+  if (shape === 'rectangle') {
+    const topL = rng.range(-1.05, -0.84);
+    const topR = rng.range(0.84, 1.05);
+    const botR = rng.range(0.84, 1.08);
+    const botL = rng.range(-1.08, -0.84);
+    const yT = rng.range(-1.05, -0.86);
+    const yB = rng.range(0.86, 1.05);
+    const corners: Vec2[] = [
+      { x: topL, y: yT + rng.range(-0.07, 0.07) * warp },
+      { x: topR, y: yT + rng.range(-0.07, 0.07) * warp },
+      { x: botR, y: yB + rng.range(-0.07, 0.07) * warp },
+      { x: botL, y: yB + rng.range(-0.07, 0.07) * warp },
+    ];
+    const bevelled: Vec2[] = [];
+    for (let i = 0; i < 4; i++) {
+      const prev = corners[(i + 3) % 4];
+      const curr = corners[i];
+      const next = corners[(i + 1) % 4];
+      const ch = rng.range(0.05, 0.11);
+      bevelled.push(lerp(curr, prev, ch), lerp(curr, next, ch));
+    }
+    const tilt = rng.range(-0.14, 0.14) * warp;
+    const kinked = addOrganicWallKinks(bevelled, 0.42, 0.055 * warp, rng);
+    rawPts = kinked.map((p) => rotate(p, tilt));
+    fillX = rng.range(0.86, 0.99);
+    fillY = rng.range(0.85, 0.99);
+  } else if (shape === 'triangle') {
+    const apexX = rng.range(-0.28, 0.28) * warp;
+    const baseTilt = rng.range(-0.12, 0.12) * warp;
+    const verts: Vec2[] = [
+      { x: apexX, y: -1.02 + rng.range(-0.06, 0.06) },
+      { x: rng.range(0.88, 1.08), y: 0.84 + baseTilt },
+      { x: rng.range(-1.08, -0.88), y: 0.84 - baseTilt },
+    ];
+    const bevelled: Vec2[] = [];
+    for (let i = 0; i < 3; i++) {
+      const prev = verts[(i + 2) % 3];
+      const curr = verts[i];
+      const next = verts[(i + 1) % 3];
+      const ch = rng.range(0.07, 0.12);
+      bevelled.push(lerp(curr, prev, ch), lerp(curr, next, ch));
+    }
+    const tilt = rng.range(-0.18, 0.18) * warp;
+    rawPts = addOrganicWallKinks(bevelled, 0.45, 0.06 * warp, rng).map((p) => rotate(p, tilt));
+  } else if (shape === 'pentagon' || shape === 'hexagon' || shape === 'octagon') {
+    const sides = shape === 'pentagon' ? 5 : shape === 'hexagon' ? 6 : 8;
+    const baseAng =
+      (shape === 'pentagon' ? -Math.PI * 0.5 : -Math.PI * 0.5 + Math.PI / sides) +
+      rng.range(-0.26, 0.26) * warp;
+    const sector = (Math.PI * 2) / sides;
+    const verts: Vec2[] = [];
+    for (let i = 0; i < sides; i++) {
+      const a = baseAng + i * sector + rng.range(-sector * 0.15, sector * 0.15) * warp;
+      const rMod = 1 + rng.range(-0.15, 0.16) * warp;
+      verts.push({ x: Math.cos(a) * rMod, y: Math.sin(a) * rMod });
+    }
+    rawPts = addOrganicWallKinks(verts, 0.48, 0.07 * warp, rng);
+    fillX = rng.range(0.88, 1.0);
+    fillY = rng.range(0.86, 1.0);
+  } else if (shape === 'oval') {
+    const n = rng.int(13, 17);
+    const p1 = rng.range(0, Math.PI * 2);
+    const p2 = rng.range(0, Math.PI * 2);
+    const tilt = rng.range(-0.32, 0.32) * warp;
+    const stretchX = rng.range(0.92, 1.15);
+    const stretchY = rng.range(0.82, 1.02);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + rng.range(-0.06, 0.06) * warp;
+      const wave = Math.sin(a + p1) * 0.08 + Math.sin(a * 2 + p2) * 0.055;
+      const rMod = 1 + wave * warp + rng.range(-0.045, 0.045) * warp;
+      rawPts.push(rotate({ x: Math.cos(a) * rMod * stretchX, y: Math.sin(a) * rMod * stretchY }, tilt));
+    }
+    fillX = rng.range(0.86, 1.0);
+    fillY = rng.range(0.84, 0.99);
+  } else {
+    // ОРГАНИЧЕСКАЯ ИСТОРИЧЕСКАЯ ФОРМА (v53): 6 реально разных средневековых силуэтов от сида к сиду!
+    const archetype = rng.int(0, 5);
+    const n = rng.int(11, 16);
+    const rotAng = rng.range(0, Math.PI * 2);
+    const p1 = rng.range(0, Math.PI * 2);
+    const p2 = rng.range(0, Math.PI * 2);
+    const p3 = rng.range(0, Math.PI * 2);
+    const p4 = rng.range(0, Math.PI * 2);
+
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + rng.range(-0.09, 0.09) * warp;
+      let r = 1.0;
+
+      if (archetype === 0) {
+        r = 1.0 + 0.24 * Math.cos(a) + 0.11 * Math.sin(2 * a + p1) + 0.06 * Math.cos(3 * a + p2);
+      } else if (archetype === 1) {
+        const s = Math.sin(a);
+        const c = Math.cos(a);
+        const dent = s > 0 ? -0.22 * s * s : 0.14 * s * s;
+        r = 1.0 + dent + 0.16 * Math.abs(c) + 0.08 * Math.sin(3 * a + p1);
+      } else if (archetype === 2) {
+        r = 1.0 + 0.2 * Math.cos(2 * a) + 0.12 * Math.sin(a + p1) + 0.08 * Math.cos(3 * a + p2);
+      } else if (archetype === 3) {
+        const k = rng.chance(0.5) ? 3 : 5;
+        r = 1.0 + 0.18 * Math.cos(k * a + p1) * 0.65 + 0.16 * Math.sin(2 * a + p2) + 0.1 * Math.cos(a + p3);
+      } else if (archetype === 4) {
+        r = 1.0 + 0.26 * Math.cos(2 * a) * 0.7 + 0.13 * Math.sin(3 * a + p1) + 0.09 * Math.cos(a + p2);
+      } else {
+        r =
+          1.0 +
+          Math.sin(a + p1) * 0.14 +
+          Math.sin(2 * a + p2) * 0.15 +
+          Math.cos(3 * a + p3) * 0.11 +
+          Math.sin(4 * a + p4) * 0.065;
+      }
+
+      const rFinal = clamp(1 + (r - 1) * (0.7 + warp * 0.45) + rng.range(-0.075, 0.075) * warp, 0.62, 1.48);
+      rawPts.push(rotate({ x: Math.cos(a) * rFinal, y: Math.sin(a) * rFinal }, rotAng));
+    }
+
+    if (rng.chance(0.5)) {
+      fillX = rng.range(0.84, 1.0);
+      fillY = rng.range(0.79, 0.94);
+    } else {
+      fillX = rng.range(0.8, 0.95);
+      fillY = rng.range(0.85, 1.0);
+    }
+  }
+
+  return fitPolyToSafeBox(rawPts, minX, maxX, minY, maxY, fillX, fillY, shiftX, shiftY);
 }
 
 function buildBastionAtVertex(corner: Vec2, prev: Vec2, next: Vec2, size: number): Bastion {
@@ -211,17 +405,28 @@ function buildMoatRingAround(
   outline: Polygon,
   wallHalfT: number,
   moatWidth: number,
-  smoothness: number
+  smoothness: number,
+  towerClearance = 0,
+  isGeometricShape = false
 ): PolygonWithHoles[] {
   if (outline.length < 3) return [];
-  const innerGap = wallHalfT + 1.35;
-  const rawInner = offsetPoly(outline, -innerGap);
-  const rawOuter = offsetPoly(outline, -(innerGap + moatWidth));
+  // Добавляем запас под радиус угловых башен, чтобы башни и углы стены ВСЕГДА стояли на суше внутри рва!
+  const innerGap = wallHalfT + 1.45 + towerClearance;
+  const rawInner = offsetPolyOutwardBevel(outline, innerGap);
+  const rawOuter = offsetPolyOutwardBevel(outline, innerGap + moatWidth);
   if (rawInner.length < 3 || rawOuter.length < 3) return [];
 
-  const passes = smoothness > 0.55 ? 2 : smoothness > 0.2 ? 1 : 0;
-  const mInner = passes > 0 ? smoothPolyChaikin(rawInner, passes, 0.22) : rawInner;
-  const mOuter = passes > 0 ? smoothPolyChaikin(rawOuter, passes, 0.22) : rawOuter;
+  // На чётких геометрических формах (прямоугольник, треугольник, многоугольники) НЕ применяем
+  // сильный Chaikin, который срезает углы внутрь и затапливает башни!
+  const passes = isGeometricShape
+    ? 0
+    : smoothness > 0.55
+      ? 2
+      : smoothness > 0.2
+        ? 1
+        : 0;
+  const mInner = passes > 0 ? smoothPolyChaikin(rawInner, passes, 0.2) : rawInner;
+  const mOuter = passes > 0 ? smoothPolyChaikin(rawOuter, passes, 0.2) : rawOuter;
 
   return [{ outer: ensurePositiveWinding(mOuter), holes: [ensurePositiveWinding(mInner)] }];
 }
@@ -339,6 +544,29 @@ function buildWallTowersAndGates(
     }
   }
 
+  // На длинных прямых стенах геометрических форм (прямоугольник, треугольник, пяти-/шести-/восьмиугольник)
+  // равномерно расставляем промежуточные куртинные башни между углами (не мешая воротам!)
+  for (let i = 0; i < edges.length; i++) {
+    const [a, b] = edges[i];
+    const eLen = dist(a, b);
+    if (eLen < minSpacing * 1.65) continue;
+    const eDir = norm(sub(b, a));
+    const count = Math.max(1, Math.floor(eLen / Math.max(minSpacing * 1.1, 18.0)) - 1);
+    for (let k = 1; k <= count; k++) {
+      const pt = lerp(a, b, k / (count + 1));
+      if (gates.some((g) => dist(pt, g.pos) < g.width + gateTowerR * 1.9 + 2.0)) continue;
+      if (towers.some((t) => dist(pt, t.center) < minSpacing * 0.65)) continue;
+      if (bastions.some((bs) => dist(pt, bs.center) < minSpacing * 0.72)) continue;
+      towers.push({
+        center: pt,
+        radius: isPalisade ? Math.max(1.3, towerRadius * 0.68) : towerRadius * 0.9,
+        shape: isPalisade ? 'square' : pickTowerShape(towerShape, false),
+        angle: angleOf(eDir),
+        isGatehouse: false,
+      });
+    }
+  }
+
   return { towers, bastions, gates };
 }
 
@@ -355,23 +583,32 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
   const hasOuterWall = config.hasWalls && config.wallType !== 'none';
   const hasInnerWall = config.hasInnerWall && config.innerWallType !== 'none';
 
-  const margin = clamp(config.wallMargin, 8, Math.min(W, H) * 0.28);
+  const hasWaterSourcePre = config.riverMode !== 'none';
+  const effectiveMoatPre: MoatType =
+    config.moatType === 'water' && !hasWaterSourcePre ? 'dry' : config.moatType;
+  const halfTPre = hasOuterWall ? clamp(config.wallThickness, 1.2, 4.0) * 0.5 : 0.4;
+  const towerRPre = hasOuterWall ? clamp(config.towerRadius, 1.5, 4.2) : 0;
+  const bastionPadPre = hasOuterWall && config.wallType === 'bastion' ? 3.2 : 0;
+  const moatPadPre = effectiveMoatPre !== 'none' ? clamp(config.moatWidth, 2.2, 8.5) + 2.8 + towerRPre * 0.45 : 0;
+  const outerDefPadPre =
+    config.outerDefense === 'ravelins' ? 7.0 : config.outerDefense !== 'none' ? 5.2 : 0;
+
+  // Гарантируем безопасный отступ от границ карты под стены, башни, ров и внешний вал для ВСЕХ 7 форм города!
+  const requiredDefenseMargin = halfTPre + towerRPre * 0.75 + bastionPadPre + moatPadPre + outerDefPadPre + 2.5;
+  const margin = clamp(Math.max(config.wallMargin, requiredDefenseMargin), 8, Math.min(W, H) * 0.34);
   let minX = margin;
   let maxX = W - margin;
   let minY = margin;
   let maxY = H - margin;
 
-  const seaReserve = config.moatType !== 'none' ? 0.3 : 0.25;
+  const seaReserve = effectiveMoatPre !== 'none' ? 0.3 : 0.25;
   if (config.seaSide === 'south') maxY = Math.min(maxY, H * (1 - seaReserve));
   else if (config.seaSide === 'north') minY = Math.max(minY, H * seaReserve);
   else if (config.seaSide === 'east') maxX = Math.min(maxX, W * (1 - seaReserve));
   else if (config.seaSide === 'west') minX = Math.max(minX, W * seaReserve);
 
-  const center: Vec2 = { x: (minX + maxX) * 0.5, y: (minY + maxY) * 0.5 };
-  const rx = Math.max(24, (maxX - minX) * 0.5);
-  const ry = Math.max(18, (maxY - minY) * 0.5);
-
-  const wallOutline = buildCitySilhouette(config, center, rx, ry, rng.fork(11));
+  const wallOutline = buildCitySilhouette(config, minX, maxX, minY, maxY, rng.fork(11));
+  const center: Vec2 = polyCentroid(wallOutline);
   const halfT = hasOuterWall ? clamp(config.wallThickness, 1.2, 4.0) * 0.5 : 0.4;
   const wallInnerPoly = hasOuterWall ? offsetPoly(wallOutline, halfT) : wallOutline.slice();
   const wallOuterPoly = hasOuterWall ? offsetPoly(wallOutline, -halfT) : wallOutline.slice();
@@ -452,7 +689,8 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
   }
 
   // 3. Крепостной ров (работает и с основными стенами, и только с внутренней стеной, и в открытом городе!)
-  const hasWaterSource = config.riverMode !== 'none' || config.seaSide !== 'none';
+  // Водный ров питается ТОЛЬКО от реки (при море без реки ров автоматически сухой!)
+  const hasWaterSource = config.riverMode !== 'none';
   const effectiveMoatType: MoatType =
     config.moatType === 'water' && !hasWaterSource ? 'dry' : config.moatType;
 
@@ -464,12 +702,21 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
     const moatHostOutline = !hasOuterWall && innerWall ? innerWall.outline : wallOutline;
     const moatHostHalfT = !hasOuterWall && innerWall ? innerWall.thickness * 0.5 : halfT;
 
-    moatPoly = buildMoatRingAround(moatHostOutline, moatHostHalfT, moatW, config.moatSmoothness);
+    const isGeometricShape = config.cityShape !== 'organic' && config.cityShape !== 'oval';
+    const moatTowerClear = hasOuterWall ? clamp(config.towerRadius, 1.5, 4.2) * 0.45 : 0;
+    moatPoly = buildMoatRingAround(
+      moatHostOutline,
+      moatHostHalfT,
+      moatW,
+      config.moatSmoothness,
+      moatTowerClear,
+      isGeometricShape
+    );
 
     if (hasOuterWall && moatPoly.length > 0) {
-      const bLen = moatW + 4.4;
+      const bLen = moatW + 4.8 + moatTowerClear;
       for (const g of gates) {
-        const bCenter = add(g.pos, scale(g.normal, moatHostHalfT + 1.35 + moatW * 0.5));
+        const bCenter = add(g.pos, scale(g.normal, moatHostHalfT + 1.45 + moatTowerClear + moatW * 0.5));
         const bWid = Math.max(g.width * 0.92, config.mainRoadWidth + 0.6);
         const style: Bridge['style'] = config.wallType === 'palisade' ? 'wood' : 'stone';
         moatBridges.push({
@@ -487,7 +734,11 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
   // 4. Внешние укрепления (равелины / палисад / земляной вал)
   let outerDefense: OuterDefenseData | null = null;
   if (config.outerDefense !== 'none') {
-    const moatOffset = effectiveMoatType !== 'none' ? config.moatWidth + 3.0 : 2.6;
+    const moatTowerClearOD = hasOuterWall ? clamp(config.towerRadius, 1.5, 4.2) * 0.45 : 0;
+    const moatOffset =
+      effectiveMoatType !== 'none'
+        ? clamp(config.moatWidth, 2.2, 8.5) + 3.2 + moatTowerClearOD
+        : 2.8 + moatTowerClearOD;
     const hostOut = !hasOuterWall && innerWall ? innerWall.outline : wallOutline;
     const hostHalf = !hasOuterWall && innerWall ? innerWall.thickness * 0.5 : halfT;
 
@@ -505,7 +756,7 @@ export function generateWalls(config: CityConfig, rng: RNG): WallsResult {
         gateGaps: gates.map((g) => ({ pos: g.pos, width: g.width + 1.2 })),
       };
     } else {
-      const defOutlineRaw = offsetPoly(hostOut, -(hostHalf + moatOffset + 1.8));
+      const defOutlineRaw = offsetPolyOutwardBevel(hostOut, hostHalf + moatOffset + 1.8);
       if (defOutlineRaw.length >= 4) {
         const defOutline = ensurePositiveWinding(cleanPoly(defOutlineRaw, 0.4));
         const watchtowers: Tower[] = [];
@@ -565,46 +816,64 @@ export function alignInnerWallGatesToRoads(
   roads: Road[],
   config: CityConfig,
   moatPoly: PolygonWithHoles[] = [],
-  moatBridges: Bridge[] = []
+  moatBridges: Bridge[] = [],
+  river: RiverData | null = null,
+  sea: SeaData | null = null
 ): void {
   const hasOuterWall = config.hasWalls && config.wallType !== 'none';
+
+  const isInnerWet = (pt: Vec2): boolean => {
+    if (sea && (pointInPoly(pt, sea.waterPoly) || pointInPoly(pt, sea.beachPoly))) return true;
+    if (river) {
+      if (river.waterPolys.some((wp) => pointInPoly(pt, wp))) return true;
+      if (river.bankPolys.some((bp) => pointInPoly(pt, bp))) return true;
+    }
+    return false;
+  };
 
   if (innerWall && innerWall.outline.length >= 3) {
     const center = polyCentroid(innerWall.outline);
     const edges = polyEdges(innerWall.outline);
     const gates: Gate[] = [];
-    const gateW = innerWall.wallType === 'palisade' ? 3.0 : 3.5;
-    const tRad = innerWall.wallType === 'palisade' ? 1.4 : clamp(config.towerRadius * 0.78, 1.5, 2.5);
+    const gateW = innerWall.wallType === 'palisade' ? 2.8 : 3.2;
+    const tRad = innerWall.wallType === 'palisade' ? 1.25 : clamp(config.towerRadius * 0.64, 1.25, 1.85);
+    const maxInnerGates = clamp(Math.max(4, config.gateCount + 1), 4, 6);
 
     const priorityRoads = [
-      ...roads.filter((r) => r.tier === 'main'),
-      ...roads.filter((r) => r.tier === 'street'),
-      ...roads.filter((r) => r.tier === 'alley'),
+      ...roads.filter((r) => r.tier === 'main' && !r.id.startsWith('r_port_')),
+      ...roads.filter((r) => r.tier === 'street' && !r.id.startsWith('r_port_')),
     ];
 
     for (const r of priorityRoads) {
+      if (gates.length >= maxInnerGates) break;
       if (r.points.length < 2) continue;
-      for (let i = 0; i < r.points.length - 1; i++) {
+      for (let i = 0; i < r.points.length - 1 && gates.length < maxInnerGates; i++) {
         for (const [wA, wB] of edges) {
+          if (gates.length >= maxInnerGates) break;
           const hit = segmentIntersection(r.points[i], r.points[i + 1], wA, wB);
           if (!hit) continue;
-          if (gates.some((g) => dist(g.pos, hit) < gateW + 4.5)) continue;
+          if (isInnerWet(hit)) continue;
+          if (gates.some((g) => dist(g.pos, hit) < 18.5)) continue;
 
           const edgeDir = norm(sub(wB, wA));
           let outN = scale(perp(edgeDir), -1);
           if (dot(outN, sub(hit, center)) < 0) outN = scale(outN, -1);
 
-          const w = Math.max(gateW, r.width + 0.7);
-          const off = w * 0.5 + tRad * 0.72;
+          const w = Math.max(gateW, r.width + 0.65);
+          const off = w * 0.5 + tRad * 0.78;
+          const ltPos = add(hit, scale(edgeDir, -off));
+          const rtPos = add(hit, scale(edgeDir, off));
+          if (isInnerWet(ltPos) || isInnerWet(rtPos)) continue;
+
           const lt: Tower = {
-            center: add(hit, scale(edgeDir, -off)),
+            center: ltPos,
             radius: tRad,
             shape: 'square',
             angle: angleOf(edgeDir),
             isGatehouse: true,
           };
           const rt: Tower = {
-            center: add(hit, scale(edgeDir, off)),
+            center: rtPos,
             radius: tRad,
             shape: 'square',
             angle: angleOf(edgeDir),
@@ -623,7 +892,10 @@ export function alignInnerWallGatesToRoads(
     }
 
     const cleanTowers = innerWall.towers.filter(
-      (t) => !t.isGatehouse && !gates.some((g) => dist(t.center, g.pos) < g.width + t.radius + 1.4)
+      (t) =>
+        !t.isGatehouse &&
+        !isInnerWet(t.center) &&
+        !gates.some((g) => dist(t.center, g.pos) < g.width + t.radius + 3.2)
     );
     for (const g of gates) {
       cleanTowers.push(g.leftTower, g.rightTower);
@@ -768,4 +1040,172 @@ export function alignOuterDefenseToRoadsAndWater(
   outerDefense.gateGaps = gateGaps;
   outerDefense.watchtowers = [...keptTowers, ...gateTowers];
   void config;
+}
+
+/**
+ * Сдвигает любые городские ворота, попавшие прямо на реку или её устье (v26),
+ * вдоль сухой городской стены в сторону от воды и синхронно обновляет фланкирующие башни и мост через ров!
+ */
+export function relocateGatesAwayFromRiver(
+  walls: WallsResult,
+  river: RiverData | null,
+  sea: SeaData | null,
+  config: CityConfig
+): void {
+  if (!river || walls.gates.length === 0 || walls.wallOutline.length < 3) return;
+  if (!config.hasWalls || config.wallType === 'none') return;
+
+  const isWetNearRiver = (pt: Vec2, pad = 4.6): boolean => {
+    if (sea && pointInPoly(pt, sea.waterPoly)) return true;
+    const df = river.depthField;
+    if (df) {
+      const gx = clamp(Math.round(pt.x / df.cellSize), 0, df.cols - 1);
+      const gy = clamp(Math.round(pt.y / df.cellSize), 0, df.rows - 1);
+      if (df.depth[gy * df.cols + gx] > -pad) return true;
+    } else {
+      for (const wp of river.waterPolys) {
+        if (pointInPoly(pt, wp)) return true;
+      }
+      for (const bp of river.bankPolys) {
+        if (pointInPoly(pt, bp)) return true;
+      }
+    }
+    return false;
+  };
+
+  const outline = walls.wallOutline;
+  const edges = polyEdges(outline);
+  const halfT = config.wallThickness * 0.5;
+  const moatW = walls.effectiveMoatType !== 'none' ? clamp(config.moatWidth, 2.2, 8.5) : 0;
+
+  let movedAny = false;
+  const newGates: Gate[] = [];
+
+  for (let gi = 0; gi < walls.gates.length; gi++) {
+    const g = walls.gates[gi];
+    const outerCheck = add(g.pos, scale(g.normal, halfT + moatW + 2.8));
+    const outerFar = add(g.pos, scale(g.normal, halfT + moatW + 7.2));
+    const edgeT = norm(sub(g.rightTower.center, g.leftTower.center));
+    const leftFlank = add(g.pos, scale(edgeT, -7.5));
+    const rightFlank = add(g.pos, scale(edgeT, 7.5));
+    const trappedBetweenChannels = isWetNearRiver(leftFlank, 1.8) && isWetNearRiver(rightFlank, 1.8);
+    const hitsRiver =
+      isWetNearRiver(g.pos, 5.8) ||
+      isWetNearRiver(g.leftTower.center, 4.2) ||
+      isWetNearRiver(g.rightTower.center, 4.2) ||
+      isWetNearRiver(outerCheck, 3.8) ||
+      isWetNearRiver(outerFar, 2.6) ||
+      trappedBetweenChannels;
+
+    if (!hitsRiver) {
+      newGates.push(g);
+      continue;
+    }
+
+    let bestCand: {
+      pos: Vec2;
+      edgeDir: Vec2;
+      outNormal: Vec2;
+      score: number;
+    } | null = null;
+
+    for (const [eA, eB] of edges) {
+      const eLen = dist(eA, eB);
+      if (eLen < g.width + 4.0) continue;
+      const eDir = norm(sub(eB, eA));
+      const outN = scale(perp(eDir), -1);
+      const steps = Math.max(3, Math.ceil(eLen / 2.2));
+
+      for (let s = 1; s < steps; s++) {
+        const u = s / steps;
+        if (u * eLen < g.width * 0.5 + 2.2 || (1 - u) * eLen < g.width * 0.5 + 2.2) continue;
+        const pos = lerp(eA, eB, u);
+        const lPos = add(pos, scale(eDir, -(g.width * 0.5 + g.leftTower.radius * 0.85)));
+        const rPos = add(pos, scale(eDir, g.width * 0.5 + g.rightTower.radius * 0.85));
+        const brOut = add(pos, scale(outN, halfT + moatW + 3.2));
+        const brFar = add(pos, scale(outN, halfT + moatW + 7.2));
+        const candTrapped =
+          isWetNearRiver(add(pos, scale(eDir, -7.5)), 1.6) &&
+          isWetNearRiver(add(pos, scale(eDir, 7.5)), 1.6);
+
+        if (
+          isWetNearRiver(pos, 6.0) ||
+          isWetNearRiver(lPos, 4.2) ||
+          isWetNearRiver(rPos, 4.2) ||
+          isWetNearRiver(brOut, 3.8) ||
+          isWetNearRiver(brFar, 2.6) ||
+          candTrapped
+        ) {
+          continue;
+        }
+        const tooCloseOther =
+          walls.gates.some((og, oi) => oi !== gi && dist(og.pos, pos) < 22.0) ||
+          newGates.some((ng) => dist(ng.pos, pos) < 22.0);
+        if (tooCloseOther) continue;
+
+        const dOld = dist(pos, g.pos);
+        const dirDot = outN.x * g.normal.x + outN.y * g.normal.y;
+        const score = dirDot * 40 - dOld * 1.1;
+        if (!bestCand || score > bestCand.score) {
+          bestCand = { pos, edgeDir: eDir, outNormal: outN, score };
+        }
+      }
+    }
+
+    if (bestCand) {
+      movedAny = true;
+      const gtOff = g.width * 0.5 + g.leftTower.radius * 0.85;
+      const leftTower: Tower = {
+        ...g.leftTower,
+        center: add(bestCand.pos, scale(bestCand.edgeDir, -gtOff)),
+        angle: angleOf(bestCand.edgeDir),
+      };
+      const rightTower: Tower = {
+        ...g.rightTower,
+        center: add(bestCand.pos, scale(bestCand.edgeDir, gtOff)),
+        angle: angleOf(bestCand.edgeDir),
+      };
+      newGates.push({
+        pos: bestCand.pos,
+        normal: bestCand.outNormal,
+        angle: angleOf(bestCand.outNormal),
+        width: g.width,
+        leftTower,
+        rightTower,
+      });
+    } else {
+      newGates.push(g);
+    }
+  }
+
+  if (!movedAny) return;
+
+  walls.gates = newGates;
+
+  const nonGateTowers = walls.towers.filter(
+    (t) => !t.isGatehouse && !newGates.some((g) => dist(t.center, g.pos) < g.width + t.radius + 2.8)
+  );
+  const newGateTowers: Tower[] = [];
+  for (const g of newGates) {
+    newGateTowers.push(g.leftTower, g.rightTower);
+  }
+  walls.towers = [...nonGateTowers, ...newGateTowers];
+
+  if (walls.effectiveMoatType !== 'none' && walls.moatPoly.length > 0) {
+    const tClear = clamp(config.towerRadius, 1.5, 4.2) * 0.45;
+    const bLen = moatW + 4.8 + tClear;
+    const style: Bridge['style'] = config.wallType === 'palisade' ? 'wood' : 'stone';
+    walls.moatBridges = newGates.map((g) => {
+      const bCenter = add(g.pos, scale(g.normal, halfT + 1.45 + tClear + moatW * 0.5));
+      const bWid = Math.max(g.width * 0.92, config.mainRoadWidth + 0.6);
+      return {
+        center: bCenter,
+        angle: angleOf(g.normal),
+        length: bLen,
+        width: bWid,
+        style,
+        polygon: makeRectPoly(bCenter, angleOf(g.normal), bLen, bWid),
+      };
+    });
+  }
 }

@@ -45,6 +45,15 @@ export type CitadelShape =
   | 'hexagon'
   | 'organic';
 
+export type CitadelEra =
+  | 'mix'
+  | 'romanesque'
+  | 'medieval'
+  | 'gothic'
+  | 'late_medieval';
+
+export type CitadelWallMode = 'auto' | 'walled' | 'unwalled';
+
 export type ResidentialTier = 'slum' | 'common' | 'merchant' | 'noble';
 export type CityScale = 'village' | 'small' | 'large' | 'huge';
 export type WallType = 'none' | 'palisade' | 'stone' | 'bastion';
@@ -176,10 +185,14 @@ export interface CityConfig {
   hasCitadel: boolean;
   citadelCount: number;
   citadelShape: CitadelShape;
+  citadelEra: CitadelEra;
+  citadelWalls: CitadelWallMode;
   citadelScale: number;
 
   seaSide: SeaSide;
   pierCount: number;
+  hasLighthouse: boolean;
+  hasShipyard: boolean;
   riverMode: RiverMode;
   riverStyle: RiverStyle;
   riverWidth: number;
@@ -219,6 +232,7 @@ export interface CityConfig {
   buildingGap: number;
   lShapeChance: number;
   courtyardFences: boolean;
+  urbanizedPaving: boolean;
   enabledBuildings: Record<BuildingType, boolean>;
   landmarkCounts: LandmarkCountsConfig;
 
@@ -294,10 +308,14 @@ export const DEFAULT_CONFIG: CityConfig = {
   hasCitadel: true,
   citadelCount: 1,
   citadelShape: 'mix',
+  citadelEra: 'mix',
+  citadelWalls: 'auto',
   citadelScale: 1.0,
 
   seaSide: 'none',
-  pierCount: 4,
+  pierCount: 3,
+  hasLighthouse: true,
+  hasShipyard: true,
   riverMode: 'through',
   riverStyle: 'meander',
   riverWidth: 7.6,
@@ -319,9 +337,9 @@ export const DEFAULT_CONFIG: CityConfig = {
   hasRingRoad: false,
   roadCurviness: 0.36,
   roadSmoothing: 0.72,
-  mainRoadWidth: 2.6,
-  streetWidth: 1.75,
-  alleyWidth: 1.15,
+  mainRoadWidth: 2.4,
+  streetWidth: 1.7,
+  alleyWidth: 1.0,
   streetDensity: 0.55,
   alleyDensity: 0.35,
 
@@ -336,6 +354,7 @@ export const DEFAULT_CONFIG: CityConfig = {
   buildingGap: 0.75,
   lShapeChance: 0.35,
   courtyardFences: true,
+  urbanizedPaving: false,
   enabledBuildings: { ...DEFAULT_ENABLED_BUILDINGS },
   landmarkCounts: { ...DEFAULT_LANDMARK_COUNTS },
 
@@ -438,6 +457,12 @@ export interface ShipyardSlot {
 }
 
 export interface DryDockSlot {
+  id?: string;
+  code?: string;
+  title?: string;
+  shipName?: string;
+  stage?: string;
+  districtId?: string;
   pos: Vec2;
   angle: number;
   length: number;
@@ -561,6 +586,8 @@ export interface CitadelData {
   id: string;
   isPrimary: boolean;
   shape: CitadelShape;
+  era?: Exclude<CitadelEra, 'mix'>;
+  hasWalls?: boolean;
   center: Vec2;
   wallOutline: Polygon;
   innerPoly: Polygon;
@@ -606,6 +633,7 @@ export interface District {
   code: string;
   name: string;
   type: DistrictType;
+  harborSubZone?: 'shipyard' | 'docks' | 'sailors';
   wealth: number;
   center: Vec2;
   color: string;
@@ -613,6 +641,7 @@ export interface District {
   description: string;
   blockIds: string[];
   buildingIds: string[];
+  zonePolys?: Polygon[];
 }
 
 export interface CityBlock {
@@ -724,6 +753,9 @@ export interface Building {
   roofColor?: string;
   churchRoofStyle?: ChurchRoofStyle;
   manorStyle?: ManorStyle;
+  castleEra?: Exclude<CitadelEra, 'mix'>;
+  isLighthouse?: boolean;
+  lighthouseBeamAngle?: number;
   rotundaCenter?: Vec2;
   rotundaRadius?: number;
   districtId: string;

@@ -1,6 +1,6 @@
 import { RNG } from '../core/rng';
-import { diffPolys, offsetPoly, pointInPoly, polyArea, polyBounds } from '../core/poly';
-import { add, angleOf, clamp, dist, norm, perp, scale, sub } from '../core/vec';
+import { diffPolys, isPavedGreenSliver, offsetPoly, pointInPoly, polyArea, polyBounds } from '../core/poly';
+import { add, angleOf, clamp, dist, dot, norm, perp, scale, sub } from '../core/vec';
 import type {
   BoardwalkSegment,
   Bridge,
@@ -1120,7 +1120,8 @@ function renderDepthFieldWater(
 function renderHarborPiers(
   ctx: CanvasRenderingContext2D,
   piers: Pier[],
-  shadowIntensity: number
+  shadowIntensity: number,
+  cobblePat: CanvasPattern | null = null
 ): void {
   for (const pier of piers) {
     const len = dist(pier.start, pier.end);
@@ -1138,22 +1139,38 @@ function renderHarborPiers(
     }
 
     if (pier.style === 'stone') {
-      ctx.fillStyle = '#b4ada0';
-      ctx.fillRect(-hl, -hw, len, pier.width);
-      ctx.strokeStyle = '#262420';
-      ctx.lineWidth = 0.12;
-      ctx.strokeRect(-hl, -hw, len, pier.width);
+      // Каменный пирс/мол Маяка вымощен ТОЙ ЖЕ ЕДИНОЙ МИРОВОЙ БРУСЧАТКОЙ (`cobblePat`) + каменный бордюр как у канала!
+      ctx.restore();
+      ctx.save();
+      if (pier.polygon.length >= 3) {
+        tracePoly(ctx, pier.polygon);
+        ctx.fillStyle = cobblePat ?? '#bfb6a5';
+        ctx.fill();
+      }
+      ctx.translate(c.x, c.y);
+      ctx.rotate(pier.angle);
 
-      ctx.strokeStyle = 'rgba(56, 50, 42, 0.36)';
-      ctx.lineWidth = 0.07;
-      for (let x = -hl + 0.9; x < hl; x += 0.95) {
+      // Боковые каменные парапеты-бордюры из тёсаных блоков
+      const coping = 0.48;
+      ctx.fillStyle = '#aba497';
+      ctx.strokeStyle = '#24201c';
+      ctx.lineWidth = 0.1;
+      ctx.fillRect(-hl, -hw, len, coping);
+      ctx.strokeRect(-hl, -hw, len, coping);
+      ctx.fillRect(-hl, hw - coping, len, coping);
+      ctx.strokeRect(-hl, hw - coping, len, coping);
+
+      // Расшивка каменных плит парапета
+      ctx.strokeStyle = 'rgba(42, 36, 30, 0.44)';
+      ctx.lineWidth = 0.075;
+      for (let x = -hl + 1.1; x < hl - 0.6; x += 1.25) {
         ctx.beginPath();
         ctx.moveTo(x, -hw);
+        ctx.lineTo(x, -hw + coping);
+        ctx.moveTo(x, hw - coping);
         ctx.lineTo(x, hw);
         ctx.stroke();
       }
-      ctx.fillStyle = 'rgba(224, 218, 204, 0.24)';
-      ctx.fillRect(-hl + 0.2, -hw + 0.2, len - 0.4, pier.width * 0.3);
     } else {
       ctx.fillStyle = '#8f653b';
       ctx.fillRect(-hl, -hw, len, pier.width);
@@ -1326,7 +1343,7 @@ function renderHarborDryDocks(
   for (const dd of dryDocks) {
     const hl = dd.length * 0.5;
     const hw = dd.width * 0.5;
-    const rim = 1.45;
+    const rim = dd.length >= 9.0 ? 1.8 : 1.45;
 
     ctx.save();
     ctx.translate(dd.pos.x, dd.pos.y);
@@ -1536,7 +1553,8 @@ function renderSeaDetails(
   W: number,
   H: number,
   textures: TexturePack,
-  shadowIntensity: number
+  shadowIntensity: number,
+  cobblePat: CanvasPattern | null = null
 ): void {
   const waveDir =
     sea.side === 'south'
@@ -1606,48 +1624,179 @@ function renderSeaDetails(
   ctx.setLineDash([]);
   ctx.restore();
 
-  // 2. Широкая каменная портовая набережная (чисто вырезаем расширенную воронку устья И чаши сухих доков!)
-  if (sea.quayPoly.length >= 3) {
+  // (Каменная платформа порта теперь бесшовно вплавлена в единый `pavedSurface` -> 0 швов и 100% единая брусчатка!
+  //  Верфи, настилы, длинные пирсы и корабли рендерятся поверх платформы в `renderHarborStructuresOverPaving`!)
+  void textures;
+  void shadowIntensity;
+  void cobblePat;
+}
+
+/**
+ * Рендерит портовые сооружения ПОВЕРХ единой каменной платформы и воды (v31):
+ * - Массивный каменный борт-парапет вдоль водной кромки причала;
+ * - Увеличенные сухие доки-верфи с деревянными помостами;
+ * - Ступенчатые причальные настилы со спусками;
+ * - Длинные глубоководные пирсы, мол Маяка и пришвартованные суда!
+ */
+function renderHarborStructuresOverPaving(
+  ctx: CanvasRenderingContext2D,
+  sea: SeaData,
+  river: CityData['river'],
+  shadowIntensity: number,
+  cobblePat: CanvasPattern | null = null
+): void {
+  // 1. Чистый каменный борт-парапет строго по ИСТИННОЙ сухой кромке каменной набережной (v45):
+  //    огибает и берег моря, и плавные стенки речного устья — 0 торчащих в воду обломков!
+  if (sea.quayPoly.length >= 3 && sea.coastLine.length >= 6) {
     const quayClips: Polygon[] = [
       ...(river
         ? river.waterPolys.map((wp) => {
-            const expanded = offsetPoly(wp, -0.35);
-            return expanded.length >= 3 ? expanded : wp;
+            const exp = offsetPoly(wp, -0.45);
+            return exp.length >= 3 ? exp : wp;
           })
         : []),
       ...(sea.dryDocks ?? []).map((dd) => dd.basinPoly),
     ];
-    const quayPieces = (
+    const quayDeckPieces = (
       quayClips.length > 0 ? diffPolys([sea.quayPoly], quayClips) : [sea.quayPoly]
-    ).filter((p) => p.length >= 3 && polyArea(p) >= 6.0);
+    ).filter((p) => p.length >= 3 && polyArea(p) >= 8.0);
 
-    for (const piece of quayPieces) {
-      if (piece.length < 3) continue;
+    const isWaterPt = (pt: Vec2): boolean => {
+      if (pointInPoly(pt, sea.waterPoly)) return true;
+      if (river && river.waterPolys.some((wp) => pointInPoly(pt, wp))) return true;
+      if ((sea.dryDocks ?? []).some((dd) => pointInPoly(pt, dd.basinPoly))) return true;
+      return false;
+    };
+
+    const seaOutDir: Vec2 =
+      sea.side === 'south'
+        ? { x: 0, y: 1 }
+        : sea.side === 'north'
+          ? { x: 0, y: -1 }
+          : sea.side === 'east'
+            ? { x: 1, y: 0 }
+            : { x: -1, y: 0 };
+
+    const copings: { a: Vec2; b: Vec2; inN: Vec2; outN: Vec2 }[] = [];
+    for (const piece of quayDeckPieces) {
+      const n = piece.length;
+      for (let i = 0; i < n; i++) {
+        const a = piece[i];
+        const b = piece[(i + 1) % n];
+        const segL = dist(a, b);
+        if (segL < 1.2) continue;
+        const dir = norm(sub(b, a));
+        // Positive winding in screen coords (Y down): perp(dir) points INWARD, -perp(dir) points OUTWARD
+        const inN = perp(dir);
+        const outN = scale(inN, -1);
+        const m = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+        // Строго морской причальный фронт (dot(outN, seaOutDir) > 0.86, вне речного устья),
+        // чтобы исключить косые каменные обрезки по бокам воронки реки (v49)!
+        const inRiverMouthBank =
+          river !== null &&
+          (river.waterPolys.some((wp) => pointInPoly(m, wp)) ||
+            river.bankPolys.some((bp) => pointInPoly(m, bp)));
+        if (
+          !inRiverMouthBank &&
+          dot(outN, seaOutDir) > 0.86 &&
+          isWaterPt(add(m, scale(outN, 0.65))) &&
+          !isWaterPt(add(m, scale(inN, 0.75)))
+        ) {
+          copings.push({
+            a: add(a, scale(inN, 0.42)),
+            b: add(b, scale(inN, 0.42)),
+            inN,
+            outN,
+          });
+        }
+      }
+    }
+
+    if (copings.length > 0) {
       ctx.save();
-      tracePoly(ctx, piece);
-      ctx.fillStyle = textures.floors.stone_tile ?? '#b8b1a3';
-      ctx.fill();
-      ctx.strokeStyle = '#2b2824';
-      ctx.lineWidth = 0.22;
+      ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
+
+      // Тень каменного борта на воду
+      if (shadowIntensity > 0.02) {
+        ctx.strokeStyle = `rgba(8, 22, 32, ${(0.34 * shadowIntensity).toFixed(3)})`;
+        ctx.lineWidth = 1.05;
+        ctx.beginPath();
+        for (const c of copings) {
+          const sa = add(c.a, scale(c.outN, 0.42));
+          const sb = add(c.b, scale(c.outN, 0.42));
+          ctx.moveTo(sa.x, sa.y);
+          ctx.lineTo(sb.x, sb.y);
+        }
+        ctx.stroke();
+      }
+
+      // Тёмная обводка + тёсаный каменный бордюр (0.84 кл. шириной, строго внутри края платформы!)
+      ctx.strokeStyle = '#2b2620';
+      ctx.lineWidth = 0.94;
+      ctx.beginPath();
+      for (const c of copings) {
+        ctx.moveTo(c.a.x, c.a.y);
+        ctx.lineTo(c.b.x, c.b.y);
+      }
       ctx.stroke();
 
-      ctx.clip();
-      ctx.strokeStyle = 'rgba(232, 226, 212, 0.4)';
-      ctx.lineWidth = 0.65;
+      ctx.strokeStyle = '#c4bdb0';
+      ctx.lineWidth = 0.76;
+      ctx.beginPath();
+      for (const c of copings) {
+        ctx.moveTo(c.a.x, c.a.y);
+        ctx.lineTo(c.b.x, c.b.y);
+      }
       ctx.stroke();
+
+      // Поперечная расшивка каменных плит + чугунные швартовые кнехты вдоль набережной
+      ctx.strokeStyle = 'rgba(40, 35, 28, 0.48)';
+      ctx.lineWidth = 0.08;
+      const bollards: Vec2[] = [];
+      for (const c of copings) {
+        const segL = dist(c.a, c.b);
+        const dir = norm(sub(c.b, c.a));
+        for (let d = 0.75; d < segL; d += 1.45) {
+          const p = add(c.a, scale(dir, d));
+          const p1 = add(p, scale(c.inN, 0.38));
+          const p2 = add(p, scale(c.outN, 0.38));
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.stroke();
+        }
+        if (segL >= 3.2) {
+          for (let d = 1.6; d <= segL - 1.4; d += 3.8) {
+            const bp = add(c.a, scale(dir, d));
+            if (!bollards.some((ex) => dist(ex, bp) < 2.8)) {
+              bollards.push(bp);
+            }
+          }
+        }
+      }
+
+      ctx.fillStyle = '#33302c';
+      ctx.strokeStyle = '#181614';
+      ctx.lineWidth = 0.05;
+      for (const bp of bollards) {
+        ctx.beginPath();
+        ctx.arc(bp.x, bp.y, 0.16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
       ctx.restore();
     }
   }
 
-  // 3. Углублённые П-образные сухие доки, ступенчатые деревянные причалы, пирсы и корабли!
+  // 2. Увеличенные сухие доки-верфи, настилы, длинные пирсы и корабли!
   if (sea.dryDocks && sea.dryDocks.length > 0) {
     renderHarborDryDocks(ctx, sea.dryDocks, shadowIntensity);
   }
   if (sea.boardwalks && sea.boardwalks.length > 0) {
     renderHarborBoardwalks(ctx, sea.boardwalks, shadowIntensity);
   }
-  renderHarborPiers(ctx, sea.piers, shadowIntensity);
+  renderHarborPiers(ctx, sea.piers, shadowIntensity, cobblePat);
   renderHarborShips(ctx, sea.ships, shadowIntensity);
 }
 
@@ -1659,7 +1808,8 @@ function renderSeaDetails(
 function renderUnifiedWaterSystem(
   ctx: CanvasRenderingContext2D,
   city: CityData,
-  textures: TexturePack
+  textures: TexturePack,
+  cobblePat: CanvasPattern | null = null
 ): void {
   const { moatPoly, unifiedWater, unifiedWaterBanks, river, sea, config } = city;
   const { moatType, seed, gridWidth: W, gridHeight: H, shadowIntensity } = config;
@@ -1768,34 +1918,56 @@ function renderUnifiedWaterSystem(
       const fadeLen = entersSea ? Math.min(8, Math.floor(landCL.length * 0.25)) : 0;
       const solidEnd = landCL.length - fadeLen;
 
-      // Глубокий фарватер переменной ширины (следует реальной ширине русла `br.widths[i]`!)
-      if (solidEnd >= 2) {
-        ctx.strokeStyle = 'rgba(14, 62, 92, 0.36)';
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        for (let i = 1; i < solidEnd; i++) {
-          const localW = br.widths[i] ?? avgW;
-          ctx.lineWidth = Math.max(1.2, localW * 0.44);
-          ctx.beginPath();
-          ctx.moveTo(landCL[i - 1].x, landCL[i - 1].y);
-          ctx.lineTo(landCL[i].x, landCL[i].y);
-          ctx.stroke();
+      // Глубокий фарватер переменной ширины единым гладким полигоном (v47 — 0 перекрывающихся кружочков!)
+      const traceVarRibbon = (pts: Vec2[], halfWidths: number[]) => {
+        if (pts.length < 2) return;
+        const left: Vec2[] = [];
+        const right: Vec2[] = [];
+        for (let i = 0; i < pts.length; i++) {
+          const prev = pts[Math.max(0, i - 1)];
+          const next = pts[Math.min(pts.length - 1, i + 1)];
+          const tang = norm(sub(next, prev));
+          const n = perp(tang);
+          const hw = halfWidths[i] ?? avgW * 0.22;
+          left.push(add(pts[i], scale(n, hw)));
+          right.push(add(pts[i], scale(n, -hw)));
         }
+        ctx.beginPath();
+        ctx.moveTo(left[0].x, left[0].y);
+        for (let i = 1; i < left.length; i++) ctx.lineTo(left[i].x, left[i].y);
+        for (let i = right.length - 1; i >= 0; i--) ctx.lineTo(right[i].x, right[i].y);
+        ctx.closePath();
+      };
+
+      if (solidEnd >= 2) {
+        const solidPts = landCL.slice(0, solidEnd);
+        const solidHW = solidPts.map((_, idx) => {
+          const tEnd = entersSea ? 1.0 : Math.sin(clamp((idx / Math.max(1, solidPts.length - 1)) * Math.PI, 0.08, Math.PI - 0.08));
+          const taper = entersSea ? 1.0 : 0.72 + 0.28 * tEnd;
+          return Math.max(0.6, (br.widths[idx] ?? avgW) * 0.22 * taper);
+        });
+        ctx.fillStyle = 'rgba(14, 62, 92, 0.34)';
+        traceVarRibbon(solidPts, solidHW);
+        ctx.fill();
       }
 
-      // Плавное затухание фарватера при входе в бухту
-      if (fadeLen > 0) {
-        ctx.lineCap = 'round';
-        for (let i = Math.max(1, solidEnd); i < landCL.length; i++) {
-          const t = 1 - (i - solidEnd + 1) / (fadeLen + 1);
-          const alpha = 0.42 * t * t;
-          if (alpha < 0.02) continue;
-          ctx.strokeStyle = `rgba(14, 62, 92, ${alpha.toFixed(3)})`;
-          ctx.lineWidth = avgW * 0.42 * (0.7 + 0.3 * t);
-          ctx.beginPath();
-          ctx.moveTo(landCL[i - 1].x, landCL[i - 1].y);
-          ctx.lineTo(landCL[i].x, landCL[i].y);
-          ctx.stroke();
+      // Плавное затухание фарватера при входе в бухту единым градиентом (без кружочков!)
+      if (fadeLen > 0 && solidEnd >= 1) {
+        const fadeStart = Math.max(0, solidEnd - 1);
+        const fadePts = landCL.slice(fadeStart);
+        if (fadePts.length >= 2) {
+          const fadeHW = fadePts.map((_, idx) => {
+            const t = 1 - idx / Math.max(1, fadePts.length - 1);
+            return Math.max(0.35, (br.widths[fadeStart + idx] ?? avgW) * 0.22 * (0.45 + 0.55 * t));
+          });
+          const p0 = fadePts[0];
+          const p1 = fadePts[fadePts.length - 1];
+          const fGrad = ctx.createLinearGradient(p0.x, p0.y, p1.x, p1.y);
+          fGrad.addColorStop(0.0, 'rgba(14, 62, 92, 0.34)');
+          fGrad.addColorStop(1.0, 'rgba(14, 62, 92, 0.0)');
+          ctx.fillStyle = fGrad;
+          traceVarRibbon(fadePts, fadeHW);
+          ctx.fill();
         }
       }
 
@@ -1870,7 +2042,7 @@ function renderUnifiedWaterSystem(
   // поэтому живая трава, песчаный берег и кромка воды на острове рисуются бесшовно и естественно!
 
   if (sea) {
-    renderSeaDetails(ctx, sea, river, W, H, textures, shadowIntensity);
+    renderSeaDetails(ctx, sea, river, W, H, textures, shadowIntensity, cobblePat);
   }
 }
 
@@ -2015,34 +2187,136 @@ function drawDirectionalRoadCobbles(
   }
 }
 
+/**
+ * КОНТРАСТНАЯ РАДИАЛЬНАЯ БРУСЧАТКА ПЛОЩАДЕЙ (v30):
+ * - Внутренний круг вокруг фонтана выложен благородным бордово-терракотовым камнем (порфир/красный песчаник)
+ *   со светлым каменным ободком, чтобы центр площади сразу выделялся!
+ * - Второй широкий концентрический круг — тёплая светло-каменная радиальная брусчатка;
+ * - Плавный переход к примыкающим дорогам!
+ */
 function drawPlazaAccent(ctx: CanvasRenderingContext2D, plaza: Plaza, detail: number): void {
-  if (detail < 0.2) return;
+  if (detail < 0.12) return;
+  const cx = plaza.center.x;
+  const cy = plaza.center.y;
+  const R = Math.max(2.6, plaza.radius * 0.92);
+  const r1 = R * 0.45; // внутренний бордовый круг вокруг фонтана
+  const r2 = R * 0.79; // второй широкий концентрический круг
+
   ctx.save();
-  const rOuter = Math.max(1.8, plaza.radius * 0.58);
-  const rInner = Math.max(1.0, plaza.radius * 0.3);
-
-  ctx.strokeStyle = plaza.isMainCivic ? 'rgba(98, 76, 48, 0.42)' : 'rgba(82, 74, 62, 0.34)';
-  ctx.lineWidth = plaza.isMainCivic ? 0.24 : 0.18;
   ctx.beginPath();
-  ctx.arc(plaza.center.x, plaza.center.y, rOuter, 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.clip();
 
-  ctx.strokeStyle = 'rgba(240, 232, 214, 0.32)';
-  ctx.lineWidth = 0.15;
+  // Базовый раствор для внешнего каменного круга (в тон уличной брусчатке)
+  ctx.fillStyle = '#857c6c';
+  ctx.fillRect(cx - R - 0.5, cy - R - 0.5, R * 2 + 1, R * 2 + 1);
+
+  // Тёмно-бордовый раствор внутри центрального круга
+  ctx.fillStyle = '#523032';
   ctx.beginPath();
-  ctx.arc(plaza.center.x, plaza.center.y, rInner, 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.arc(cx, cy, r1, 0, Math.PI * 2);
+  ctx.fill();
 
-  const rays = plaza.isMainCivic ? 12 : 8;
-  ctx.strokeStyle = 'rgba(82, 74, 62, 0.22)';
-  ctx.lineWidth = 0.1;
-  for (let i = 0; i < rays; i++) {
-    const a = (i / rays) * Math.PI * 2;
+  const drawRadialCobbleRing = (
+    innerR: number,
+    outerR: number,
+    stoneArcLen: number,
+    phaseOffset: number,
+    baseRGB: [number, number, number]
+  ) => {
+    const midR = (innerR + outerR) * 0.5;
+    const count = Math.max(8, Math.round((2 * Math.PI * midR) / stoneArcLen));
+    const stepA = (Math.PI * 2) / count;
+    const gapA = Math.min(stepA * 0.14, 0.052 / Math.max(0.5, midR));
+    const rIn = innerR + 0.03;
+    const rOut = outerR - 0.03;
+    if (rOut <= rIn) return;
+
+    for (let i = 0; i < count; i++) {
+      const a0 = phaseOffset + i * stepA + gapA;
+      const a1 = phaseOffset + (i + 1) * stepA - gapA;
+      if (a1 <= a0) continue;
+
+      const h = ((i * 73 + Math.round(innerR * 41) + Math.round(cx * 17)) % 25) - 12;
+      const rC = clamp(Math.round(baseRGB[0] + h), 68, 236);
+      const gC = clamp(Math.round(baseRGB[1] + Math.round(h * 0.8)), 42, 228);
+      const bC = clamp(Math.round(baseRGB[2] + Math.round(h * 0.75)), 42, 212);
+
+      ctx.fillStyle = `rgb(${rC},${gC},${bC})`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rOut, a0, a1);
+      ctx.arc(cx, cy, rIn, a1, a0, true);
+      ctx.closePath();
+      ctx.fill();
+
+      if (detail > 0.4) {
+        ctx.strokeStyle = 'rgba(42, 28, 24, 0.28)';
+        ctx.lineWidth = 0.03;
+        ctx.stroke();
+      }
+    }
+  };
+
+  // --- 1. ВНУТРЕННИЙ БОРДОВЫЙ КРУГ (благородный красный/бордовый порфир вокруг фонтана!) ---
+  const innerCourses = Math.max(3, Math.round((r1 - 0.35) / 0.38));
+  const innerDr = (r1 - 0.32) / innerCourses;
+  for (let c = 0; c < innerCourses; c++) {
+    const tone: [number, number, number] =
+      c % 2 === 0 ? [136, 72, 74] : [122, 64, 68];
+    drawRadialCobbleRing(
+      0.32 + c * innerDr,
+      0.32 + (c + 1) * innerDr,
+      0.44,
+      (c % 2) * 0.19,
+      tone
+    );
+  }
+
+  // Светлый контрастный каменный ободок вокруг бордового круга
+  const borderW = 0.26;
+  drawRadialCobbleRing(r1 - borderW * 0.5, r1 + borderW * 0.5, 0.52, 0.08, [222, 214, 198]);
+
+  // --- 2. ВТОРОЙ КОНЦЕНТРИЧЕСКИЙ КРУГ (светлая радиальная брусчатка) ---
+  const ring2Start = r1 + borderW * 0.5 + 0.04;
+  const ring2End = r2 - borderW * 0.5 - 0.04;
+  const midCourses = Math.max(3, Math.round((ring2End - ring2Start) / 0.37));
+  const midDr = (ring2End - ring2Start) / midCourses;
+  for (let c = 0; c < midCourses; c++) {
+    drawRadialCobbleRing(
+      ring2Start + c * midDr,
+      ring2Start + (c + 1) * midDr,
+      0.43,
+      (c % 2) * 0.14,
+      [204, 196, 180]
+    );
+  }
+
+  // Тонкий декоративный бордово-каменный кант по границе 2-го круга
+  drawRadialCobbleRing(r2 - 0.12, r2 + 0.12, 0.52, 0.12, [148, 86, 84]);
+
+  // --- 3. ВНЕШНЕЕ ПЕРЕХОДНОЕ КОЛЬЦО К УЛИЦАМ ---
+  const outerStart = r2 + 0.15;
+  const outerCourses = Math.max(2, Math.round((R - outerStart) / 0.38));
+  const outerDr = (R - outerStart) / outerCourses;
+  for (let c = 0; c < outerCourses; c++) {
+    drawRadialCobbleRing(
+      outerStart + c * outerDr,
+      outerStart + (c + 1) * outerDr,
+      0.44,
+      (c % 2) * 0.11,
+      [198, 190, 174]
+    );
+  }
+
+  // Чёткие концентрические каменные швы
+  ctx.strokeStyle = 'rgba(48, 36, 32, 0.45)';
+  ctx.lineWidth = 0.065;
+  for (const rr of [r1 - borderW * 0.5, r1 + borderW * 0.5, r2 - 0.12, r2 + 0.12, R - 0.04]) {
     ctx.beginPath();
-    ctx.moveTo(plaza.center.x + Math.cos(a) * rInner, plaza.center.y + Math.sin(a) * rInner);
-    ctx.lineTo(plaza.center.x + Math.cos(a) * rOuter, plaza.center.y + Math.sin(a) * rOuter);
+    ctx.arc(cx, cy, rr, 0, Math.PI * 2);
     ctx.stroke();
   }
+
   ctx.restore();
 }
 
@@ -2051,7 +2325,8 @@ function drawCourtyardDetails(ctx: CanvasRenderingContext2D, blocks: CityBlock[]
     if (blk.paths.length > 0) {
       ctx.save();
       ctx.strokeStyle = 'rgba(154, 142, 118, 0.68)';
-      ctx.lineWidth = 1.05;
+      ctx.strokeStyle = 'rgba(98, 86, 62, 0.34)';
+      ctx.lineWidth = 0.92;
       ctx.lineCap = 'round';
       ctx.beginPath();
       for (const [a, b] of blk.paths) {
@@ -2060,38 +2335,87 @@ function drawCourtyardDetails(ctx: CanvasRenderingContext2D, blocks: CityBlock[]
       }
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(186, 174, 148, 0.55)';
-      ctx.lineWidth = 0.58;
+      ctx.strokeStyle = 'rgba(188, 172, 138, 0.64)';
+      ctx.lineWidth = 0.56;
       ctx.stroke();
       ctx.restore();
     }
 
     for (const bed of blk.gardenBeds) {
-      if (bed.length < 3) continue;
+      if (bed.length < 4) continue;
       ctx.save();
-      tracePoly(ctx, bed);
-      ctx.fillStyle = '#5c4b37';
-      ctx.fill();
-      ctx.strokeStyle = '#3f3224';
-      ctx.lineWidth = 0.08;
-      ctx.stroke();
 
+      // 1. Мягкая тень высокой грядки на траву
+      ctx.save();
+      ctx.translate(0.12, 0.14);
+      tracePoly(ctx, bed);
+      ctx.fillStyle = 'rgba(18, 28, 12, 0.28)';
+      ctx.fill();
+      ctx.restore();
+
+      // 2. Тёмная вспаханная почва внутри
+      tracePoly(ctx, bed);
+      ctx.fillStyle = '#5a4733';
+      ctx.fill();
+
+      // 3. Ровные борозды и зелёные ряды посадок строго внутри деревянной рамки
+      ctx.save();
       ctx.clip();
       const [p0, p1, , p3] = bed;
       const dir = sub(p1, p0);
       const down = sub(p3, p0);
-      for (let r = 0.2; r <= 0.86; r += 0.24) {
-        const s = add(p0, scale(down, r));
-        const e = add(s, dir);
-        ctx.strokeStyle = '#4e8538';
-        ctx.lineWidth = 0.17;
-        ctx.setLineDash([0.24, 0.13]);
+      const dLen = Math.hypot(dir.x, dir.y);
+      const hLen = Math.hypot(down.x, down.y);
+      const insetU = dLen > 0.4 ? 0.2 / dLen : 0.08;
+      const insetV = hLen > 0.4 ? 0.22 / hLen : 0.12;
+      const rowSteps = Math.max(3, Math.round(hLen / 0.44));
+      for (let i = 0; i < rowSteps; i++) {
+        const frac = insetV + ((1 - insetV * 2) * (i + 0.5)) / rowSteps;
+        const s = add(add(p0, scale(down, frac)), scale(dir, insetU));
+        const e = add(add(p0, scale(down, frac)), scale(dir, 1 - insetU));
+
+        // Тёмная борозда почвы
+        ctx.strokeStyle = 'rgba(42, 30, 18, 0.55)';
+        ctx.lineWidth = 0.24;
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(e.x, e.y);
+        ctx.stroke();
+
+        // Разнообразные грядки: сочная зелень капусты/салата и тёплые корнеплоды (v49)
+        ctx.strokeStyle = i % 3 === 0 ? '#4d8c36' : i % 3 === 1 ? '#64a143' : '#c77a32';
+        ctx.lineWidth = 0.19;
+        ctx.setLineDash([0.24, 0.14]);
         ctx.beginPath();
         ctx.moveTo(s.x, s.y);
         ctx.lineTo(e.x, e.y);
         ctx.stroke();
       }
       ctx.setLineDash([]);
+      ctx.restore();
+
+      // 4. ЧЁТКИЕ ДЕРЕВЯННЫЕ ГРАНИ-БОРТИКИ (высокая рама грядки) + 4 угловых колышка!
+      tracePoly(ctx, bed);
+      ctx.strokeStyle = '#2c1c0f';
+      ctx.lineWidth = 0.26;
+      ctx.lineJoin = 'miter';
+      ctx.stroke();
+
+      ctx.strokeStyle = '#825a34';
+      ctx.lineWidth = 0.15;
+      ctx.stroke();
+
+      // 4 угловых столбика-колышка по граням огорода
+      ctx.fillStyle = '#5c3c1e';
+      ctx.strokeStyle = '#24160b';
+      ctx.lineWidth = 0.06;
+      for (const corner of bed) {
+        ctx.beginPath();
+        ctx.arc(corner.x, corner.y, 0.16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
       ctx.restore();
     }
 
@@ -2121,27 +2445,66 @@ function drawCourtyardDetails(ctx: CanvasRenderingContext2D, blocks: CityBlock[]
 
 function renderCitadelCourtyard(
   ctx: CanvasRenderingContext2D,
-  citadel: CitadelData
+  citadel: CitadelData,
+  cobblePat: CanvasPattern | null = null
 ): void {
   if (citadel.innerPoly.length < 3) return;
+  const isUnwalled = citadel.hasWalls === false;
+  const isGardenPalace = isUnwalled && (citadel.era === 'late_medieval' || citadel.era === 'gothic');
+
   ctx.save();
   tracePoly(ctx, citadel.innerPoly);
-  ctx.fillStyle = '#b9ad8c';
-  ctx.fill();
-  ctx.clip();
-  const b = polyBounds(citadel.innerPoly);
-  ctx.strokeStyle = 'rgba(136, 118, 84, 0.28)';
-  ctx.lineWidth = 0.65;
-  ctx.beginPath();
-  ctx.moveTo(citadel.gate.pos.x, citadel.gate.pos.y);
-  ctx.lineTo(citadel.center.x, citadel.center.y);
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(104, 96, 74, 0.18)';
-  ctx.lineWidth = 0.08;
-  for (let y = b.minY; y < b.maxY; y += 2.0) {
+
+  if (isGardenPalace) {
+    // Открытый замок-шато / готический дворец БЕЗ крепостных стен:
+    // парадный партерный сад с каменными дорожками и декоративным бордюром!
+    ctx.fillStyle = '#6c8f4b';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(64, 58, 48, 0.52)';
+    ctx.lineWidth = 0.35;
+    ctx.stroke();
+
+    ctx.clip();
+    // Каменный мощёный курдонёр-подъезд от входа к парадному фасаду дворца
+    ctx.strokeStyle = cobblePat ?? '#c2b9a7';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(b.minX, y);
-    ctx.lineTo(b.maxX, y);
+    ctx.moveTo(citadel.gate.pos.x, citadel.gate.pos.y);
+    ctx.lineTo(citadel.center.x, citadel.center.y);
+    ctx.stroke();
+
+    // Центральный фонтан / каменная клумба курдонёра
+    const fPt = {
+      x: citadel.gate.pos.x * 0.45 + citadel.center.x * 0.55,
+      y: citadel.gate.pos.y * 0.45 + citadel.center.y * 0.55,
+    };
+    ctx.fillStyle = '#b4ada0';
+    ctx.strokeStyle = '#332f29';
+    ctx.lineWidth = 0.14;
+    ctx.beginPath();
+    ctx.arc(fPt.x, fPt.y, 1.35, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#3b9eb4';
+    ctx.beginPath();
+    ctx.arc(fPt.x, fPt.y, 0.92, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // Укреплённый двор замка: та же единая каменная брусчатка (без тёмной рамки для открытых замков —
+    // террасы открытых замков уже бесшовно влиты в единый `pavedSurface` с улицами!)
+    if (isUnwalled) {
+      ctx.restore();
+      return;
+    }
+    ctx.fillStyle = cobblePat ?? '#b8b0a0';
+    ctx.fill();
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(72, 64, 52, 0.16)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(citadel.gate.pos.x, citadel.gate.pos.y);
+    ctx.lineTo(citadel.center.x, citadel.center.y);
     ctx.stroke();
   }
   ctx.restore();
@@ -2157,11 +2520,90 @@ function renderCitadelCourtyard(
  * Трассирует замкнутый полигон со СГЛАЖЕННЫМИ (скруглёнными) углами (fillet-радиус):
  * превращает все резкие 90° и острые углы перекрёстков в плавные живые закругления, как на реальных улицах!
  */
+/**
+ * Деликатно убирает ТОЛЬКО игольчатые микро-зубцы (< 63°, плечо < 1.15 кл.) на изгибах набережных (v41),
+ * НИКОГДА не срезая 90°-прямоугольные дорожки ко входам домов!
+ */
+function isDegeneratePavedIsland(poly: Polygon): boolean {
+  const area = polyArea(poly);
+  if (area < 5.0) return true;
+  let perim = 0;
+  for (let i = 0; i < poly.length; i++) {
+    perim += dist(poly[i], poly[(i + 1) % poly.length]);
+  }
+  if (perim < 1e-4) return true;
+  // Отбрасываем тонкие иглы-обрезки брусчатки (width < 1.15 кл.), дающие тёмные полосы на мостовой (v48)
+  return (4 * area) / perim < 1.15;
+}
+
+function cleanContourForFillet(poly: Polygon, doorTips: Vec2[] = []): Polygon {
+  if (poly.length < 4) return poly;
+  const origArea = polyArea(poly);
+  if (origArea < 0.5) return poly;
+
+  // 1. Безопасная последовательная очистка близких дублей (>= 0.24 кл.)
+  let pts: Polygon = [];
+  for (let i = 0; i < poly.length; i++) {
+    const p = poly[i];
+    if (pts.length === 0 || dist(pts[pts.length - 1], p) >= 0.24) {
+      pts.push(p);
+    }
+  }
+  while (pts.length > 3 && dist(pts[0], pts[pts.length - 1]) < 0.24) {
+    pts.pop();
+  }
+  if (pts.length < 4) return poly;
+
+  // 2. Удаляем ТОЛЬКО настоящие игольчатые V-шипки (угол < 49°, cosA > 0.66) —
+  //    НИКОГДА не трогаем плавные дуги дорог (cosA ≈ -1) и 90°-углы,
+  //    с жёсткой защитой площади (>= 86% от исходной, чтобы НИ ОДИН зелёный квартал не исчез! — v54)
+  for (let pass = 0; pass < 3 && pts.length >= 4; pass++) {
+    let changed = false;
+    const n = pts.length;
+    const nextPts: Polygon = [];
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n];
+      const curr = pts[i];
+      const next = pts[(i + 1) % n];
+      const d1 = dist(prev, curr);
+      const d2 = dist(curr, next);
+      if (d1 < 1e-4 || d2 < 1e-4) {
+        changed = true;
+        continue;
+      }
+      const u1 = norm(sub(prev, curr));
+      const u2 = norm(sub(next, curr));
+      const cosA = u1.x * u2.x + u1.y * u2.y;
+      if (cosA > 0.66 && Math.min(d1, d2) < 2.2) {
+        changed = true;
+        continue;
+      }
+      nextPts.push(curr);
+    }
+    if (nextPts.length < 3 || polyArea(nextPts) < origArea * 0.86) break;
+    pts = nextPts;
+    if (!changed) break;
+  }
+
+  void doorTips;
+  return pts;
+}
+
+/**
+ * Определяет, является ли зелёный островок (дыра в брусчатке) слишком мелким или узким
+ * треугольным обрезком, куда не влезет ни дом, ни нормальный двор — такие щели автоматически замащиваются!
+ */
+function isUnusableGreenSliver(poly: Polygon, urbanizedPaving: boolean): boolean {
+  return isPavedGreenSliver(poly, urbanizedPaving);
+}
+
 function traceRoundedPolySubpath(
   ctx: CanvasRenderingContext2D,
-  poly: Polygon,
-  filletR = 1.15
+  rawPoly: Polygon,
+  filletR = 1.25,
+  doorTips: Vec2[] = []
 ): void {
+  const poly = cleanContourForFillet(rawPoly, doorTips);
   const n = poly.length;
   if (n < 3) return;
 
@@ -2175,7 +2617,7 @@ function traceRoundedPolySubpath(
     const d2 = dist(curr, next);
     if (d1 < 1e-4 || d2 < 1e-4) continue;
 
-    const r = Math.min(filletR, d1 * 0.42, d2 * 0.42);
+    const r = Math.min(filletR, d1 * 0.34, d2 * 0.34);
     const u1 = scale(norm(sub(prev, curr)), r);
     const u2 = scale(norm(sub(next, curr)), r);
     const pIn = add(curr, u1);
@@ -2207,25 +2649,44 @@ function renderSeamlessPavedNetwork(
   const alleys = city.alleyPaving ?? [];
   const paved = city.pavedSurface ?? [];
 
+  // Собираем координаты входов зданий, чтобы сглаживание контуров не срезало дорожки к дверям!
+  const doorTips: Vec2[] = [];
+  for (const b of city.buildings) {
+    const fl = b.floors[0];
+    if (!fl) continue;
+    for (const d of fl.doors) {
+      if (d.isEntrance) {
+        doorTips.push({ x: (d.a.x + d.b.x) * 0.5, y: (d.a.y + d.b.y) * 0.5 });
+      }
+    }
+  }
+
   const traceAlleysPath = () => {
     ctx.beginPath();
     for (const pwh of alleys) {
-      traceRoundedPolySubpath(ctx, pwh.outer, 0.85);
+      if (isDegeneratePavedIsland(pwh.outer)) continue;
+      traceRoundedPolySubpath(ctx, pwh.outer, 0.85, doorTips);
       for (const h of pwh.holes) {
-        if (polyArea(h) >= 4.5) traceRoundedPolySubpath(ctx, h, 0.95);
+        if (polyArea(h) >= 4.5) traceRoundedPolySubpath(ctx, h, 0.95, doorTips);
       }
     }
   };
 
-  // Единый скруглённый контур ВСЕХ дорог и площадей (0 полукруглых «укусов» и 0 острых углов!)
+  // Единый скруглённый контур ВСЕХ дорог и площадей:
+  // мелкие обрезки, тонкие иглы и узкие треугольники травы автоматически замащиваются брусчаткой!
+  const isOrthoCity = city.config.layout === 'grid' || city.config.layout === 'linear';
+  // Чёткое архитектурное скругление перекрёстков (v55 — без раздутых «кругов» и мыльных углов!)
+  const outerFilletR = isOrthoCity ? 0.34 : 0.52;
+  const holeFilletR = isOrthoCity ? 0.40 : 0.58;
+
   const traceUnifiedPavedPath = () => {
     ctx.beginPath();
     for (const pwh of paved) {
-      traceRoundedPolySubpath(ctx, pwh.outer, 1.05);
+      if (isDegeneratePavedIsland(pwh.outer)) continue;
+      traceRoundedPolySubpath(ctx, pwh.outer, outerFilletR, doorTips);
       for (const h of pwh.holes) {
-        // Микроскопические треугольные обрезки травы (< 5.2 кл.²) автоматически замащиваются!
-        if (polyArea(h) >= 5.2) {
-          traceRoundedPolySubpath(ctx, h, 1.25);
+        if (!isUnusableGreenSliver(h, Boolean(city.config.urbanizedPaving) && !city.config.streetsOnlyMode)) {
+          traceRoundedPolySubpath(ctx, h, holeFilletR, doorTips);
         }
       }
     }
@@ -2263,16 +2724,34 @@ function renderSeamlessPavedNetwork(
     ctx.stroke();
   }
 
-  // --- ПРОХОД 3: ОДНА ЕДИНАЯ ГАРМОНИЧНАЯ БРУСЧАТКА (заливка скруглённого полигона без кружочков-заплаток!) ---
+  // --- ПРОХОД 3: ОДНА ЕДИНАЯ ГАРМОНИЧНАЯ БРУСЧАТКА ---
+  // Заливаем каждый `pwh` (его outer + собственные holes) отдельно, чтобы два соседних полигона
+  // НИ ПРИ КАКИХ УСЛОВИЯХ не могли вырезать друг друга по правилу `evenodd` в зелёную траву!
   const fillStyle = unifiedPat ?? '#bfb6a5';
   ctx.fillStyle = fillStyle;
   if (alleys.length > 0) {
-    traceAlleysPath();
-    ctx.fill('evenodd');
+    for (const pwh of alleys) {
+      if (isDegeneratePavedIsland(pwh.outer)) continue;
+      ctx.beginPath();
+      traceRoundedPolySubpath(ctx, pwh.outer, 0.85, doorTips);
+      for (const h of pwh.holes) {
+        if (polyArea(h) >= 4.5) traceRoundedPolySubpath(ctx, h, 0.95, doorTips);
+      }
+      ctx.fill('evenodd');
+    }
   }
   if (paved.length > 0) {
-    traceUnifiedPavedPath();
-    ctx.fill('evenodd');
+    for (const pwh of paved) {
+      if (isDegeneratePavedIsland(pwh.outer)) continue;
+      ctx.beginPath();
+      traceRoundedPolySubpath(ctx, pwh.outer, outerFilletR, doorTips);
+      for (const h of pwh.holes) {
+        if (!isUnusableGreenSliver(h, Boolean(city.config.urbanizedPaving) && !city.config.streetsOnlyMode)) {
+          traceRoundedPolySubpath(ctx, h, holeFilletR, doorTips);
+        }
+      }
+      ctx.fill('evenodd');
+    }
   } else {
     // Fallback если pavedSurface пуст
     ctx.strokeStyle = fillStyle;
@@ -2380,16 +2859,17 @@ export function renderTerrain(
   // 6. Реальная 3D-светотень холмов и склонов + топографические изолинии!
   renderElevationRelief(ctx, city.heightMap, hillStrength, showContours, isVillage);
 
-  // 7. Плацы ВСЕХ цитаделей
+  // 7. Дворы и курдонёры ВСЕХ цитаделей (единая брусчатка или парадный сад для шато без стен!)
+  const unifiedRoadPat = createUnifiedCobblePattern(ctx, seed, city.config.cobbleDetail);
   for (const cit of city.citadels) {
-    renderCitadelCourtyard(ctx, cit);
+    renderCitadelCourtyard(ctx, cit, unifiedRoadPat);
   }
 
   // 8. Тропинки, огороды и заборы дворов
   drawCourtyardDetails(ctx, city.blocks);
 
   // 9. Единая многослойная водная система (живописное поле реки / море + гавань + водный ров)
-  renderUnifiedWaterSystem(ctx, city, textures);
+  renderUnifiedWaterSystem(ctx, city, textures, unifiedRoadPat);
 
   // 9.5. Скальные утёсы/террасы + каскадные водопады поверх скал и порогов!
   if (city.river?.cliffs && city.river.cliffs.length > 0) {
@@ -2399,9 +2879,13 @@ export function renderTerrain(
     renderWaterfalls(ctx, city.river.waterfalls);
   }
 
-  // 10. Единая бесшовная каменная сеть (проспекты + улицы + переулки + просёлки)
-  const unifiedRoadPat = createUnifiedCobblePattern(ctx, seed, city.config.cobbleDetail);
+  // 10. Единая бесшовная каменная сеть (проспекты + улицы + переулки + просёлки + огромная каменная платформа порта!)
   renderRoadsOverLandAndIslands(ctx, city, rng, unifiedRoadPat);
+
+  // 10.5. Портовые сооружения поверх единой каменной платформы и воды (верфи, настилы, длинные пирсы, корабли!)
+  if (city.sea) {
+    renderHarborStructuresOverPaving(ctx, city.sea, city.river, shadowIntensity, unifiedRoadPat);
+  }
 
   // 11. Мосты поверх воды (с той же брусчаткой, что и дороги — 100% единый вид!)
   renderBridges(ctx, city.moatBridges, shadowIntensity, unifiedRoadPat);

@@ -1,11 +1,12 @@
 import { pointInPoly, polyBounds } from '../core/poly';
 import { renderCityViewportHD } from '../render/renderer';
 import { tracePoly } from '../render/terrain';
-import type { Building, CityConfig, CityData, District, Vec2 } from '../types';
+import type { Building, CityConfig, CityData, District, DryDockSlot, Vec2 } from '../types';
 
 export interface SelectionInfo {
   district: District | null;
   building: Building | null;
+  dryDock?: DryDockSlot | null;
   worldPt: Vec2;
   screenX: number;
   screenY: number;
@@ -39,6 +40,7 @@ export class Viewport {
   // Выделение работает СТРОГО ПО КЛИКУ (а не мелькает при каждом движении мыши!)
   private selectedDistrictId: string | null = null;
   private selectedBuildingId: string | null = null;
+  private selectedDryDockId: string | null = null;
   private onSelectCb?: (info: SelectionInfo | null) => void;
 
   private buildingBoundsCache: {
@@ -104,6 +106,7 @@ export class Viewport {
     if (this.selectedDistrictId === null && this.selectedBuildingId === null) return;
     this.selectedDistrictId = null;
     this.selectedBuildingId = null;
+    this.selectedDryDockId = null;
     this.onSelectCb?.(null);
     this.draw();
   }
@@ -142,6 +145,7 @@ export class Viewport {
     });
     this.selectedDistrictId = null;
     this.selectedBuildingId = null;
+    this.selectedDryDockId = null;
     this.onSelectCb?.(null);
   }
 
@@ -164,29 +168,48 @@ export class Viewport {
     };
   }
 
-  private hitTest(pt: Vec2): { district: District | null; building: Building | null } {
+  private hitTest(pt: Vec2): {
+    district: District | null;
+    building: Building | null;
+    dryDock: DryDockSlot | null;
+  } {
     const city = this.city;
-    if (!city) return { district: null, building: null };
+    if (!city) return { district: null, building: null, dryDock: null };
 
     const { gridWidth: W, gridHeight: H } = this.config;
     if (pt.x < 0 || pt.y < 0 || pt.x > W || pt.y > H) {
-      return { district: null, building: null };
+      return { district: null, building: null, dryDock: null };
     }
 
+    // 1. Кликабельные верфи-стапели (`sea.dryDocks`)!
+    let hitDryDock: DryDockSlot | null = null;
+    if (city.sea && city.sea.dryDocks && city.sea.dryDocks.length > 0) {
+      for (const dd of city.sea.dryDocks) {
+        if (pointInPoly(pt, dd.basinPoly) || pointInPoly(pt, dd.wallPoly)) {
+          hitDryDock = dd;
+          break;
+        }
+      }
+    }
+
+    // 2. Здания (включая Большой Маяк и портовые склады/мастерские)
     let hitBuilding: Building | null = null;
-    for (let i = this.buildingBoundsCache.length - 1; i >= 0; i--) {
-      const item = this.buildingBoundsCache[i];
-      if (pt.x < item.minX || pt.x > item.maxX || pt.y < item.minY || pt.y > item.maxY) {
-        continue;
-      }
-      if (pointInPoly(pt, item.b.footprint)) {
-        hitBuilding = item.b;
-        break;
+    if (!hitDryDock) {
+      for (let i = this.buildingBoundsCache.length - 1; i >= 0; i--) {
+        const item = this.buildingBoundsCache[i];
+        if (pt.x < item.minX || pt.x > item.maxX || pt.y < item.minY || pt.y > item.maxY) {
+          continue;
+        }
+        if (pointInPoly(pt, item.b.footprint)) {
+          hitBuilding = item.b;
+          break;
+        }
       }
     }
 
-    let districtId: string | null = hitBuilding?.districtId ?? null;
+    let districtId: string | null = hitDryDock?.districtId ?? hitBuilding?.districtId ?? null;
 
+    // 3. Городские кварталы
     if (!districtId) {
       for (const blk of this.blockBoundsCache) {
         if (pt.x < blk.minX || pt.x > blk.maxX || pt.y < blk.minY || pt.y > blk.maxY) {
@@ -199,10 +222,13 @@ export class Viewport {
       }
     }
 
-    if (!districtId && city.sea && city.sea.harborZonePoly.length >= 3) {
-      if (pointInPoly(pt, city.sea.harborZonePoly)) {
-        const hd = city.districts.find((d) => d.type === 'harbor');
-        if (hd) districtId = hd.id;
+    // 4. Портовые подрайоны строго по их обрезанным `zonePolys` (0 перекрытия города!)
+    if (!districtId) {
+      for (const d of city.districts) {
+        if (d.type === 'harbor' && d.zonePolys && d.zonePolys.some((zp) => pointInPoly(pt, zp))) {
+          districtId = d.id;
+          break;
+        }
       }
     }
 
@@ -210,7 +236,7 @@ export class Viewport {
       ? city.districts.find((d) => d.id === districtId) ?? null
       : null;
 
-    return { district, building: hitBuilding };
+    return { district, building: hitBuilding, dryDock: hitDryDock };
   }
 
   /**
@@ -303,14 +329,16 @@ export class Viewport {
       if (sx < 0 || sy < 0 || sx > rect.width || sy > rect.height) return;
 
       const worldPt = this.screenToWorld(sx, sy);
-      const { district, building } = this.hitTest(worldPt);
+      const { district, building, dryDock } = this.hitTest(worldPt);
       const nextDistId = district?.id ?? null;
       const nextBldId = building?.id ?? null;
+      const nextDockId = dryDock?.id ?? null;
 
-      // Повторный клик по тому же зданию/району (или клик по пустому месту) -> скрывает выделение!
       if (
-        (!district && !building) ||
-        (nextDistId === this.selectedDistrictId && nextBldId === this.selectedBuildingId)
+        (!district && !building && !dryDock) ||
+        (nextDistId === this.selectedDistrictId &&
+          nextBldId === this.selectedBuildingId &&
+          nextDockId === this.selectedDryDockId)
       ) {
         this.clearSelection();
         return;
@@ -318,7 +346,8 @@ export class Viewport {
 
       this.selectedDistrictId = nextDistId;
       this.selectedBuildingId = nextBldId;
-      this.onSelectCb?.({ district, building, worldPt, screenX: sx, screenY: sy });
+      this.selectedDryDockId = nextDockId;
+      this.onSelectCb?.({ district, building, dryDock, worldPt, screenX: sx, screenY: sy });
       this.draw();
     });
 
@@ -345,7 +374,9 @@ export class Viewport {
 
   private drawSelectionHighlight(ctx: CanvasRenderingContext2D): void {
     const city = this.city;
-    if (!city || (!this.selectedDistrictId && !this.selectedBuildingId)) return;
+    if (!city || (!this.selectedDistrictId && !this.selectedBuildingId && !this.selectedDryDockId)) {
+      return;
+    }
 
     ctx.save();
     ctx.translate(this.offsetX, this.offsetY);
@@ -364,15 +395,18 @@ export class Viewport {
           ctx.stroke();
         }
 
-        if (d.type === 'harbor' && city.sea && city.sea.harborZonePoly.length >= 3) {
-          tracePoly(ctx, city.sea.harborZonePoly);
-          ctx.fillStyle = d.color;
-          ctx.fill();
-          ctx.strokeStyle = d.strokeColor;
-          ctx.lineWidth = Math.max(0.36, 2.0 / this.zoom);
-          ctx.setLineDash([1.1, 0.65]);
-          ctx.stroke();
-          ctx.setLineDash([]);
+        if (d.type === 'harbor' && d.zonePolys && d.zonePolys.length > 0) {
+          for (const zp of d.zonePolys) {
+            if (zp.length < 3) continue;
+            tracePoly(ctx, zp);
+            ctx.fillStyle = d.color;
+            ctx.fill();
+            ctx.strokeStyle = d.strokeColor;
+            ctx.lineWidth = Math.max(0.36, 2.0 / this.zoom);
+            ctx.setLineDash([1.1, 0.65]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
         }
       }
     }
@@ -386,6 +420,21 @@ export class Viewport {
         ctx.strokeStyle = '#ffe57a';
         ctx.lineWidth = Math.max(0.24, 2.2 / this.zoom);
         ctx.stroke();
+      }
+    }
+
+    if (this.selectedDryDockId && city.sea && city.sea.dryDocks) {
+      const dd = city.sea.dryDocks.find((x) => x.id === this.selectedDryDockId);
+      if (dd) {
+        for (const poly of [dd.wallPoly, dd.basinPoly]) {
+          if (poly.length < 3) continue;
+          tracePoly(ctx, poly);
+          ctx.fillStyle = 'rgba(255, 224, 128, 0.22)';
+          ctx.fill();
+          ctx.strokeStyle = '#ffd966';
+          ctx.lineWidth = Math.max(0.26, 2.2 / this.zoom);
+          ctx.stroke();
+        }
       }
     }
 

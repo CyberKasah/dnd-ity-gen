@@ -753,7 +753,86 @@ function drawPropLocal(
       break;
     }
 
-    case 'fountain':
+    case 'fountain': {
+      // Идеально симметричный концентрический каменный фонтан с чашей, рябью воды и струями (v30)!
+      ctx.beginPath();
+      ctx.arc(0, 0, hw, 0, Math.PI * 2);
+      ctx.fillStyle = '#a8a196';
+      ctx.fill();
+      ctx.strokeStyle = '#24221f';
+      ctx.lineWidth = 0.1;
+      ctx.stroke();
+
+      // Расшивка 8 каменных блоков бортика чаши
+      ctx.strokeStyle = 'rgba(42, 38, 34, 0.42)';
+      ctx.lineWidth = 0.055;
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * hw * 0.74, Math.sin(a) * hw * 0.74);
+        ctx.lineTo(Math.cos(a) * hw, Math.sin(a) * hw);
+        ctx.stroke();
+      }
+
+      // Внутренний светлый край бортика
+      ctx.beginPath();
+      ctx.arc(0, 0, hw * 0.75, 0, Math.PI * 2);
+      ctx.strokeStyle = '#d4cdc0';
+      ctx.lineWidth = 0.06;
+      ctx.stroke();
+
+      // Глубокая бирюзовая вода чаши (строго по центру 0, 0!)
+      const basinGrad = ctx.createRadialGradient(0, 0, hw * 0.18, 0, 0, hw * 0.73);
+      basinGrad.addColorStop(0.0, '#62c4d6');
+      basinGrad.addColorStop(0.6, '#3696b0');
+      basinGrad.addColorStop(1.0, '#216e8a');
+      ctx.beginPath();
+      ctx.arc(0, 0, hw * 0.73, 0, Math.PI * 2);
+      ctx.fillStyle = basinGrad;
+      ctx.fill();
+
+      // Ровные симметричные концентрические круги ряби на воде
+      ctx.strokeStyle = 'rgba(220, 249, 255, 0.56)';
+      ctx.lineWidth = 0.055;
+      ctx.beginPath();
+      ctx.arc(0, 0, hw * 0.54, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(220, 249, 255, 0.35)';
+      ctx.lineWidth = 0.04;
+      ctx.beginPath();
+      ctx.arc(0, 0, hw * 0.38, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 4 тонкие симметричные пенные струи от центрального пьедестала
+      ctx.strokeStyle = 'rgba(242, 253, 255, 0.75)';
+      ctx.lineWidth = 0.05;
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * hw * 0.22, Math.sin(a) * hw * 0.22);
+        ctx.lineTo(Math.cos(a) * hw * 0.52, Math.sin(a) * hw * 0.52);
+        ctx.stroke();
+      }
+
+      // Центральная двухъярусная каменная колонна-чаша строго в (0, 0)
+      ctx.beginPath();
+      ctx.arc(0, 0, hw * 0.27, 0, Math.PI * 2);
+      ctx.fillStyle = '#b8b2a6';
+      ctx.fill();
+      ctx.strokeStyle = '#302d28';
+      ctx.lineWidth = 0.07;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, hw * 0.13, 0, Math.PI * 2);
+      ctx.fillStyle = '#dcd5c8';
+      ctx.fill();
+      ctx.strokeStyle = '#383530';
+      ctx.lineWidth = 0.05;
+      ctx.stroke();
+      break;
+    }
+
     case 'well': {
       ctx.beginPath();
       ctx.arc(0, 0, hw, 0, Math.PI * 2);
@@ -765,23 +844,16 @@ function drawPropLocal(
 
       ctx.beginPath();
       ctx.arc(0, 0, hw * 0.72, 0, Math.PI * 2);
-      ctx.fillStyle = '#3b98b0';
+      ctx.fillStyle = '#368ea8';
       ctx.fill();
 
       ctx.beginPath();
-      ctx.arc(-hw * 0.14, -hw * 0.14, hw * 0.44, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(218, 248, 255, 0.55)';
-      ctx.lineWidth = 0.07;
+      ctx.arc(0, 0, hw * 0.45, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(218, 248, 255, 0.5)';
+      ctx.lineWidth = 0.06;
       ctx.stroke();
 
-      if (kind === 'fountain') {
-        ctx.beginPath();
-        ctx.arc(0, 0, hw * 0.26, 0, Math.PI * 2);
-        ctx.fillStyle = '#b8b2a6';
-        ctx.fill();
-        ctx.strokeStyle = '#383530';
-        ctx.lineWidth = 0.07;
-        ctx.stroke();
+      if (false) {
       } else {
         ctx.strokeStyle = '#5c3c20';
         ctx.lineWidth = 0.17;
@@ -1166,25 +1238,89 @@ function drawCastleBattlementRoof(ctx: CanvasRenderingContext2D, b: Building): v
   if (poly.length < 3) return;
   const bb = polyBounds(poly);
   const c = polyCentroid(poly);
+  const era = b.castleEra ?? 'medieval';
 
   ctx.save();
+
+  if (era === 'gothic' || era === 'late_medieval') {
+    // === ГОТИКА (тёмно-графитовый крутой шифер со шпилями) И ПОЗДНЕЕ СРЕДНЕВЕКОВЬЕ / ШАТО (синий мансардный сланец с золотым гребнем!) ===
+    const isChateau = era === 'late_medieval';
+    tracePoly(ctx, poly);
+    ctx.fillStyle = isChateau ? '#364b68' : '#2e3545';
+    ctx.fill();
+    ctx.strokeStyle = '#181a20';
+    ctx.lineWidth = 0.22;
+    ctx.stroke();
+
+    // Внутренняя ступень мансардной / готической скатной кровли
+    const ridge = offsetPoly(poly, isChateau ? 1.35 : 1.05);
+    if (ridge.length >= 3) {
+      tracePoly(ctx, ridge);
+      ctx.fillStyle = isChateau ? '#4a6485' : '#404a5e';
+      ctx.fill();
+      ctx.strokeStyle = isChateau ? '#c8a85e' : '#7b879c';
+      ctx.lineWidth = isChateau ? 0.16 : 0.12;
+      ctx.stroke();
+
+      // Коньковые ребра от каждого угла к верхнему гребню
+      ctx.strokeStyle = isChateau ? 'rgba(208, 178, 102, 0.55)' : 'rgba(148, 162, 184, 0.45)';
+      ctx.lineWidth = 0.11;
+      for (const pt of poly) {
+        ctx.beginPath();
+        ctx.moveTo(pt.x, pt.y);
+        ctx.lineTo(c.x, c.y);
+        ctx.stroke();
+      }
+    }
+
+    // Остроконечные конические башенки-шпили по углам
+    for (const pt of poly) {
+      ctx.fillStyle = isChateau ? '#3d5678' : '#262d3d';
+      ctx.strokeStyle = '#16181e';
+      ctx.lineWidth = 0.1;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, isChateau ? 0.95 : 0.85, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Шпиль / золотой навершие в центре каждой башенки
+      ctx.fillStyle = isChateau ? '#d9b862' : '#9ca7ba';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 0.22, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Центральный готический шпиль или шатровый фонарь
+    ctx.fillStyle = isChateau ? '#d9b862' : '#7f8da6';
+    ctx.strokeStyle = '#181a20';
+    ctx.lineWidth = 0.08;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, isChateau ? 0.55 : 0.68, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+    return;
+  }
+
+  // === РОМАНСКИЙ (тяжёлый массивный каменный донжон с квадратными контрфорсами) И КЛАССИЧЕСКИЙ СРЕДНЕВЕКОВЫЙ ===
+  const isRoman = era === 'romanesque';
+
   tracePoly(ctx, poly);
-  ctx.fillStyle = '#8b877e';
+  ctx.fillStyle = isRoman ? '#7d776c' : '#8b877e';
   ctx.fill();
   ctx.strokeStyle = '#1f1d1b';
-  ctx.lineWidth = 0.22;
+  ctx.lineWidth = isRoman ? 0.28 : 0.22;
   ctx.stroke();
 
-  // Внутренняя углублённая каменная боевая площадка
-  const deck = offsetPoly(poly, 0.92);
+  const deck = offsetPoly(poly, isRoman ? 1.15 : 0.92);
   if (deck.length >= 3) {
     ctx.save();
     tracePoly(ctx, deck);
-    ctx.fillStyle = '#a8a296';
+    ctx.fillStyle = isRoman ? '#9c9587' : '#a8a296';
     ctx.fill();
     ctx.clip();
 
-    // Плиты кровли
     ctx.strokeStyle = 'rgba(54, 50, 44, 0.34)';
     ctx.lineWidth = 0.07;
     for (let x = bb.minX; x <= bb.maxX; x += 1.25) {
@@ -1207,8 +1343,8 @@ function drawCastleBattlementRoof(ctx: CanvasRenderingContext2D, b: Building): v
     ctx.stroke();
   }
 
-  // Зубцы (мерлоны) по всему периметру крыши донжона
-  ctx.fillStyle = '#bab4a8';
+  // Зубцы-мерлоны по периметру донжона
+  ctx.fillStyle = isRoman ? '#aba496' : '#bab4a8';
   ctx.strokeStyle = '#242220';
   ctx.lineWidth = 0.07;
   for (const [e1, e2] of polyEdges(poly)) {
@@ -1217,7 +1353,7 @@ function drawCastleBattlementRoof(ctx: CanvasRenderingContext2D, b: Building): v
     const inward = perp(dir);
     const ang = angleOf(dir);
     for (let d = 1.0; d < segLen - 0.9; d += 1.45) {
-      const pt = add(add(e1, scale(dir, d)), scale(inward, 0.34));
+      const pt = add(add(e1, scale(dir, d)), scale(inward, 0.36));
       ctx.save();
       ctx.translate(pt.x, pt.y);
       ctx.rotate(ang);
@@ -1227,68 +1363,54 @@ function drawCastleBattlementRoof(ctx: CanvasRenderingContext2D, b: Building): v
     }
   }
 
-  // 4 угловые сторожевые турели с коническими шлемами или каменными площадками
+  // Угловые башенки донжона: квадратные мощные для романского стиля, круглые с синими шатрами для средневекового
   for (const pt of poly) {
     ctx.fillStyle = '#9c978d';
     ctx.strokeStyle = '#1f1d1b';
     ctx.lineWidth = 0.12;
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 1.05, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    if (isRoman) {
+      ctx.fillRect(pt.x - 1.15, pt.y - 1.15, 2.3, 2.3);
+      ctx.strokeRect(pt.x - 1.15, pt.y - 1.15, 2.3, 2.3);
+      ctx.fillStyle = '#b4ada0';
+      ctx.fillRect(pt.x - 0.72, pt.y - 0.72, 1.44, 1.44);
+      ctx.strokeRect(pt.x - 0.72, pt.y - 0.72, 1.44, 1.44);
+    } else {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 1.05, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-    ctx.fillStyle = '#485970';
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 0.68, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#d4b24c';
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 0.16, 0, Math.PI * 2);
-    ctx.fill();
+      ctx.fillStyle = '#485970';
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 0.68, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
   }
 
-  // Каменная будка выхода лестницы + геральдический флагшток со знаменем
-  ctx.fillStyle = '#757169';
-  ctx.strokeStyle = '#242220';
-  ctx.lineWidth = 0.09;
-  ctx.fillRect(c.x - 1.3, c.y - 1.0, 2.6, 2.0);
-  ctx.strokeRect(c.x - 1.3, c.y - 1.0, 2.6, 2.0);
+  // Люк лестницы и геральдическое знамя на крыше донжона
+  ctx.fillStyle = '#5c554c';
+  ctx.fillRect(c.x - 0.85, c.y - 0.85, 1.7, 1.7);
+  ctx.strokeRect(c.x - 0.85, c.y - 0.85, 1.7, 1.7);
 
-  // Решётка/люк
-  ctx.fillStyle = '#4f351c';
-  ctx.fillRect(c.x - 0.75, c.y - 0.55, 1.5, 1.1);
-  ctx.strokeRect(c.x - 0.75, c.y - 0.55, 1.5, 1.1);
-
-  // Развевающееся алое знамя замка
-  ctx.fillStyle = '#9c242c';
-  ctx.strokeStyle = '#381014';
-  ctx.lineWidth = 0.07;
+  ctx.strokeStyle = '#241b12';
+  ctx.lineWidth = 0.11;
   ctx.beginPath();
-  ctx.moveTo(c.x + 1.5, c.y - 0.2);
-  ctx.lineTo(c.x + 3.4, c.y - 0.75);
-  ctx.lineTo(c.x + 3.0, c.y - 0.1);
-  ctx.lineTo(c.x + 3.5, c.y + 0.45);
-  ctx.lineTo(c.x + 1.5, c.y + 0.25);
-  ctx.closePath();
-  ctx.fill();
+  ctx.moveTo(c.x, c.y);
+  ctx.lineTo(c.x + 2.2, c.y - 0.8);
   ctx.stroke();
 
-  ctx.fillStyle = '#e6c55c';
+  ctx.fillStyle = isRoman ? '#962828' : '#b83232';
   ctx.beginPath();
-  ctx.arc(c.x + 1.5, c.y, 0.18, 0, Math.PI * 2);
+  ctx.moveTo(c.x + 0.3, c.y - 0.1);
+  ctx.lineTo(c.x + 2.2, c.y - 0.8);
+  ctx.lineTo(c.x + 1.65, c.y + 0.45);
+  ctx.closePath();
   ctx.fill();
 
   ctx.restore();
 }
 
-/**
- * УНИКАЛЬНЫЕ КРЫШИ ХРАМОВ И СОБОРОВ (3 стиля — сразу отличаются с высоты!):
- * - `cruciform_dome`: крестообразная сланцевая кровля + большой золотой/медный купол с барабаном
- * - `basilica_spire`: крутая двухскатная готическая кровля + высокий восьмигранный шпиль и крест
- * - `chapel_belltower`: каменная кровля + выраженная квадратная шатровая колокольня сбоку
- */
 function drawChurchRoof(ctx: CanvasRenderingContext2D, b: Building): void {
   const poly = b.footprint;
   if (poly.length < 3) return;
@@ -1489,7 +1611,113 @@ function drawChurchRoof(ctx: CanvasRenderingContext2D, b: Building): void {
 }
 
 /** Скатна́я черепичная крыша обычных домов, таверн, особняков (с конической крышей ротонды, если есть!) */
+/**
+ * ВЕРХУШКА-КРЫША БОЛЬШОГО МАЯКА ГАВАНИ (v32):
+ * В режиме крыш показывает белёную башню с бордовой полосой, кованую галерею,
+ * сияющий золотой фонарный купол и мягкий световой луч, уходящий в море!
+ */
+function drawGrandLighthouseRoof(ctx: CanvasRenderingContext2D, b: Building): void {
+  const poly = b.footprint;
+  if (poly.length < 3) return;
+  const c = polyCentroid(poly);
+  const bb = polyBounds(poly);
+  const r = Math.max(bb.w, bb.h) * 0.48;
+  const beamAngle = b.lighthouseBeamAngle ?? Math.PI * 0.5;
+
+  ctx.save();
+  ctx.translate(c.x, c.y);
+
+  // 1. Светящийся луч Маяка в открытое море
+  ctx.save();
+  ctx.rotate(beamAngle + 0.16);
+  const beamLen = r * 5.6;
+  const beamGrad = ctx.createRadialGradient(0, 0, r * 0.3, 0, 0, beamLen);
+  beamGrad.addColorStop(0.0, 'rgba(255, 240, 168, 0.44)');
+  beamGrad.addColorStop(0.45, 'rgba(255, 224, 128, 0.18)');
+  beamGrad.addColorStop(1.0, 'rgba(255, 214, 108, 0.0)');
+  ctx.fillStyle = beamGrad;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.arc(0, 0, beamLen, -0.34, 0.34);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 2. Восьмиугольный каменный парапет-основание башни
+  ctx.save();
+  ctx.translate(-c.x, -c.y);
+  tracePoly(ctx, poly);
+  ctx.fillStyle = '#9c968b';
+  ctx.fill();
+  ctx.strokeStyle = '#1f1d1a';
+  ctx.lineWidth = 0.22;
+  ctx.stroke();
+  ctx.restore();
+
+  // 3. Белёная башня Маяка
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.88, 0, Math.PI * 2);
+  ctx.fillStyle = '#e8e1d2';
+  ctx.fill();
+  ctx.strokeStyle = '#26231e';
+  ctx.lineWidth = 0.16;
+  ctx.stroke();
+
+  // 4. Бордово-красное морское кольцо
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.69, 0, Math.PI * 2);
+  ctx.fillStyle = '#9e342d';
+  ctx.fill();
+  ctx.strokeStyle = '#2e1614';
+  ctx.lineWidth = 0.12;
+  ctx.stroke();
+
+  // 5. Кованая круговая смотровая галерея
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.52, 0, Math.PI * 2);
+  ctx.fillStyle = '#505660';
+  ctx.fill();
+  ctx.strokeStyle = '#1a1c20';
+  ctx.lineWidth = 0.12;
+  ctx.stroke();
+
+  ctx.strokeStyle = '#23262c';
+  ctx.lineWidth = 0.08;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * r * 0.32, Math.sin(a) * r * 0.32);
+    ctx.lineTo(Math.cos(a) * r * 0.52, Math.sin(a) * r * 0.52);
+    ctx.stroke();
+  }
+
+  // 6. Сияющий стеклянный фонарь маяка + медный шпиль
+  const glowGrad = ctx.createRadialGradient(0, 0, 0.1, 0, 0, r * 0.42);
+  glowGrad.addColorStop(0.0, '#fffce0');
+  glowGrad.addColorStop(0.45, '#ffd454');
+  glowGrad.addColorStop(0.85, '#e88b22');
+  glowGrad.addColorStop(1.0, '#784118');
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.34, 0, Math.PI * 2);
+  ctx.fillStyle = glowGrad;
+  ctx.fill();
+  ctx.strokeStyle = '#241e18';
+  ctx.lineWidth = 0.1;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.1, 0, Math.PI * 2);
+  ctx.fillStyle = '#384c46';
+  ctx.fill();
+
+  ctx.restore();
+}
+
 function drawShingledRoof(ctx: CanvasRenderingContext2D, b: Building, rng: RNG): void {
+  if (b.isLighthouse) {
+    drawGrandLighthouseRoof(ctx, b);
+    return;
+  }
   if (b.type === 'castle') {
     drawCastleBattlementRoof(ctx, b);
     return;
@@ -2251,8 +2479,8 @@ export function renderBuildingsAndProps(
 
     const isCastle = b.type === 'castle';
     const isTemple = b.type === 'temple';
-    const isMonument = isCastle || isTemple || b.type === 'townhall' || b.type === 'manor';
-    const outerWallT = isCastle ? 0.76 : isMonument ? 0.58 : 0.46;
+    const isMonument = isCastle || isTemple || b.type === 'townhall' || b.type === 'manor' || Boolean(b.isLighthouse);
+    const outerWallT = isCastle || b.isLighthouse ? 0.76 : isMonument ? 0.58 : 0.46;
     const innerWallT = isCastle ? 0.36 : 0.26;
 
     for (const seg of floor.innerWalls) {
@@ -2281,6 +2509,39 @@ export function renderBuildingsAndProps(
 
     drawDoorAndWindowOpenings(ctx, floor, outerWallT, isTemple);
     renderLandmarkAccents(ctx, b, shadow);
+
+    // Внутренняя центральная каменная винтовая лестница наверх в фонарную башню Большого Маяка!
+    if (b.isLighthouse) {
+      const lc = polyCentroid(b.footprint);
+      ctx.save();
+      ctx.translate(lc.x, lc.y);
+      const sr = 1.65;
+      ctx.fillStyle = '#a69f92';
+      ctx.strokeStyle = '#24201c';
+      ctx.lineWidth = 0.1;
+      ctx.beginPath();
+      ctx.arc(0, 0, sr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Ступени винтовой лестницы
+      ctx.strokeStyle = 'rgba(42, 36, 30, 0.65)';
+      ctx.lineWidth = 0.08;
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * 0.42, Math.sin(a) * 0.42);
+        ctx.lineTo(Math.cos(a) * sr, Math.sin(a) * sr);
+        ctx.stroke();
+      }
+      // Центральный опорный столб лестницы
+      ctx.fillStyle = '#756f64';
+      ctx.beginPath();
+      ctx.arc(0, 0, 0.44, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   for (const pr of city.streetProps) {
