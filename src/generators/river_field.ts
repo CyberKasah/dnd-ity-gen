@@ -1221,19 +1221,44 @@ export function generateNaturalRiver(
     }
   }
 
+  // Точный по-сегментный расчёт водных ворот строго по реальному пересечению каждой грани стены с водой (v56):
+  // решётка НИКОГДА не вылетает за угол стены и не рвёт соседнюю грань!
   const watergates: { pos: Vec2; angle: number; width: number }[] = [];
   if (config.hasWalls && config.wallType !== 'none' && wallOutline.length >= 3) {
-    for (const br of branches) {
-      for (const [wA, wB] of polyEdges(wallOutline)) {
-        for (let i = 0; i < br.centerline.length - 1; i++) {
-          const hit = segmentIntersection(br.centerline[i], br.centerline[i + 1], wA, wB);
-          if (hit) {
-            if (watergates.some((wg) => dist(wg.pos, hit) < 5.0)) continue;
-            watergates.push({
-              pos: hit,
-              angle: angleOf(sub(wB, wA)),
-              width: (br.widths[i] ?? baseWidth) + 1.1,
-            });
+    const activeWaterPolys = waterContours.length > 0 ? waterContours : branches.map((b) => b.waterPoly);
+    const isWallPtWet = (pt: Vec2): boolean =>
+      activeWaterPolys.some((wp) => wp.length >= 3 && pointInPoly(pt, wp));
+
+    for (const [wA, wB] of polyEdges(wallOutline)) {
+      const edgeLen = dist(wA, wB);
+      if (edgeLen < 1.2) continue;
+      const edgeAng = angleOf(sub(wB, wA));
+      const steps = Math.max(8, Math.ceil(edgeLen / 0.4));
+
+      let inWet = false;
+      let startU = 0;
+      for (let s = 0; s <= steps; s++) {
+        const u = s / steps;
+        const p = lerp(wA, wB, u);
+        const wet = isWallPtWet(p);
+        if (wet && !inWet) {
+          inWet = true;
+          startU = u;
+        } else if ((!wet || s === steps) && inWet) {
+          inWet = false;
+          const endU = wet ? 1.0 : u;
+          const p0 = lerp(wA, wB, startU);
+          const p1 = lerp(wA, wB, endU);
+          const span = dist(p0, p1);
+          if (span >= 1.2) {
+            const c: Vec2 = { x: (p0.x + p1.x) * 0.5, y: (p0.y + p1.y) * 0.5 };
+            if (!watergates.some((wg) => dist(wg.pos, c) < 2.2)) {
+              watergates.push({
+                pos: c,
+                angle: edgeAng,
+                width: Math.min(edgeLen + 0.35, span + 0.55),
+              });
+            }
           }
         }
       }

@@ -1,5 +1,5 @@
 import { offsetPoly, pointInPoly } from '../core/poly';
-import { add, angleOf, dist, lerp, norm, perp, pointToSegmentDist, scale, sub } from '../core/vec';
+import { add, angleOf, dist, dot, lerp, norm, perp, pointToSegmentDist, scale, sub } from '../core/vec';
 import type {
   Bastion,
   CityData,
@@ -158,16 +158,20 @@ function drawWallCircuit(
   thickness: number,
   isPalisade: boolean,
   gates: Gate[],
-  watergates: { pos: Vec2; width: number }[],
+  watergates: { pos: Vec2; angle?: number; width: number }[],
   textures: TexturePack,
   shadowIntensity: number
 ): void {
   if (outline.length < 3) return;
   const n = outline.length;
 
-  const gaps: { pos: Vec2; halfW: number }[] = [
+  const gaps: { pos: Vec2; halfW: number; dir?: Vec2 }[] = [
     ...gates.map((g) => ({ pos: g.pos, halfW: g.width * 0.5 })),
-    ...watergates.map((wg) => ({ pos: wg.pos, halfW: wg.width * 0.5 })),
+    ...watergates.map((wg) => ({
+      pos: wg.pos,
+      halfW: wg.width * 0.5,
+      dir: wg.angle !== undefined ? { x: Math.cos(wg.angle), y: Math.sin(wg.angle) } : undefined,
+    })),
   ];
 
   const segments: [Vec2, Vec2][] = [];
@@ -180,7 +184,9 @@ function drawWallCircuit(
 
     const cuts: [number, number][] = [];
     for (const gp of gaps) {
-      if (pointToSegmentDist(gp.pos, a, b) > thickness + 1.2) continue;
+      // Водные ворота режут ТОЛЬКО свою сонаправленную грань стены (0 разрывов на соседнем изломе угла! — v56)
+      if (gp.dir && Math.abs(dot(dir, gp.dir)) < 0.85) continue;
+      if (pointToSegmentDist(gp.pos, a, b) > thickness * 0.8 + 0.9) continue;
       const proj = (gp.pos.x - a.x) * dir.x + (gp.pos.y - a.y) * dir.y;
       const lo = Math.max(0, proj - gp.halfW);
       const hi = Math.min(len, proj + gp.halfW);
@@ -330,25 +336,66 @@ function drawWatergates(
   ctx: CanvasRenderingContext2D,
   watergates: { pos: Vec2; angle: number; width: number }[]
 ): void {
+  const endpoints: Vec2[] = [];
   for (const wg of watergates) {
+    const dir: Vec2 = { x: Math.cos(wg.angle), y: Math.sin(wg.angle) };
+    const halfSpan = wg.width * 0.5;
+    endpoints.push(add(wg.pos, scale(dir, -halfSpan)), add(wg.pos, scale(dir, halfSpan)));
+
     ctx.save();
     ctx.translate(wg.pos.x, wg.pos.y);
     ctx.rotate(wg.angle);
+
+    // Небольшой нахлёст (+0.35 кл. с каждой стороны), чтобы решётка входила в каменную стену БЕЗ щелей (v56)!
+    const drawW = wg.width + 0.7;
     ctx.fillStyle = '#7c766d';
     ctx.strokeStyle = '#1e1c18';
-    ctx.lineWidth = 0.12;
-    ctx.fillRect(-wg.width * 0.5, -0.75, wg.width, 1.5);
-    ctx.strokeRect(-wg.width * 0.5, -0.75, wg.width, 1.5);
+    ctx.lineWidth = 0.13;
+    ctx.fillRect(-drawW * 0.5, -0.82, drawW, 1.64);
+    ctx.strokeRect(-drawW * 0.5, -0.82, drawW, 1.64);
 
-    ctx.strokeStyle = '#292d33';
+    // Решётка-герса водных ворот
+    ctx.strokeStyle = '#262a30';
     ctx.lineWidth = 0.12;
-    for (let x = -wg.width * 0.42; x <= wg.width * 0.42; x += 0.7) {
+    for (let x = -wg.width * 0.44; x <= wg.width * 0.44; x += 0.72) {
       ctx.beginPath();
-      ctx.moveTo(x, -0.75);
-      ctx.lineTo(x, 0.75);
+      ctx.moveTo(x, -0.8);
+      ctx.lineTo(x, 0.8);
       ctx.stroke();
     }
+
+    // Каменные устои-быки по обоим краям водных ворот (маскируют стык со стеной!)
+    ctx.fillStyle = '#9d978c';
+    ctx.strokeStyle = '#1e1c18';
+    ctx.lineWidth = 0.13;
+    for (const sx of [-halfSpan - 0.15, halfSpan + 0.15]) {
+      ctx.fillRect(sx - 0.48, -1.08, 0.96, 2.16);
+      ctx.strokeRect(sx - 0.48, -1.08, 0.96, 2.16);
+    }
     ctx.restore();
+  }
+
+  // Если двое водных ворот встречаются на угловом изломе стены в воде — ставим связующий каменный бык-опору!
+  for (let i = 0; i < endpoints.length; i++) {
+    for (let j = i + 1; j < endpoints.length; j++) {
+      const d = dist(endpoints[i], endpoints[j]);
+      if (d > 0.05 && d < 2.6) {
+        const c = { x: (endpoints[i].x + endpoints[j].x) * 0.5, y: (endpoints[i].y + endpoints[j].y) * 0.5 };
+        ctx.save();
+        ctx.fillStyle = '#9d978c';
+        ctx.strokeStyle = '#1e1c18';
+        ctx.lineWidth = 0.14;
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 1.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#b6b0a4';
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 0.85, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
   }
 }
 

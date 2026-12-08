@@ -3088,12 +3088,13 @@ export function generateRoads(
   }
 
   // --- 8. ТОПОЛОГИЧЕСКАЯ ЧИСТКА ТУПИКОВЫХ ХВОСТОВ (0 ОБРУБКОВ У СТЕН И РЕКИ!) ---
-  const isProtectedEnd = (pt: Vec2): boolean => {
+  const isProtectedEnd = (pt: Vec2, isMainRoad: boolean): boolean => {
     if (pt.x <= 3.5 || pt.x >= W - 3.5 || pt.y <= 3.5 || pt.y >= H - 3.5) return true;
-    if (entries.some((e) => dist(pt, e.gate) < 5.5 || dist(pt, e.inner) < 4.5)) return true;
+    // Ворота защищают ТОЛЬКО главные тракты — обычная набережная рядом с башней ворот не должна оставлять тупик (v56)!
+    if (isMainRoad && entries.some((e) => dist(pt, e.gate) < 5.5 || dist(pt, e.inner) < 4.5)) return true;
     if (citadels.some((c) => dist(pt, c.gate.pos) < 5.5)) return true;
-    if (plazas.some((pl) => dist(pt, pl.center) < pl.radius + 2.4)) return true;
-    if (plannedCrossings.some((cr) => dist(pt, cr.bankA) < 3.5 || dist(pt, cr.bankB) < 3.5)) return true;
+    if (plazas.some((pl) => dist(pt, pl.center) < pl.radius + 2.2)) return true;
+    if (isMainRoad && plannedCrossings.some((cr) => dist(pt, cr.bankA) < 3.2 || dist(pt, cr.bankB) < 3.2)) return true;
     return false;
   };
 
@@ -3142,8 +3143,8 @@ export function generateRoads(
       }
       if (config.layout === 'chaotic' && r.tier === 'alley') continue;
 
-      const startProt = isProtectedEnd(r.points[0]);
-      const endProt = isProtectedEnd(r.points[r.points.length - 1]);
+      const startProt = isProtectedEnd(r.points[0], r.tier === 'main');
+      const endProt = isProtectedEnd(r.points[r.points.length - 1], r.tier === 'main');
       if (r.tier === 'main' && startProt && endProt) continue;
 
       const cl = cumLengths(r.points);
@@ -3999,11 +4000,11 @@ export function finalizeRoadsAfterCitadels(
   }
 
   // --- 5. ФИНАЛЬНАЯ ТОПОЛОГИЧЕСКАЯ ЗАЧИСТКА ВИСЯЧИХ ТУПИКОВЫХ ХВОСТОВ ПОСЛЕ ЗАМКОВ! ---
-  const isProtectedPostEnd = (pt: Vec2): boolean => {
+  const isProtectedPostEnd = (pt: Vec2, isMainRoad: boolean): boolean => {
     if (pt.x <= 4 || pt.x >= W - 4 || pt.y <= 4 || pt.y >= H - 4) return true;
-    if (plazas.some((pl) => dist(pt, pl.center) < pl.radius + 2.4)) return true;
+    if (plazas.some((pl) => dist(pt, pl.center) < pl.radius + 2.2)) return true;
     if (citadels.some((c) => dist(pt, c.gate.pos) < 5.0)) return true;
-    if (distToPolyEdges(pt, wallInnerPoly) < 1.0) return true;
+    if (isMainRoad && distToPolyEdges(pt, wallInnerPoly) < 1.5) return true;
     return false;
   };
 
@@ -4032,8 +4033,8 @@ export function finalizeRoadsAfterCitadels(
         continue;
       }
 
-      const startProt = isProtectedPostEnd(r.points[0]);
-      const endProt = isProtectedPostEnd(r.points[r.points.length - 1]);
+      const startProt = isProtectedPostEnd(r.points[0], r.tier === 'main');
+      const endProt = isProtectedPostEnd(r.points[r.points.length - 1], r.tier === 'main');
       const touchDists: number[] = [];
       if (startProt) touchDists.push(0);
       if (endProt) touchDists.push(totalLen);
@@ -4203,6 +4204,116 @@ export function finalizeRoadsAfterCitadels(
     }
     clippedRoads.length = 0;
     clippedRoads.push(...cleanPost);
+  }
+
+  // Повторная зачистка тупиковых обрубков ПОСЛЕ глобального фильтра параллельных дорог (v56):
+  // если фильтр удалил второстепенную улицу, набережная или переулок, упиравшиеся в неё,
+  // аккуратно подрезаются до ближайшего живого перекрёстка (0 обрывков у стен и в траве!)
+  for (let pass = 0; pass < 3; pass++) {
+    let changed = false;
+    const toDrop = new Set<number>();
+    for (let i = 0; i < clippedRoads.length; i++) {
+      const r = clippedRoads[i];
+      if (
+        r.tier === 'dirt' ||
+        r.id.startsWith('r_port_') ||
+        r.id.startsWith('r_cit_') ||
+        r.id.startsWith('r_culdesac_') ||
+        r.id.startsWith('r_isl_') ||
+        r.points.length < 2
+      ) {
+        continue;
+      }
+      if (config.layout === 'chaotic' && r.tier === 'alley') continue;
+
+      const cl: number[] = [0];
+      for (let k = 1; k < r.points.length; k++) cl.push(cl[k - 1] + dist(r.points[k - 1], r.points[k]));
+      const totalLen = cl[cl.length - 1];
+      if (totalLen < 2.2) {
+        toDrop.add(i);
+        changed = true;
+        continue;
+      }
+      const startProt = isProtectedPostEnd(r.points[0], r.tier === 'main');
+      const endProt = isProtectedPostEnd(r.points[r.points.length - 1], r.tier === 'main');
+      const touches: number[] = [];
+      if (startProt) touches.push(0);
+      if (endProt) touches.push(totalLen);
+      for (const pl of plazas) {
+        for (let k = 0; k < r.points.length; k++) {
+          if (dist(r.points[k], pl.center) <= pl.radius + 1.8) touches.push(cl[k]);
+        }
+      }
+      for (let j = 0; j < clippedRoads.length; j++) {
+        if (i === j || toDrop.has(j)) continue;
+        const other = clippedRoads[j];
+        if (other.tier === 'dirt' || other.points.length < 2) continue;
+        const endTol = Math.min(1.05, (r.width + other.width) * 0.24);
+        const midTol = 0.42;
+        for (let a = 0; a < r.points.length - 1; a++) {
+          const p1 = r.points[a];
+          const p2 = r.points[a + 1];
+          if (nearestOnPolyline(p1, other.points).dist <= (a === 0 ? endTol : midTol)) touches.push(cl[a]);
+          if (a === r.points.length - 2 && nearestOnPolyline(p2, other.points).dist <= endTol) touches.push(cl[a + 1]);
+          for (let b = 0; b < other.points.length - 1; b++) {
+            const hit = segmentIntersection(p1, p2, other.points[b], other.points[b + 1]);
+            if (hit) touches.push(cl[a] + dist(p1, hit));
+          }
+        }
+      }
+      if (touches.length < 2) {
+        if (r.tier !== 'main') {
+          toDrop.add(i);
+          changed = true;
+        }
+        continue;
+      }
+      const minD = Math.min(...touches);
+      const maxD = Math.max(...touches);
+      if (maxD - minD < 2.6) {
+        if (r.tier !== 'main') {
+          toDrop.add(i);
+          changed = true;
+        }
+        continue;
+      }
+      const trimS = !startProt && minD > 0.28;
+      const trimE = !endProt && totalLen - maxD > 0.28;
+      if (trimS || trimE) {
+        const lo = trimS ? minD : 0;
+        const hi = trimE ? maxD : totalLen;
+        const sampleAt = (d: number): Vec2 => {
+          for (let k = 1; k < cl.length; k++) {
+            if (cl[k] >= d) {
+              const sL = cl[k] - cl[k - 1];
+              const t = sL > 1e-6 ? (d - cl[k - 1]) / sL : 0;
+              return lerp(r.points[k - 1], r.points[k], t);
+            }
+          }
+          return r.points[r.points.length - 1];
+        };
+        const outPts: Vec2[] = [sampleAt(lo)];
+        for (let k = 1; k < r.points.length - 1; k++) {
+          if (cl[k] > lo + 0.25 && cl[k] < hi - 0.25) outPts.push(r.points[k]);
+        }
+        outPts.push(sampleAt(hi));
+        const resampled = resamplePolyline(outPts, 1.35);
+        if (resampled.length >= 2 && polylineLength(resampled) >= 2.6) {
+          r.points = resampled;
+          r.polygon = polylineToRibbon(resampled, r.width * 0.5);
+          changed = true;
+        } else if (r.tier !== 'main') {
+          toDrop.add(i);
+          changed = true;
+        }
+      }
+    }
+    if (toDrop.size > 0) {
+      const kept = clippedRoads.filter((_, idx) => !toDrop.has(idx));
+      clippedRoads.length = 0;
+      clippedRoads.push(...kept);
+    }
+    if (!changed) break;
   }
 
   const roadNodes: RoadNode[] = [];
