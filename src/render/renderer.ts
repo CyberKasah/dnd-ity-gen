@@ -1,75 +1,45 @@
-import { RNG } from '../core/rng';
 import { polyCentroid } from '../core/poly';
-import type { Building, CityData, FloorMaterial } from '../types';
+import type { Building, CityData } from '../types';
 import { renderBuildingsAndProps } from './buildings';
 import { renderTerrain, tracePoly } from './terrain';
-import type { TexturePack } from './textures';
+import { createTexturePack, preloadBuiltinTextures, type TexturePack } from './textures';
+import { renderAtmosphereAndWeather } from './atmosphere';
+import { renderSewersAndSecrets } from './sewers';
 import { renderCityWalls } from './walls';
 
-function buildLocalTexturePack(ctx: CanvasRenderingContext2D, seed: number): TexturePack {
-  const makeStoneWall = (): CanvasPattern | null => {
-    const size = 128;
-    const c = document.createElement('canvas');
-    c.width = size;
-    c.height = size;
-    const g = c.getContext('2d')!;
-    const rng = new RNG(seed ^ 0x998123);
+function buildLocalTexturePack(ctx: CanvasRenderingContext2D, city: CityData): TexturePack {
+  return createTexturePack(ctx, city.config);
+}
 
-    g.fillStyle = '#524f49';
-    g.fillRect(0, 0, size, size);
+/** Тонкая живописная световая глазурь, объединяющая землю, постройки и воду в единую иллюстрацию */
+function renderPainterlyAtmosphere(
+  ctx: CanvasRenderingContext2D,
+  city: CityData,
+  textures: TexturePack
+): void {
+  const { gridWidth: W, gridHeight: H } = city.config;
+  const pal = textures.biome;
+  ctx.save();
 
-    const rows = 8;
-    const rh = size / rows;
-    for (let r = 0; r < rows; r++) {
-      let x = (r % 2) * -10;
-      while (x < size) {
-        const bw = rng.range(16, 28);
-        const sh = rng.int(-15, 16);
-        g.fillStyle = `rgb(${138 + sh},${134 + sh},${126 + sh})`;
-        g.fillRect(x + 1, r * rh + 1, bw - 2, rh - 2);
-        x += bw;
-      }
-    }
-    const pat = ctx.createPattern(c, 'repeat');
-    if (pat) pat.setTransform(new DOMMatrix().scale(3.6 / size, 3.6 / size));
-    return pat;
-  };
+  // Направленная световая глазурь (тёплый NW -> прохладный SE)
+  const grad = ctx.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, pal.glazeTop);
+  grad.addColorStop(0.52, 'rgba(0, 0, 0, 0)');
+  grad.addColorStop(1, pal.glazeBottom);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
 
-  const makeSimpleFloor = (rgb: [number, number, number], sOff: number): CanvasPattern | null => {
-    const size = 96;
-    const c = document.createElement('canvas');
-    c.width = size;
-    c.height = size;
-    const g = c.getContext('2d')!;
-    const rng = new RNG(seed ^ sOff);
+  // Мягкая художественная виньетка по краям карты (собирает композицию воедино)
+  const cx = W * 0.5;
+  const cy = H * 0.5;
+  const maxR = Math.hypot(cx, cy);
+  const vig = ctx.createRadialGradient(cx, cy, maxR * 0.58, cx, cy, maxR * 1.05);
+  vig.addColorStop(0, 'rgba(16, 20, 32, 0)');
+  vig.addColorStop(1, 'rgba(14, 18, 30, 0.22)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, W, H);
 
-    g.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
-    g.fillRect(0, 0, size, size);
-
-    for (let i = 0; i < 40; i++) {
-      const sh = rng.int(-12, 12);
-      g.fillStyle = `rgba(${rgb[0] + sh},${rgb[1] + sh},${rgb[2] + sh},0.35)`;
-      g.fillRect(rng.range(0, size), rng.range(0, size), rng.range(8, 22), rng.range(6, 16));
-    }
-    const pat = ctx.createPattern(c, 'repeat');
-    if (pat) pat.setTransform(new DOMMatrix().scale(3.5 / size, 3.5 / size));
-    return pat;
-  };
-
-  const floors: Record<FloorMaterial, CanvasPattern | null> = {
-    wood_light: makeSimpleFloor([194, 144, 88], 0x101),
-    wood_dark: makeSimpleFloor([152, 104, 62], 0x202),
-    stone_tile: makeSimpleFloor([170, 165, 155], 0x303),
-    warm_tile: makeSimpleFloor([192, 172, 134], 0x404),
-    dirt: makeSimpleFloor([134, 114, 84], 0x505),
-  };
-
-  return {
-    grass: makeSimpleFloor([92, 125, 65], 0x606),
-    courtyard: makeSimpleFloor([118, 130, 88], 0x707),
-    stoneWall: makeStoneWall(),
-    floors,
-  } as TexturePack;
+  ctx.restore();
 }
 
 /**
@@ -106,20 +76,23 @@ export function renderDistrictsOverlay(
     ctx.restore();
   }
 
-  const harborDist = city.districts.find((d) => d.type === 'harbor');
-  if (harborDist && city.sea && city.sea.harborZonePoly.length >= 3) {
-    const isHot = selectedDistrictId === harborDist.id;
-    if (showAll || isHot) {
-      ctx.save();
-      tracePoly(ctx, city.sea.harborZonePoly);
-      ctx.fillStyle = harborDist.color;
-      ctx.globalAlpha = isHot ? 0.9 : 0.52;
+  // Подсветка портовых подрайонов строго по их обрезанным `zonePolys` (0 перекрытия городских районов!)
+  for (const d of city.districts) {
+    if (d.type !== 'harbor' || !d.zonePolys || d.zonePolys.length === 0) continue;
+    const isHot = selectedDistrictId === d.id;
+    if (!showAll && !isHot) continue;
+    ctx.save();
+    ctx.fillStyle = d.color;
+    ctx.globalAlpha = isHot ? 0.9 : 0.52;
+    ctx.strokeStyle = d.strokeColor;
+    ctx.lineWidth = isHot ? 0.55 : 0.3;
+    for (const zp of d.zonePolys) {
+      if (zp.length < 3) continue;
+      tracePoly(ctx, zp);
       ctx.fill();
-      ctx.strokeStyle = harborDist.strokeColor;
-      ctx.lineWidth = isHot ? 0.55 : 0.3;
       ctx.stroke();
-      ctx.restore();
     }
+    ctx.restore();
   }
 
   if (selectedBuilding) {
@@ -175,7 +148,7 @@ export function renderDistrictsOverlay(
     }
     const boxes: LabelBox[] = [];
     for (const d of city.districts) {
-      if (d.buildingIds.length === 0 && d.blockIds.length === 0) continue;
+      if (d.buildingIds.length === 0 && d.blockIds.length === 0 && (!d.zonePolys || d.zonePolys.length === 0)) continue;
       const title = `[${d.code}] ${d.name}`;
       const tw = ctx.measureText(title).width + 2.2;
       boxes.push({
@@ -266,7 +239,7 @@ export function renderCityToContext(
   pxPerCell: number,
   includeGrid = false
 ): void {
-  const textures = buildLocalTexturePack(ctx, city.config.seed);
+  const textures = buildLocalTexturePack(ctx, city);
 
   ctx.save();
   ctx.scale(pxPerCell, pxPerCell);
@@ -274,6 +247,9 @@ export function renderCityToContext(
   renderTerrain(ctx, city, textures);
   renderBuildingsAndProps(ctx, city, textures);
   renderCityWalls(ctx, city, textures);
+  renderPainterlyAtmosphere(ctx, city, textures);
+  renderAtmosphereAndWeather(ctx, city, 0);
+  renderSewersAndSecrets(ctx, city, textures, null);
   renderDistrictsOverlay(ctx, city, null, null);
 
   if (includeGrid) {
@@ -296,7 +272,7 @@ export function renderCityViewportHD(
   zoom: number,
   dpr: number
 ): void {
-  const textures = buildLocalTexturePack(ctx, city.config.seed);
+  const textures = buildLocalTexturePack(ctx, city);
   const { gridWidth: W, gridHeight: H } = city.config;
 
   ctx.save();
@@ -312,6 +288,9 @@ export function renderCityViewportHD(
   renderTerrain(ctx, city, textures);
   renderBuildingsAndProps(ctx, city, textures);
   renderCityWalls(ctx, city, textures);
+  renderPainterlyAtmosphere(ctx, city, textures);
+  renderAtmosphereAndWeather(ctx, city, 0);
+  renderSewersAndSecrets(ctx, city, textures, null);
   renderDistrictsOverlay(ctx, city, null, null);
 
   ctx.restore();
@@ -333,6 +312,7 @@ export function buildPreviewBuffer(city: CityData): HTMLCanvasElement {
 }
 
 export async function exportCityPNG(city: CityData): Promise<void> {
+  await preloadBuiltinTextures();
   const { gridWidth: W, gridHeight: H, pxPerCell, seed } = city.config;
   const outW = Math.round(W * pxPerCell);
   const outH = Math.round(H * pxPerCell);

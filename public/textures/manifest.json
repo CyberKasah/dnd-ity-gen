@@ -1,0 +1,32 @@
+{
+  "syncedAt": "2026-12-13T16:36:32.592Z",
+  "source": "C:\\Users\\bulba\\Downloads\\Textures",
+  "files": {
+    "dirt_clay": "textures/custom/dirt_clay.png",
+    "dirt_claydarked": "textures/custom/dirt_claydarked.png",
+    "dirt_corrupted": "textures/custom/dirt_corrupted.png",
+    "dirt_corrupted_lighted": "textures/custom/dirt_corrupted_lighted.png",
+    "dirt_desatured": "textures/custom/dirt_desatured.png",
+    "dirt_desatured_rocks": "textures/custom/dirt_desatured_rocks.png",
+    "dirt_lighted": "textures/custom/dirt_lighted.png",
+    "dirt_lighted_rocks": "textures/custom/dirt_lighted_rocks.png",
+    "dirt_normal": "textures/custom/dirt_normal.png",
+    "dirt_overcorrupted": "textures/custom/dirt_overcorrupted.png",
+    "dirt_overdesatured": "textures/custom/dirt_overdesatured.png",
+    "floor_13": "textures/custom/floor_13.png",
+    "floor_19": "textures/custom/floor_19.png",
+    "Grass_bluetint": "textures/custom/Grass_bluetint.png",
+    "Grass_corrupted": "textures/custom/Grass_corrupted.png",
+    "Grass_darked": "textures/custom/Grass_darked.png",
+    "Grass_desatured": "textures/custom/Grass_desatured.png",
+    "Grass_lighted": "textures/custom/Grass_lighted.png",
+    "Grass_normal": "textures/custom/Grass_normal.png",
+    "Grass_overcorrupted": "textures/custom/Grass_overcorrupted.png",
+    "Grass_swamp_dark": "textures/custom/Grass_swamp_dark.png",
+    "Grass_swamp_lighted": "textures/custom/Grass_swamp_lighted.png",
+    "Grass_swamp_normal": "textures/custom/Grass_swamp_normal.png",
+    "snow_dark": "textures/custom/snow_dark.png",
+    "snow_normal": "textures/custom/snow_normal.png",
+    "snow_super_dark": "textures/custom/snow_super_dark.png"
+  }
+}

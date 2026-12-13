@@ -31,6 +31,65 @@ export type CityLayout =
   | 'desire_paths'
   | 'village_bl';
 
+export type WeatherMode = 'auto' | 'clear' | 'rain' | 'storm' | 'snow' | 'fog';
+export type SeasonOverride = 'auto' | 'spring' | 'summer' | 'autumn' | 'winter';
+
+export type RoadPavingStyle =
+  | 'blocky_rocks'
+  | 'tactical_pavers'
+  | 'large_tiles'
+  | 'medieval_cobble'
+  | 'dirt_rocks_warm'
+  | 'dirt_rocks_dark'
+  | 'dirt_roads';
+
+export type BiomePreset =
+  | 'summer'
+  | 'northern'
+  | 'steppe'
+  | 'swamp'
+  | 'winter'
+  | 'corrupted';
+
+export type GroundTextureId =
+  | 'auto'
+  | 'Grass_normal'
+  | 'Grass_lighted'
+  | 'Grass_darked'
+  | 'Grass_desatured'
+  | 'Grass_bluetint'
+  | 'Grass_swamp_normal'
+  | 'Grass_swamp_lighted'
+  | 'Grass_swamp_dark'
+  | 'Grass_corrupted'
+  | 'Grass_overcorrupted'
+  | 'snow_normal'
+  | 'snow_dark'
+  | 'snow_super_dark'
+  | 'dirt_normal'
+  | 'dirt_lighted'
+  | 'dirt_desatured'
+  | 'dirt_overdesatured'
+  | 'dirt_clay';
+
+export type DirtTextureId =
+  | 'auto'
+  | 'dirt_normal'
+  | 'dirt_lighted'
+  | 'dirt_lighted_rocks'
+  | 'dirt_desatured'
+  | 'dirt_desatured_rocks'
+  | 'dirt_overdesatured'
+  | 'dirt_clay'
+  | 'dirt_claydarked'
+  | 'dirt_corrupted'
+  | 'dirt_corrupted_lighted'
+  | 'dirt_overcorrupted'
+  | 'floor_19'
+  | 'floor_13'
+  | 'snow_dark'
+  | 'snow_super_dark';
+
 export type BuildingMode = 'frontage' | 'chaotic' | 'dense_row';
 export type RoofMode = 'interiors_all' | 'landmarks_open' | 'roofs_all';
 export type ManorPlacement = 'inside' | 'outside' | 'both';
@@ -44,6 +103,15 @@ export type CitadelShape =
   | 'pentagon'
   | 'hexagon'
   | 'organic';
+
+export type CitadelEra =
+  | 'mix'
+  | 'romanesque'
+  | 'medieval'
+  | 'gothic'
+  | 'late_medieval';
+
+export type CitadelWallMode = 'auto' | 'walled' | 'unwalled';
 
 export type ResidentialTier = 'slum' | 'common' | 'merchant' | 'noble';
 export type CityScale = 'village' | 'small' | 'large' | 'huge';
@@ -72,27 +140,44 @@ export type DistrictType =
   | 'harbor';
 export type LocationCategory = 'popular' | 'common' | 'hidden' | 'residential';
 
-export type BuildingType =
-  | 'house'
-  | 'tavern'
-  | 'shop'
-  | 'barracks'
-  | 'warehouse'
-  | 'townhall'
-  | 'smithy'
-  | 'stables'
-  | 'temple'
-  | 'manor'
-  | 'castle';
-
 export type LandmarkBuildingType =
   | 'townhall'
-  | 'temple'
-  | 'tavern'
-  | 'stables'
-  | 'smithy'
+  | 'royal_palace'
+  | 'guard_hq'
   | 'barracks'
-  | 'manor';
+  | 'prison'
+  | 'manor'
+  | 'grand_estate'
+  | 'courthouse'
+  | 'bank'
+  | 'trading_house'
+  | 'auction_house'
+  | 'grand_bazaar'
+  | 'casino'
+  | 'tavern'
+  | 'arena'
+  | 'merchants_guild'
+  | 'mages_guild'
+  | 'fighters_guild'
+  | 'thieves_guild'
+  | 'craftsmen_guild'
+  | 'smithy'
+  | 'stables'
+  | 'temple'
+  | 'abbey'
+  | 'library'
+  | 'academy'
+  | 'alchemist_lab'
+  | 'hospital'
+  | 'theater'
+  | 'bathhouse';
+
+export type BuildingType =
+  | 'house'
+  | 'shop'
+  | 'warehouse'
+  | 'castle'
+  | LandmarkBuildingType;
 
 export type RoomRole =
   | 'hall'
@@ -115,9 +200,17 @@ export type RoomRole =
   | 'sanctuary'
   | 'vestry'
   | 'rotunda'
-  | 'washroom';
+  | 'washroom'
+  | 'negotiation'
+  | 'balcony'
+  | 'vault'
+  | 'archive'
+  | 'study'
+  | 'guardroom'
+  | 'tower_room'
+  | 'cellar';
 
-export type FloorMaterial = 'wood_light' | 'wood_dark' | 'stone_tile' | 'warm_tile' | 'dirt';
+export type FloorMaterial = 'wood_slum' | 'wood_pine' | 'wood_light' | 'wood_dark' | 'wood_parquet' | 'stone_tile' | 'warm_tile' | 'dirt';
 
 export interface HeightMapData {
   cols: number;
@@ -127,15 +220,7 @@ export interface HeightMapData {
   hillCenter: Vec2;
 }
 
-export interface LandmarkCountsConfig {
-  townhall: number;
-  temple: number;
-  tavern: number;
-  stables: number;
-  smithy: number;
-  barracks: number;
-  manor: number;
-}
+export type LandmarkCountsConfig = Record<LandmarkBuildingType, number>;
 
 export interface AuthoredRoomSpec {
   role: RoomRole;
@@ -176,10 +261,14 @@ export interface CityConfig {
   hasCitadel: boolean;
   citadelCount: number;
   citadelShape: CitadelShape;
+  citadelEra: CitadelEra;
+  citadelWalls: CitadelWallMode;
   citadelScale: number;
 
   seaSide: SeaSide;
   pierCount: number;
+  hasLighthouse: boolean;
+  hasShipyard: boolean;
   riverMode: RiverMode;
   riverStyle: RiverStyle;
   riverWidth: number;
@@ -219,6 +308,10 @@ export interface CityConfig {
   buildingGap: number;
   lShapeChance: number;
   courtyardFences: boolean;
+  urbanizedPaving: boolean;
+  privateGardensMode: boolean;
+  cityParksMode: boolean;
+  autoShuffleLandmarks: boolean;
   enabledBuildings: Record<BuildingType, boolean>;
   landmarkCounts: LandmarkCountsConfig;
 
@@ -228,6 +321,22 @@ export interface CityConfig {
   streetPropsDensity: number;
   greeneryDensity: number;
 
+  biome?: BiomePreset;
+  groundTexture?: GroundTextureId;
+  dirtTexture?: DirtTextureId;
+  roadStyle?: RoadPavingStyle;
+  textureScale?: number;
+  activeFloorLevel?: number;
+  dayOfYear?: number;
+  timeOfDay?: number;
+  weatherMode?: WeatherMode;
+  weatherIntensity?: number;
+  windAngle?: number;
+  timeSpeed?: number;
+  seasonMode?: SeasonOverride;
+  randomizeArchetype?: boolean;
+  showSewers?: boolean;
+  showSecretLocations?: boolean;
   shadowIntensity: number;
   cobbleDetail: number;
   showGrid: boolean;
@@ -237,28 +346,107 @@ export interface CityConfig {
   showDistricts: boolean;
 }
 
+export const ALL_LANDMARK_TYPES: LandmarkBuildingType[] = [
+  'townhall',
+  'royal_palace',
+  'guard_hq',
+  'barracks',
+  'prison',
+  'manor',
+  'grand_estate',
+  'courthouse',
+  'bank',
+  'trading_house',
+  'auction_house',
+  'grand_bazaar',
+  'casino',
+  'tavern',
+  'arena',
+  'merchants_guild',
+  'mages_guild',
+  'fighters_guild',
+  'thieves_guild',
+  'craftsmen_guild',
+  'smithy',
+  'stables',
+  'temple',
+  'abbey',
+  'library',
+  'academy',
+  'alchemist_lab',
+  'hospital',
+  'theater',
+  'bathhouse',
+];
+
 export const DEFAULT_ENABLED_BUILDINGS: Record<BuildingType, boolean> = {
   house: true,
-  tavern: true,
   shop: true,
+  warehouse: true,
+  castle: true,
+  townhall: true,
+  royal_palace: true,
+  guard_hq: true,
+  barracks: true,
+  prison: true,
+  manor: true,
+  grand_estate: true,
+  courthouse: true,
+  bank: true,
+  trading_house: true,
+  auction_house: true,
+  grand_bazaar: true,
+  casino: true,
+  tavern: true,
+  arena: true,
+  merchants_guild: true,
+  mages_guild: true,
+  fighters_guild: true,
+  thieves_guild: true,
+  craftsmen_guild: true,
   smithy: true,
   stables: true,
-  townhall: true,
   temple: true,
-  barracks: true,
-  warehouse: true,
-  manor: true,
-  castle: true,
+  abbey: true,
+  library: true,
+  academy: true,
+  alchemist_lab: true,
+  hospital: true,
+  theater: true,
+  bathhouse: true,
 };
 
 export const DEFAULT_LANDMARK_COUNTS: LandmarkCountsConfig = {
   townhall: 1,
-  temple: 1,
-  tavern: 2,
-  stables: 1,
-  smithy: 1,
+  royal_palace: 0,
+  guard_hq: 1,
   barracks: 1,
+  prison: 0,
   manor: 1,
+  grand_estate: 0,
+  courthouse: 0,
+  bank: 1,
+  trading_house: 1,
+  auction_house: 0,
+  grand_bazaar: 1,
+  casino: 0,
+  tavern: 2,
+  arena: 0,
+  merchants_guild: 1,
+  mages_guild: 1,
+  fighters_guild: 0,
+  thieves_guild: 0,
+  craftsmen_guild: 1,
+  smithy: 1,
+  stables: 1,
+  temple: 1,
+  abbey: 0,
+  library: 1,
+  academy: 0,
+  alchemist_lab: 0,
+  hospital: 0,
+  theater: 0,
+  bathhouse: 0,
 };
 
 export const DEFAULT_CONFIG: CityConfig = {
@@ -271,7 +459,7 @@ export const DEFAULT_CONFIG: CityConfig = {
   pxPerCell: 48,
 
   hillStrength: 0.58,
-  showContours: true,
+  showContours: false,
 
   hasWalls: true,
   wallType: 'stone',
@@ -294,10 +482,14 @@ export const DEFAULT_CONFIG: CityConfig = {
   hasCitadel: true,
   citadelCount: 1,
   citadelShape: 'mix',
+  citadelEra: 'mix',
+  citadelWalls: 'auto',
   citadelScale: 1.0,
 
   seaSide: 'none',
-  pierCount: 4,
+  pierCount: 3,
+  hasLighthouse: true,
+  hasShipyard: true,
   riverMode: 'through',
   riverStyle: 'meander',
   riverWidth: 7.6,
@@ -319,9 +511,9 @@ export const DEFAULT_CONFIG: CityConfig = {
   hasRingRoad: false,
   roadCurviness: 0.36,
   roadSmoothing: 0.72,
-  mainRoadWidth: 2.6,
-  streetWidth: 1.75,
-  alleyWidth: 1.15,
+  mainRoadWidth: 2.4,
+  streetWidth: 1.7,
+  alleyWidth: 1.0,
   streetDensity: 0.55,
   alleyDensity: 0.35,
 
@@ -336,6 +528,10 @@ export const DEFAULT_CONFIG: CityConfig = {
   buildingGap: 0.75,
   lShapeChance: 0.35,
   courtyardFences: true,
+  urbanizedPaving: false,
+  privateGardensMode: false,
+  cityParksMode: true,
+  autoShuffleLandmarks: true,
   enabledBuildings: { ...DEFAULT_ENABLED_BUILDINGS },
   landmarkCounts: { ...DEFAULT_LANDMARK_COUNTS },
 
@@ -345,6 +541,22 @@ export const DEFAULT_CONFIG: CityConfig = {
   streetPropsDensity: 0.82,
   greeneryDensity: 0.86,
 
+  biome: 'summer',
+  groundTexture: 'auto',
+  dirtTexture: 'auto',
+  roadStyle: 'tactical_pavers',
+  textureScale: 1.0,
+  activeFloorLevel: 0,
+  dayOfYear: 172,
+  timeOfDay: 13.5,
+  weatherMode: 'auto',
+  weatherIntensity: 0.65,
+  windAngle: 18,
+  timeSpeed: 1.0,
+  seasonMode: 'auto',
+  randomizeArchetype: true,
+  showSewers: false,
+  showSecretLocations: false,
   shadowIntensity: 0.75,
   cobbleDetail: 0.9,
   showGrid: true,
@@ -400,6 +612,8 @@ export interface OuterDefenseData {
   watchtowers: Tower[];
   ravelins: Bastion[];
   gateGaps: { pos: Vec2; width: number }[];
+  harborSeaWings?: Vec2[][];
+  harborSeaTowers?: Tower[];
 }
 
 export interface Bridge {
@@ -438,6 +652,12 @@ export interface ShipyardSlot {
 }
 
 export interface DryDockSlot {
+  id?: string;
+  code?: string;
+  title?: string;
+  shipName?: string;
+  stage?: string;
+  districtId?: string;
   pos: Vec2;
   angle: number;
   length: number;
@@ -561,6 +781,8 @@ export interface CitadelData {
   id: string;
   isPrimary: boolean;
   shape: CitadelShape;
+  era?: Exclude<CitadelEra, 'mix'>;
+  hasWalls?: boolean;
   center: Vec2;
   wallOutline: Polygon;
   innerPoly: Polygon;
@@ -580,7 +802,7 @@ export interface Plaza {
   radius: number;
   shape: 'circle' | 'trapezoid' | 'polygon';
   polygon: Polygon;
-  centerpiece: 'fountain' | 'well' | 'statue' | 'market' | 'none';
+  centerpiece: 'fountain' | 'well' | 'statue' | 'market' | 'execution' | 'herald' | 'none';
   isMainCivic?: boolean;
 }
 
@@ -606,6 +828,7 @@ export interface District {
   code: string;
   name: string;
   type: DistrictType;
+  harborSubZone?: 'shipyard' | 'docks' | 'sailors';
   wealth: number;
   center: Vec2;
   color: string;
@@ -613,6 +836,7 @@ export interface District {
   description: string;
   blockIds: string[];
   buildingIds: string[];
+  zonePolys?: Polygon[];
 }
 
 export interface CityBlock {
@@ -623,6 +847,8 @@ export interface CityBlock {
   paths: Segment[];
   fences: Segment[];
   gardenBeds: Polygon[];
+  isPark?: boolean;
+  parkCenter?: Vec2;
 }
 
 export interface Door {
@@ -677,7 +903,49 @@ export type PropKind =
   | 'wardrobe'
   | 'crane'
   | 'shipyard_hull'
-  | 'timber_pile';
+  | 'timber_pile'
+  | 'arcane_circle'
+  | 'thermal_pool'
+  | 'roulette_table'
+  | 'gaming_table'
+  | 'gold_pile'
+  | 'quest_board'
+  | 'training_dummy'
+  | 'cauldron'
+  | 'stage_curtain'
+  | 'prison_bars'
+  | 'spiral_stairs'
+  | 'straight_stairs'
+  | 'negotiation_table'
+  | 'map_table'
+  | 'chandelier'
+  | 'banner'
+  | 'display_case'
+  | 'desk'
+  | 'sofa'
+  | 'candelabra'
+  | 'wine_rack'
+  | 'safe_vault'
+  | 'potted_plant'
+  | 'nightstand'
+  | 'surgical_table'
+  | 'carpenter_bench'
+  | 'shop_counter'
+  | 'filing_cabinet'
+  | 'cast_iron_stove'
+  | 'tiled_stove'
+  | 'washstand'
+  | 'folding_screen'
+  | 'clock'
+  | 'alembic'
+  | 'telescope'
+  | 'globe'
+  | 'confessional'
+  | 'lectern'
+  | 'scaffold'
+  | 'herald_podium'
+  | 'toilet'
+  | 'public_latrine';
 
 export interface PropItem {
   kind: PropKind;
@@ -686,6 +954,7 @@ export interface PropItem {
   h: number;
   angle: number;
   color?: string;
+  variant?: 'poor' | 'common' | 'noble' | 'iron' | 'hospital' | 'slum' | 'canopy' | 'crystal' | 'wheel';
 }
 
 export interface Room {
@@ -697,13 +966,30 @@ export interface Room {
   props: PropItem[];
 }
 
+export interface StaircaseSpec {
+  pos: Vec2;
+  kind: 'spiral' | 'straight' | 'curved_wall' | 'turret_spiral' | 'recessed_l';
+  radius: number;
+  innerRadius?: number;
+  arcStart?: number;
+  arcSpan?: number;
+  width: number;
+  length: number;
+  angle: number;
+  direction: 'up' | 'down' | 'both';
+  material: 'stone' | 'wood';
+  label?: string;
+}
+
 export interface Floor {
   level: number;
+  floorLabel?: string;
   rooms: Room[];
   outerWalls: Segment[];
   innerWalls: Segment[];
   doors: Door[];
   windows: WindowOpening[];
+  stairs?: StaircaseSpec[];
 }
 
 export interface LocationMeta {
@@ -724,6 +1010,9 @@ export interface Building {
   roofColor?: string;
   churchRoofStyle?: ChurchRoofStyle;
   manorStyle?: ManorStyle;
+  castleEra?: Exclude<CitadelEra, 'mix'>;
+  isLighthouse?: boolean;
+  lighthouseBeamAngle?: number;
   rotundaCenter?: Vec2;
   rotundaRadius?: number;
   districtId: string;
@@ -738,8 +1027,94 @@ export interface Building {
   stepsEdge?: Segment;
   stallDividers?: Segment[];
   buttresses?: Vec2[];
-  floorPattern?: 'checker_stone' | 'marble_mosaic' | 'straw_dirt';
+  floorPattern?:
+    | 'checker_stone'
+    | 'marble_mosaic'
+    | 'straw_dirt'
+    | 'arena_sand'
+    | 'arcane_marble'
+    | 'casino_carpet'
+    | 'bath_mosaic'
+    | 'theater_wood'
+    | 'prison_slate'
+    | 'hospital_tile';
   authoredRooms?: AuthoredRoomSpec[];
+  towerCorners?: Vec2[];
+  floorCount?: number;
+}
+
+export interface SewerTunnel {
+  id: string;
+  kind: 'main_collector' | 'branch' | 'secret_passage';
+  width: number;
+  points: Vec2[];
+  label?: string;
+}
+
+export interface SewerNode {
+  id: string;
+  pos: Vec2;
+  kind: 'manhole' | 'cistern' | 'outfall' | 'secret_hatch';
+  radius: number;
+  label: string;
+}
+
+export interface SewerBridge {
+  pos: Vec2;
+  angle: number;
+  width: number;
+  length: number;
+  kind?: 'stone' | 'plank';
+}
+
+export interface SewerPipeSpout {
+  pos: Vec2;
+  angle: number;
+  width: number;
+}
+
+export interface SewerChamber {
+  id: string;
+  code: string;
+  title: string;
+  kind: 'black_market' | 'thieves_den' | 'smuggler_cove' | 'cult_sanctum' | 'hidden_lab' | 'cistern_hall';
+  polygon: Polygon;
+  center: Vec2;
+  width: number;
+  height: number;
+  rotation: number;
+  waterPoly?: Polygon;
+  dockPoly?: Polygon;
+  props: PropItem[];
+  pillars: Vec2[];
+  torches: Vec2[];
+  secretId?: string;
+}
+
+export interface SecretLocation {
+  id: string;
+  code: string;
+  districtId: string;
+  title: string;
+  category: 'hidden' | 'underground' | 'smuggler' | 'cult' | 'black_market';
+  pos: Vec2;
+  buildingId?: string;
+  chamberId?: string;
+  npc: string;
+  inside: string;
+  priceOrHook: string;
+  connectedToSewer: boolean;
+  discovered: boolean;
+}
+
+export interface CitySewerNetwork {
+  tunnels: SewerTunnel[];
+  nodes: SewerNode[];
+  bridges: SewerBridge[];
+  chambers: SewerChamber[];
+  pipes?: SewerPipeSpout[];
+  hydrologyNote?: string;
+  secretLocations: SecretLocation[];
 }
 
 export interface CityData {
@@ -770,10 +1145,12 @@ export interface CityData {
   suburbRoads: Road[];
   pavedSurface: PolygonWithHoles[];
   alleyPaving?: PolygonWithHoles[];
+  steppingPaths?: Vec2[][];
   districts: District[];
   blocks: CityBlock[];
   buildings: Building[];
   streetProps: PropItem[];
   isVillageStyle?: boolean;
   importedSourceName?: string;
+  sewers?: CitySewerNetwork;
 }

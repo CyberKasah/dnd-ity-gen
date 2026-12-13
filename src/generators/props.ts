@@ -1,5 +1,6 @@
 import { RNG } from '../core/rng';
 import {
+  isPavedGreenSliver,
   offsetPoly,
   pointInPoly,
   pointInPolyWithHoles,
@@ -9,6 +10,12 @@ import {
   polyEdges,
 } from '../core/poly';
 import { nearestOnPolyline } from '../core/spline';
+import {
+  runBlockEventScript,
+  runChaoticCulDeSacBazaarScript,
+  runRhythmicStreetDecorScript,
+  type DecorEnvCheckers,
+} from './urban_scripts';
 import {
   add,
   angleOf,
@@ -64,6 +71,18 @@ function effectiveFootprintDims(kind: PropKind, w: number, h: number): { ew: num
   }
   if (kind === 'hearth') {
     return { ew: w + 0.16, eh: h + 0.16 };
+  }
+  if (kind === 'arcane_circle' || kind === 'thermal_pool') {
+    return { ew: w * 0.92, eh: h * 0.92 };
+  }
+  if (kind === 'roulette_table' || kind === 'gaming_table') {
+    return { ew: w + 0.42, eh: h + 0.42 };
+  }
+  if (kind === 'quest_board' || kind === 'prison_bars' || kind === 'stage_curtain') {
+    return { ew: w + 0.14, eh: h + 0.18 };
+  }
+  if (kind === 'gold_pile' || kind === 'training_dummy' || kind === 'cauldron') {
+    return { ew: w + 0.22, eh: h + 0.22 };
   }
   return { ew: w + 0.08, eh: h + 0.08 };
 }
@@ -195,7 +214,8 @@ function tryPlaceAlongWall(
   h: number,
   rng: RNG,
   color?: string,
-  allowShrink = true
+  allowShrink = true,
+  variant?: PropItem['variant']
 ): boolean {
   const scales = allowShrink ? [1.0, 0.86] : [1.0];
   const edges = rng.shuffle(polyEdges(room.polygon));
@@ -224,7 +244,7 @@ function tryPlaceAlongWall(
         const pos = add(wallPt, scale(inward, eh * 0.5 + 0.26));
 
         if (canPlaceInRoom(kind, pos, tw, th, angle, safePoly, doors, room.props, true)) {
-          room.props.push({ kind, pos, w: tw, h: th, angle, color });
+          room.props.push({ kind, pos, w: tw, h: th, angle, color, variant });
           return true;
         }
       }
@@ -244,7 +264,8 @@ function tryPlaceCenter(
   rng: RNG,
   color?: string,
   allowOnRug = true,
-  allowShrink = true
+  allowShrink = true,
+  variant?: PropItem['variant']
 ): boolean {
   const b = polyBounds(room.polygon);
   const scales = allowShrink && kind !== 'rug' ? [1.0, 0.86] : [1.0];
@@ -272,8 +293,9 @@ function tryPlaceCenter(
     const tw = w * sc;
     const th = h * sc;
     for (const pos of candidates) {
+      if (kind === 'rug' && room.props.some((p) => p.kind === 'rug')) return false;
       if (canPlaceInRoom(kind, pos, tw, th, angle, safePoly, doors, room.props, allowOnRug)) {
-        room.props.push({ kind, pos, w: tw, h: th, angle, color });
+        room.props.push({ kind, pos, w: tw, h: th, angle, color, variant });
         return true;
       }
     }
@@ -307,6 +329,23 @@ export function populateBuildingProps(
   const frontAng = angleOf(frontDir);
   const baseAngle = building.rotation;
   const tier = building.residentialTier ?? 'common';
+  // Единый бюджет достатка/значимости дома (0 = беднота, 1 = горожане, 2 = зажиточные, 3 = знать, 4 = знаковые/дворцы)
+  const budgetTier: 0 | 1 | 2 | 3 | 4 =
+    building.isLandmark || building.type === 'castle' || building.type === 'royal_palace' || building.type === 'grand_estate'
+      ? 4
+      : tier === 'noble' || building.type === 'manor'
+        ? 3
+        : tier === 'merchant' || building.type === 'tavern'
+          ? 2
+          : tier === 'slum'
+            ? 0
+            : 1;
+  const tableVariant: PropItem['variant'] =
+    budgetTier === 0 ? 'poor' : budgetTier >= 3 ? 'noble' : 'common';
+  const chestVariant: PropItem['variant'] =
+    budgetTier >= 3 || building.type === 'bank' || building.type === 'guard_hq' || building.type === 'castle'
+      ? 'iron'
+      : undefined;
 
   let tavernHallIdx = 0;
 
@@ -316,6 +355,288 @@ export function populateBuildingProps(
 
     const safePoly = offsetPoly(room.polygon, 0.16);
     const checkPoly = safePoly.length >= 3 ? safePoly : room.polygon;
+
+    // === УНИКАЛЬНАЯ АВТОРСКАЯ ОБСТАНОВКА ДЛЯ ВСЕХ 30 ЗНАКОВЫХ ЗДАНИЙ (v59)! ===
+    const rc = room.center;
+    const rBox = polyBounds(room.polygon);
+    const rw = rBox.w;
+    const rh = rBox.h;
+    const bType = building.type;
+
+    const putCustom = (kind: PropKind, pos: Vec2, w: number, h: number, ang: number, color?: string): boolean => {
+      if (!canPlaceInRoom(kind, pos, w, h, ang, checkPoly, floor.doors, room.props, true)) return false;
+      room.props.push({ kind, pos, w, h, angle: ang, color });
+      return true;
+    };
+
+    // 1. БАШНЯ МАГОВ / КОЛЛЕГИЯ (`mages_guild`, по Справочнику Ч.6 #17):
+    //    Стойка приёма заказов у входа + кольцо библиотек гримуаров + алхимические верстаки + витрины артефактов + кафедра + фиолетовая печать!
+    if (bType === 'mages_guild' && room.role === 'rotunda') {
+      const minD = Math.min(rw, rh);
+      const circSz = Math.min(4.3, Math.max(2.8, minD * 0.33));
+      room.props.push({ kind: 'arcane_circle', pos: rc, w: circSz, h: circSz, angle: baseAngle });
+
+      // Определяем угол входа, чтобы стойка приёма заказов стояла напротив входа, а мебель шла по свободному периметру!
+      const entDoor = floor.doors.find((d) => d.isEntrance) ?? floor.doors[0];
+      const entAng = entDoor ? angleOf(sub(mid(entDoor.a, entDoor.b), rc)) : baseAngle - Math.PI * 0.5;
+      // Сектор круговой лестницы расположен в [baseAngle + 0.65π .. baseAngle + 1.25π] — обходим его стороной!
+      const wallRingR = minD * 0.39;
+      const midRingR = minD * 0.29;
+
+      // 1a. Стойка приёма заказов / регистратора магов чуть правее входа
+      const recAng = entAng + 0.42;
+      putCustom('counter', { x: rc.x + Math.cos(recAng) * midRingR, y: rc.y + Math.sin(recAng) * midRingR }, 2.15, 0.68, recAng + Math.PI * 0.5);
+
+      // 1b. Кольцо из 10 слотов вдоль круглой стены (библиотеки гримуаров, витрины артефактов, верстаки, стол архимага, очаг!)
+      const slots: { offset: number; kind: PropKind; w: number; h: number; rMult?: number }[] = [
+        { offset: -0.58, kind: 'bookshelf', w: 1.75, h: 0.52 },
+        { offset: -1.05, kind: 'display_case', w: 1.45, h: 0.58 },
+        { offset: -1.52, kind: 'bookshelf', w: 1.75, h: 0.52 },
+        { offset: -2.02, kind: 'workbench', w: 1.65, h: 0.74 },
+        { offset: 0.92, kind: 'alembic', w: 1.35, h: 0.95, rMult: 0.92 },
+        { offset: 1.38, kind: 'desk', w: 1.55, h: 0.88, rMult: 0.90 },
+        { offset: 1.86, kind: 'bookshelf', w: 1.75, h: 0.52 },
+        { offset: 2.34, kind: 'telescope', w: 1.15, h: 1.15, rMult: 0.90 },
+        { offset: 2.82, kind: 'globe', w: 0.78, h: 0.78, rMult: 0.86 },
+        { offset: -2.52, kind: 'filing_cabinet', w: 1.55, h: 0.54 },
+      ];
+      for (const sl of slots) {
+        const a = entAng + sl.offset;
+        const rr = wallRingR * (sl.rMult ?? 1.0);
+        const pos: Vec2 = { x: rc.x + Math.cos(a) * rr, y: rc.y + Math.sin(a) * rr };
+        putCustom(sl.kind, pos, sl.w, sl.h, a + Math.PI * 0.5);
+      }
+
+      // 1c. 4 канделябра / эфирных светильника вокруг арканной печати + железный сундук с реагентами
+      const candR = circSz * 0.58 + 0.35;
+      for (let k = 0; k < 4; k++) {
+        const a = entAng + Math.PI * 0.25 + (k / 4) * Math.PI * 2;
+        const cp: Vec2 = { x: rc.x + Math.cos(a) * candR, y: rc.y + Math.sin(a) * candR };
+        if (canPlaceInRoom('candelabra', cp, 0.45, 0.45, 0, checkPoly, floor.doors, room.props, true)) {
+          room.props.push({ kind: 'candelabra', pos: cp, w: 0.46, h: 0.46, angle: 0 });
+        }
+      }
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.02, 0.62, rng, undefined, true, 'iron');
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.6, 0.52, rng);
+      continue;
+    }
+
+    // 2. ГЛАДИАТОРСКАЯ АРЕНА (`arena`): тренировочные манекены, стойки оружия и факелы по периметру ринга!
+    if (bType === 'arena' && room.role === 'rotunda') {
+      const ringR = Math.min(rw, rh) * 0.22;
+      for (let k = 0; k < 4; k++) {
+        const a = baseAngle + (k / 4) * Math.PI * 2 + Math.PI * 0.25;
+        const p: Vec2 = { x: rc.x + Math.cos(a) * ringR, y: rc.y + Math.sin(a) * ringR };
+        if (k % 2 === 0) putCustom('training_dummy', p, 0.85, 0.85, a);
+        else putCustom('weapon_rack', p, 1.6, 0.5, a + Math.PI * 0.5);
+      }
+      for (let k = 0; k < 4; k++) {
+        const a = baseAngle + (k / 4) * Math.PI * 2;
+        const lp: Vec2 = { x: rc.x + Math.cos(a) * (ringR * 1.32), y: rc.y + Math.sin(a) * (ringR * 1.32) };
+        room.props.push({ kind: 'lamp', pos: lp, w: 0.48, h: 0.48, angle: 0 });
+      }
+      continue;
+    }
+
+    // 3. ГОРОДСКИЕ ТЕРМЫ / БАНИ (`bathhouse`, Справочник Ч.3 #30): ступенчатый мраморный бассейн + ширмы + канапе + растения + канделябры + печь!
+    if (bType === 'bathhouse' && room.role === 'rotunda') {
+      const poolW = Math.min(rw * 0.56, 5.2);
+      const poolH = Math.min(rh * 0.52, 4.0);
+      room.props.push({ kind: 'thermal_pool', pos: rc, w: Math.max(3.4, poolW), h: Math.max(2.6, poolH), angle: baseAngle });
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'sofa', 1.75, 0.72, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.75, 0.52, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'folding_screen', 1.65, 0.52, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'washstand', 0.95, 0.68, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'tiled_stove', 1.1, 1.1, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'potted_plant', 0.66, 0.66, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'potted_plant', 0.66, 0.66, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'candelabra', 0.5, 0.5, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'candelabra', 0.5, 0.5, rng);
+      continue;
+    }
+
+    // 4. ИГОРНЫЙ ДОМ / КАЗИНО (`casino`): золотая рулетка + зелёные карточные столы + барная стойка!
+    if (bType === 'casino' && (room.role === 'tavern_main' || room.role === 'tavern_lounge')) {
+      room.props.push({ kind: 'roulette_table', pos: rc, w: 2.35, h: 1.55, angle: baseAngle });
+      const dU: Vec2 = { x: Math.cos(baseAngle), y: Math.sin(baseAngle) };
+      const dV: Vec2 = { x: -dU.y, y: dU.x };
+      for (const sgn of [-1, 1]) {
+        putCustom('gaming_table', add(rc, scale(dV, sgn * 2.2)), 1.9, 1.25, baseAngle);
+        putCustom('gaming_table', add(rc, scale(dU, sgn * 2.4)), 1.85, 1.2, baseAngle + Math.PI * 0.5);
+      }
+      room.props.push({ kind: 'chandelier', pos: rc, w: 1.35, h: 1.35, angle: 0, variant: 'crystal' });
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'counter', 2.5, 0.72, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'sofa', 1.75, 0.72, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'clock', 0.85, 0.72, rng);
+      continue;
+    }
+
+    // 5. ГИЛЬДИЯ ПРИКЛЮЧЕНЦЕВ (`fighters_guild`): дубовая доска квестов + стойка + банкетный стол + очаг!
+    if (bType === 'fighters_guild' && room.role === 'tavern_main') {
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'quest_board', 2.45, 0.55, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'counter', 2.6, 0.72, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'hearth', 1.7, 1.0, rng);
+      tryPlaceCenter(room, checkPoly, floor.doors, 'rug', Math.min(3.8, rw * 0.55), Math.min(2.6, rh * 0.45), baseAngle, rng, '#7d2a24', false);
+      tryPlaceCenter(room, checkPoly, floor.doors, 'feast_table', Math.min(3.4, rw * 0.48), 1.45, baseAngle, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'weapon_rack', 1.75, 0.55, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'barrel', 0.74, 0.74, rng);
+      continue;
+    }
+
+    // 6. КОРОЛЕВСКИЙ БАНК (`bank`): аккуратное золотое хранилище (стальные сейфы + 1 центральный сундук сокровищ!)
+    if (bType === 'bank' && (room.role === 'armory' || room.role === 'storage')) {
+      tryPlaceCenter(room, checkPoly, floor.doors, 'gold_pile', 1.85, 1.45, baseAngle, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'safe_vault', 1.35, 0.8, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.08, 0.68, rng, undefined, true, 'iron');
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.08, 0.68, rng, undefined, true, 'iron');
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.5, 0.52, rng);
+      continue;
+    }
+    if (bType === 'bank' && room.role === 'council') {
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'counter', 2.9, 0.72, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'counter', 2.5, 0.72, rng);
+      tryPlaceCenter(room, checkPoly, floor.doors, 'rug', Math.min(3.6, rw * 0.5), Math.min(2.4, rh * 0.42), baseAngle, rng, '#7d2d2d', false);
+      tryPlaceCenter(room, checkPoly, floor.doors, 'table', 2.2, 1.15, baseAngle, rng);
+      continue;
+    }
+
+    // 7. КОРОЛЕВСКИЙ ТЕАТР (`theater`): алый занавес сцены + ряды зрительских скамей!
+    if (bType === 'theater' && room.role === 'hall') {
+      room.props.push({ kind: 'stage_curtain', pos: rc, w: Math.min(rw * 0.78, 7.2), h: Math.min(rh * 0.55, 2.2), angle: baseAngle });
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'wardrobe', 1.3, 0.6, rng);
+      continue;
+    }
+    if (bType === 'theater' && room.role === 'sanctuary') {
+      const dV: Vec2 = { x: -Math.sin(baseAngle), y: Math.cos(baseAngle) };
+      for (const rowOff of [-1.8, -0.4, 1.0, 2.4]) {
+        putCustom('pew', add(rc, scale(dV, rowOff)), Math.min(rw * 0.56, 4.4), 0.58, baseAngle);
+      }
+      continue;
+    }
+
+    // 8. АЛХИМИЧЕСКАЯ ЛАБОРАТОРИЯ (`alchemist_lab`, Справочник Ч.3 #27: сланцевый верстак, медный алембик, аптечный шкаф!)
+    if (bType === 'alchemist_lab' && room.role === 'workshop') {
+      tryPlaceCenter(room, checkPoly, floor.doors, 'alembic', 1.6, 1.15, baseAngle, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'workbench', 1.95, 0.82, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'filing_cabinet', 1.75, 0.56, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'display_case', 1.45, 0.62, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.7, 0.54, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'cast_iron_stove', 0.95, 0.95, rng);
+      continue;
+    }
+
+    // 9. ТЮРЬМА (`prison`): железные решётки камер + койки заключённых!
+    if (bType === 'prison' && room.role === 'barracks') {
+      const dU: Vec2 = { x: Math.cos(baseAngle), y: Math.sin(baseAngle) };
+      const dV: Vec2 = { x: -dU.y, y: dU.x };
+      for (const sideSgn of [-1, 1]) {
+        putCustom('prison_bars', add(rc, scale(dV, sideSgn * 1.15)), Math.min(rw * 0.72, 4.6), 0.34, baseAngle);
+        for (const uOff of [-1.5, 1.5]) {
+          putCustom('bed', add(add(rc, scale(dU, uOff)), scale(dV, sideSgn * 2.15)), 1.05, 1.55, baseAngle, '#666057');
+        }
+      }
+      continue;
+    }
+
+    // 10. ГОРОДСКАЯ ЛЕЧЕБНИЦА / ГОСПИТАЛЬ (`hospital`, по Справочнику Ч.6 #28):
+    //     Палата: железные койки ИЗГОЛОВЬЕМ СТРОГО К СТЕНАМ с тумбочками между ними, широкий центральный проход, печь и стол дежурного!
+    if (bType === 'hospital' && room.role === 'barracks') {
+      const bedW = 1.18;
+      const bedH = 1.82;
+      const edges = polyEdges(room.polygon);
+      // Находим две самые длинные противоположные стены палаты и плотно расставляем вдоль них койки изголовьем к стене!
+      const longEdges = [...edges].sort((a, c) => dist(c[0], c[1]) - dist(a[0], a[1])).slice(0, 2);
+      for (const [e1, e2] of longEdges) {
+        const eLen = dist(e1, e2);
+        if (eLen < 3.4) continue;
+        const dir = norm(sub(e2, e1));
+        let inward = perp(dir);
+        if (!pointInPoly(add(mid(e1, e2), scale(inward, 0.4)), room.polygon)) inward = scale(inward, -1);
+        const bedAng = angleOf(dir);
+        const count = Math.min(4, Math.max(2, Math.floor((eLen - 1.4) / 2.05)));
+        for (let bi = 0; bi < count; bi++) {
+          const frac = (bi + 0.5) / count;
+          const anchor = lerp(e1, e2, 0.12 + frac * 0.76);
+          const pos = add(anchor, scale(inward, bedH * 0.5 + 0.24));
+          if (canPlaceInRoom('bed', pos, bedW, bedH, bedAng, checkPoly, floor.doors, room.props, true)) {
+            room.props.push({ kind: 'bed', pos, w: bedW, h: bedH, angle: bedAng, color: '#dce6e2', variant: 'hospital' });
+            // Прикроватная тумбочка с микстурами и свечой рядом с каждой койкой!
+            const nsPos = add(add(anchor, scale(dir, bedW * 0.5 + 0.36)), scale(inward, 0.42));
+            if (canPlaceInRoom('nightstand', nsPos, 0.52, 0.48, bedAng, checkPoly, floor.doors, room.props, true)) {
+              room.props.push({ kind: 'nightstand', pos: nsPos, w: 0.52, h: 0.48, angle: bedAng });
+            }
+          }
+        }
+      }
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'tiled_stove', 1.08, 1.08, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'desk', 1.45, 0.84, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'filing_cabinet', 1.65, 0.54, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'washstand', 0.95, 0.68, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'folding_screen', 1.65, 0.54, rng);
+      continue;
+    }
+
+    // 10b. ГОСПИТАЛЬ — Операционная и Аптека (`hospital` + `workshop`, Справочник Ч.3 #28 & Ч.4 #28/#42/#60):
+    if (bType === 'hospital' && room.role === 'workshop') {
+      tryPlaceCenter(room, checkPoly, floor.doors, 'surgical_table', 2.05, 1.08, baseAngle, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'shop_counter', 2.15, 0.68, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'filing_cabinet', 1.7, 0.54, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'washstand', 0.95, 0.68, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'folding_screen', 1.55, 0.52, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.5, 0.52, rng);
+      continue;
+    }
+
+    // 11. ВЕЛИКАЯ БИБЛИОТЕКА и АКАДЕМИЯ (`library` / `academy`)
+    if ((bType === 'library' || bType === 'academy') && room.role === 'council') {
+      const dU: Vec2 = { x: Math.cos(baseAngle), y: Math.sin(baseAngle) };
+      const dV: Vec2 = { x: -dU.y, y: dU.x };
+      tryPlaceCenter(room, checkPoly, floor.doors, 'rug', Math.min(4.2, rw * 0.56), Math.min(3.0, rh * 0.46), baseAngle, rng, '#2d4b6b', false);
+      tryPlaceCenter(room, checkPoly, floor.doors, 'feast_table', Math.min(3.5, rw * 0.45), 1.35, baseAngle, rng);
+      for (const sgn of [-1, 1]) {
+        putCustom('bookshelf', add(rc, scale(dV, sgn * 2.3)), 2.2, 0.55, baseAngle);
+        putCustom('bookshelf', add(rc, scale(dU, sgn * 2.6)), 2.1, 0.55, baseAngle + Math.PI * 0.5);
+      }
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 2.1, 0.55, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'filing_cabinet', 1.75, 0.54, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'globe', 0.82, 0.82, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'lectern', 0.86, 0.86, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'clock', 0.84, 0.72, rng);
+      if (bType === 'academy') {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'telescope', 1.1, 1.1, rng);
+      }
+      continue;
+    }
+
+    // 12. КРЫТЫЙ БОЛЬШОЙ БАЗАР (`grand_bazaar`): крытые рыночные лотки + центральный фонтан!
+    if (bType === 'grand_bazaar' && room.role === 'shop') {
+      const dU: Vec2 = { x: Math.cos(baseAngle), y: Math.sin(baseAngle) };
+      const dV: Vec2 = { x: -dU.y, y: dU.x };
+      for (const vSgn of [-1, 1]) {
+        for (const uOff of [-2.4, 0, 2.4]) {
+          putCustom('stall', add(add(rc, scale(dU, uOff)), scale(dV, vSgn * 2.15)), 2.0, 1.05, baseAngle, rng.pick(STALL_COLORS));
+        }
+      }
+      room.props.push({ kind: 'fountain', pos: rc, w: 1.85, h: 1.85, angle: 0 });
+      // Периметр торгового пассажа: аккуратные ящики с товаром, бочки, лавки и растения по стенам!
+      for (let k = 0; k < 3; k++) {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'crate', 0.84, 0.84, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'barrel', 0.72, 0.72, rng);
+      }
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.65, 0.52, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.65, 0.52, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'potted_plant', 0.68, 0.68, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'potted_plant', 0.68, 0.68, rng);
+      continue;
+    }
+
+    // 13. ГИЛЬДИЯ ВОРОВ (`thieves_guild`): тайник с золотом и оружием!
+    if (bType === 'thieves_guild' && room.role === 'storage') {
+      room.props.push({ kind: 'gold_pile', pos: rc, w: 1.75, h: 1.4, angle: baseAngle });
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.05, 0.62, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'weapon_rack', 1.5, 0.5, rng);
+      continue;
+    }
 
     // --- 0. ОДНОКОМНАТНЫЙ ЖИЛОЙ ДОМ: нищая лачуга «6 в 1» ИЛИ компактная студия горожанина ---
     if (building.type === 'house' && floor.rooms.length === 1) {
@@ -349,12 +670,14 @@ export function populateBuildingProps(
     // --- 1. ВНУТРЕННЯЯ ВАННАЯ КОМНАТА (гарантированная ванна + умывальник + лавка + коврик!) ---
     if (room.role === 'bathroom') {
       tryPlaceCenter(room, checkPoly, floor.doors, 'rug', 1.5, 1.05, baseAngle, rng, '#39627a', false);
-      if (!tryPlaceAlongWall(room, checkPoly, floor.doors, 'bathtub', 1.72, 0.9, rng)) {
-        tryPlaceCenter(room, checkPoly, floor.doors, 'bathtub', 1.55, 0.82, baseAngle, rng);
+      if (!tryPlaceAlongWall(room, checkPoly, floor.doors, 'bathtub', 1.72, 0.96, rng)) {
+        tryPlaceCenter(room, checkPoly, floor.doors, 'bathtub', 1.55, 0.86, baseAngle, rng);
       }
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'water_trough', 1.0, 0.52, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'washstand', 0.94, 0.66, rng);
+      if (budgetTier >= 2) {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'toilet', 0.80, 0.84, rng);
+      }
       tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.12, 0.45, rng);
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'barrel', 0.68, 0.68, rng);
       continue;
     }
 
@@ -378,88 +701,178 @@ export function populateBuildingProps(
       continue;
     }
 
-    // --- 3. ГОСТИНАЯ / ПАРАДНЫЙ ЗАЛ ЖИЛОГО ДОМА ---
+    // --- 3. ГОСТИНАЯ / ПАРАДНЫЙ ЗАЛ ЖИЛОГО ДОМА (строго по бюджету budgetTier 0..4!) ---
     if (room.role === 'living_room') {
-      const isRich = tier === 'noble' || building.type === 'manor';
-      if (area > 8) {
-        const rw = Math.min(isRich ? 4.0 : 2.9, Math.sqrt(area) * 0.58);
-        const rh = Math.min(isRich ? 2.6 : 1.9, Math.sqrt(area) * 0.42);
-        tryPlaceCenter(
-          room,
-          checkPoly,
-          floor.doors,
-          'rug',
-          rw,
-          rh,
-          baseAngle,
-          rng,
-          isRich ? '#7c2432' : rng.pick(RUG_COLORS),
-          false
-        );
-      }
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'hearth', isRich ? 1.85 : 1.5, 0.85, rng);
-      tryPlaceCenter(
+      // Сначала ставим главный стол по центру — а ковёр кладём РОВНО ПОД НИМ, чтобы никогда не разъезжались!
+      const tblW = budgetTier >= 3 && area > 18 ? 2.85 : budgetTier === 0 ? 1.55 : 2.0;
+      const tblH = budgetTier >= 3 ? 1.18 : budgetTier === 0 ? 0.92 : 1.04;
+      const prevLen = room.props.length;
+      const placedTable = tryPlaceCenter(
         room,
         checkPoly,
         floor.doors,
-        isRich && area > 20 ? 'feast_table' : 'table',
-        isRich && area > 20 ? 3.0 : 1.95,
-        isRich ? 1.15 : 0.98,
+        budgetTier >= 3 && area > 22 ? 'feast_table' : 'table',
+        tblW,
+        tblH,
         baseAngle,
-        rng
+        rng,
+        undefined,
+        true,
+        true,
+        tableVariant
       );
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.65, 0.58, rng);
-      if (isRich) {
-        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.55, 0.58, rng);
+      if (placedTable && budgetTier >= 2 && area > 9) {
+        const tblProp = room.props[prevLen];
+        const rugW = Math.min(Math.sqrt(area) * 0.64, tblProp.w + 1.35);
+        const rugH = Math.min(Math.sqrt(area) * 0.50, tblProp.h + 1.15);
+        // Вставляем ковёр ПЕРЕД столом, строго в его координатах и угле!
+        room.props.splice(prevLen, 0, {
+          kind: 'rug',
+          pos: { ...tblProp.pos },
+          w: rugW,
+          h: rugH,
+          angle: tblProp.angle,
+          color: budgetTier >= 3 ? '#7c2432' : rng.pick(RUG_COLORS),
+        });
       }
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.55, 0.5, rng);
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.1, 0.6, rng);
+
+      // Отопление строго по Матрице Достатка (Ч.1 & Ч.4): буржуйка (0) -> изразцовая печь (1-2) -> мраморный камин (3-4)!
+      if (budgetTier === 0) {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'cast_iron_stove', 0.92, 0.92, rng);
+      } else if (budgetTier <= 2) {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'tiled_stove', 1.08, 1.08, rng);
+      } else {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'hearth', 1.8, 0.86, rng);
+      }
+
+      if (budgetTier === 0) {
+        // Рабочий / Нижний город (Справочник Ч.4 #2): печка, стол, лавка, окованный сундук, ящик и бочка!
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.35, 0.48, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 0.96, 0.56, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'barrel', 0.7, 0.7, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'crate', 0.76, 0.76, rng);
+      } else if (budgetTier === 1) {
+        // Ремесленник / Горожанин (Справочник Ч.4 #3): буфет/шкаф, сундук, лавка, тумба, полка с книгами и масляная лампа!
+        if (area > 11 && placedTable) {
+          const tblProp = room.props[prevLen];
+          if (tblProp) {
+            room.props.splice(prevLen, 0, {
+              kind: 'rug',
+              pos: { ...tblProp.pos },
+              w: Math.min(Math.sqrt(area) * 0.56, tblProp.w + 0.95),
+              h: Math.min(Math.sqrt(area) * 0.46, tblProp.h + 0.85),
+              angle: tblProp.angle,
+              color: rng.pick(RUG_COLORS),
+            });
+          }
+        }
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'wardrobe', 1.35, 0.56, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.48, 0.5, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.02, 0.6, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.4, 0.5, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'barrel', 0.68, 0.68, rng);
+      } else if (budgetTier === 2) {
+        // Купцы / зажиточные: диван, книжный шкаф, сундук, канделябр, растение
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'sofa', 1.65, 0.7, rng, '#693f38');
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.65, 0.54, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.08, 0.64, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'candelabra', 0.48, 0.48, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'potted_plant', 0.62, 0.62, rng);
+      } else {
+        // Знать / Поместья / Знаковые: полный роскошный салон!
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'sofa', 1.8, 0.74, rng, '#7a2f34');
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.75, 0.56, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.65, 0.56, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'wine_rack', 1.45, 0.54, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.12, 0.66, rng, undefined, true, 'iron');
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'clock', 0.86, 0.72, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'display_case', 1.45, 0.62, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'globe', 0.78, 0.78, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'potted_plant', 0.64, 0.64, rng);
+        if (placedTable && area > 14) {
+          room.props.push({ kind: 'chandelier', pos: { ...room.center }, w: 1.35, h: 1.35, angle: 0, variant: 'crystal' });
+        }
+      }
       continue;
     }
 
-    // --- 4. ХРАМ / СОБОР ---
+    // --- 4. ХРАМ / СОБОР (авто-замер ширины нефа -> 100% ровные ряды скамей слева и справа от прохода + алтарь!) ---
     if (room.role === 'sanctuary') {
       const b = polyBounds(room.polygon);
       const depthSpan = Math.max(b.w, b.h);
-      const runnerLen = Math.min(10.8, depthSpan * 0.58);
-      const runnerCenter = add(frontMid, scale(frontInward, runnerLen * 0.5 + 1.1));
+
+      // Измеряем реальную полуширину нефа влево и вправо от продольной оси храма!
+      const probeOrigin = add(frontMid, scale(frontInward, depthSpan * 0.36));
+      let halfLeft = 0.5;
+      let halfRight = 0.5;
+      for (let d = 0.4; d <= 9.0; d += 0.25) {
+        if (pointInPoly(add(probeOrigin, scale(frontDir, -d)), checkPoly)) halfLeft = d;
+        else break;
+      }
+      for (let d = 0.4; d <= 9.0; d += 0.25) {
+        if (pointInPoly(add(probeOrigin, scale(frontDir, d)), checkPoly)) halfRight = d;
+        else break;
+      }
+      const naveHalfW = Math.min(halfLeft, halfRight);
+
+      // 1. Церемониальная ковровая дорожка строго по оси нефа (ширина не растягивается!)
+      const runnerLen = Math.min(9.2, depthSpan * 0.54);
+      const runnerW = Math.min(1.45, Math.max(0.95, naveHalfW * 0.44));
+      const runnerCenter = add(frontMid, scale(frontInward, runnerLen * 0.5 + 1.15));
       if (pointInPoly(runnerCenter, checkPoly)) {
         room.props.push({
           kind: 'rug',
           pos: runnerCenter,
-          w: 1.5,
-          h: runnerLen,
-          angle: frontAng,
-          color: '#8c2228',
+          w: runnerLen,
+          h: runnerW,
+          angle: angleOf(frontInward),
+          color: '#7a2632',
         });
       }
-      const crossPos = add(frontMid, scale(frontInward, runnerLen + 0.6));
-      if (pointInPoly(crossPos, checkPoly)) {
+
+      // 2. Главный алтарь в апсиде + 2 симметричных канделябра
+      const altarDist = Math.min(depthSpan * 0.78, runnerLen + 2.0);
+      const altarPos = add(frontMid, scale(frontInward, altarDist));
+      const altarW = Math.min(2.2, Math.max(1.3, naveHalfW * 0.72));
+      if (pointInPoly(altarPos, checkPoly)) {
         room.props.push({
-          kind: 'rug',
-          pos: crossPos,
-          w: 4.6,
-          h: 1.4,
+          kind: 'altar',
+          pos: altarPos,
+          w: altarW,
+          h: 0.98,
           angle: frontAng,
-          color: '#8c2228',
         });
-      }
-
-      const altarPos = add(frontMid, scale(frontInward, depthSpan * 0.78));
-      if (canPlaceInRoom('altar', altarPos, 2.5, 1.2, frontAng, checkPoly, floor.doors, room.props, true)) {
-        room.props.push({ kind: 'altar', pos: altarPos, w: 2.5, h: 1.2, angle: frontAng });
-      } else {
-        tryPlaceAlongWall(room, checkPoly, floor.doors, 'altar', 2.2, 1.05, rng);
-      }
-
-      for (let dStep = 2.0; dStep <= runnerLen - 0.1; dStep += 1.12) {
+        const candOff = Math.min(altarW * 0.5 + 0.52, naveHalfW - 0.5);
         for (const side of [-1, 1]) {
-          const pewPos = add(
-            add(frontMid, scale(frontInward, dStep)),
-            scale(frontDir, side * 1.9)
-          );
-          if (canPlaceInRoom('pew', pewPos, 1.85, 0.5, frontAng, checkPoly, floor.doors, room.props, true)) {
-            room.props.push({ kind: 'pew', pos: pewPos, w: 1.85, h: 0.5, angle: frontAng });
+          const cp = add(altarPos, scale(frontDir, side * candOff));
+          if (pointInPoly(cp, checkPoly)) {
+            room.props.push({ kind: 'candelabra', pos: cp, w: 0.48, h: 0.48, angle: 0 });
+          }
+        }
+      } else {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'altar', 1.85, 0.95, rng);
+      }
+
+      // 2b. Резная кафедра-аналой у алтаря, исповедальня у боковой стены и люстра-колесо (Справочник Ч.4 #34/#54/#69!)
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'confessional', 1.85, 0.95, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'lectern', 0.88, 0.88, rng);
+      if (pointInPoly(runnerCenter, checkPoly)) {
+        room.props.push({ kind: 'chandelier', pos: runnerCenter, w: 1.55, h: 1.55, angle: 0, variant: 'wheel' });
+      }
+
+      // 3. Гарантированные симметричные ряды церковных скамей слева и справа от красной ковровой дорожки!
+      const sideClearW = Math.max(0, naveHalfW - runnerW * 0.5 - 0.35);
+      if (sideClearW >= 0.65) {
+        const pewW = Math.min(1.9, Math.max(0.85, sideClearW * 0.78));
+        const sideCenterOff = runnerW * 0.5 + 0.22 + pewW * 0.5;
+        const rows = Math.max(3, Math.min(5, Math.floor((runnerLen - 0.4) / 1.28)));
+        for (let r = 0; r < rows; r++) {
+          const dAlong = 1.7 + r * 1.26;
+          for (const side of [-1, 1]) {
+            const pewPos = add(add(frontMid, scale(frontInward, dAlong)), scale(frontDir, side * sideCenterOff));
+            if (pointInPoly(pewPos, room.polygon)) {
+              room.props.push({ kind: 'pew', pos: pewPos, w: pewW, h: 0.54, angle: frontAng });
+            }
           }
         }
       }
@@ -475,8 +888,8 @@ export function populateBuildingProps(
     }
 
     if (room.role === 'washroom') {
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'water_trough', 0.95, 0.52, rng);
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'barrel', 0.65, 0.65, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, budgetTier >= 2 ? 'toilet' : 'washstand', 0.80, 0.84, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'washstand', 0.92, 0.64, rng);
       continue;
     }
 
@@ -506,9 +919,9 @@ export function populateBuildingProps(
             rng
           );
         }
-        for (let k = 0; k < Math.round(5 * density); k++) {
-          tryPlaceAlongWall(room, checkPoly, floor.doors, 'barrel', 0.78, 0.78, rng);
-        }
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'wine_rack', 1.65, 0.56, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.65, 0.52, rng);
+        room.props.push({ kind: 'chandelier', pos: rc, w: 1.45, h: 1.45, angle: 0, variant: 'wheel' });
       } else {
         tryPlaceCenter(room, checkPoly, floor.doors, 'rug', 1.6, 3.6, frontAng, rng, '#4f6956', false);
         for (let t = 0; t < Math.max(3, Math.round(5 * density)); t++) {
@@ -523,7 +936,7 @@ export function populateBuildingProps(
             rng
           );
         }
-        tryPlaceAlongWall(room, checkPoly, floor.doors, 'barrel', 0.78, 0.78, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'sofa', 1.7, 0.72, rng);
       }
       continue;
     }
@@ -531,11 +944,10 @@ export function populateBuildingProps(
     if (room.role === 'tavern_lounge') {
       tryPlaceCenter(room, checkPoly, floor.doors, 'rug', 2.5, 3.4, frontAng, rng, '#4c6655', false);
       tryPlaceAlongWall(room, checkPoly, floor.doors, 'counter', 3.6, 0.88, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'wine_rack', 1.6, 0.55, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'sofa', 1.65, 0.7, rng);
       for (let t = 0; t < 3; t++) {
         tryPlaceCenter(room, checkPoly, floor.doors, 'round_table', 1.22, 1.22, frontAng, rng);
-      }
-      for (let k = 0; k < 3; k++) {
-        tryPlaceAlongWall(room, checkPoly, floor.doors, 'barrel', 0.78, 0.78, rng);
       }
       continue;
     }
@@ -549,17 +961,9 @@ export function populateBuildingProps(
       if (area > 18) {
         tryPlaceCenter(room, checkPoly, floor.doors, 'prep_table', 1.9, 0.88, frontAng, rng);
       }
-      for (let k = 0; k < Math.round(5 * density); k++) {
-        tryPlaceAlongWall(
-          room,
-          checkPoly,
-          floor.doors,
-          rng.chance(0.55) ? 'barrel' : 'crate',
-          0.76,
-          0.76,
-          rng
-        );
-      }
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'wardrobe', 1.35, 0.56, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'crate', 0.8, 0.8, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'barrel', 0.74, 0.74, rng);
       continue;
     }
 
@@ -698,56 +1102,129 @@ export function populateBuildingProps(
         );
       }
     } else if (room.role === 'council') {
-      tryPlaceCenter(room, checkPoly, floor.doors, 'feast_table', 3.4, 1.25, frontAng, rng);
+      tryPlaceCenter(room, checkPoly, floor.doors, 'negotiation_table', 3.3, 1.35, frontAng, rng);
+      room.props.push({ kind: 'chandelier', pos: rc, w: 1.4, h: 1.4, angle: 0, variant: 'crystal' });
       tryPlaceAlongWall(room, checkPoly, floor.doors, 'hearth', 1.85, 0.88, rng);
-      for (let i = 0; i < Math.max(2, Math.round(4 * density)); i++) {
-        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.65, 0.58, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'filing_cabinet', 1.75, 0.54, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'lectern', 0.86, 0.86, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'clock', 0.84, 0.72, rng);
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'globe', 0.8, 0.8, rng);
+      for (let i = 0; i < Math.max(1, Math.round(2 * density)); i++) {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.65, 0.54, rng);
       }
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.9, 0.52, rng);
     } else if (room.role === 'bedroom') {
-      const isRich = building.type === 'manor' || building.type === 'castle' || tier === 'noble';
-      const bedCol = rng.pick(BED_COLORS);
-      const bedW = isRich ? 1.52 : 1.28;
-      const bedH = isRich ? 2.08 : 1.9;
+      const bedCol = budgetTier === 0 ? rng.pick(SLUM_BED_COLORS) : rng.pick(BED_COLORS);
+      const bedW = budgetTier >= 3 ? 1.55 : budgetTier === 0 ? 1.12 : 1.32;
+      const bedH = budgetTier >= 3 ? 2.05 : budgetTier === 0 ? 1.75 : 1.88;
+      const bedVar: PropItem['variant'] =
+        budgetTier === 0 ? 'slum' : budgetTier >= 3 ? 'canopy' : 'common';
+      // Кровать ВСЕГДА ставится изголовьем к стене (никогда не переворачивается боком!)
       const placedBed =
-        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bed', bedW, bedH, rng, bedCol) ||
-        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bed', bedH, bedW, rng, bedCol) ||
-        tryPlaceCenter(room, checkPoly, floor.doors, 'bed', bedW, bedH, baseAngle, rng, bedCol);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bed', bedW, bedH, rng, bedCol, true, bedVar) ||
+        tryPlaceCenter(room, checkPoly, floor.doors, 'bed', bedW, bedH, baseAngle, rng, bedCol, true, true, bedVar);
 
-      if (placedBed && area > 15 && rng.chance(0.5 * density)) {
-        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bed', 1.2, 1.85, rng, rng.pick(BED_COLORS));
+      if (placedBed && area > 16 && budgetTier <= 2 && rng.chance(0.45 * density)) {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bed', 1.22, 1.82, rng, rng.pick(BED_COLORS));
       }
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'wardrobe', 1.45, 0.6, rng);
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.02, 0.56, rng);
-      if (isRich) {
-        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.35, 0.54, rng);
-      }
-      if (area > 11 && rng.chance(0.55 * density)) {
-        tryPlaceCenter(room, checkPoly, floor.doors, 'round_table', 0.96, 0.96, baseAngle, rng);
+
+      if (budgetTier === 0) {
+        // Рабочий: кровать + окованный сундук + ящик + табурет/лавка
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 0.92, 0.54, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'crate', 0.74, 0.74, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.15, 0.45, rng);
+      } else if (budgetTier === 1) {
+        // Горожанин: кровать + платяной шкаф + сундук + прикроватная тумбочка + коврик!
+        if (area > 10) {
+          tryPlaceCenter(room, checkPoly, floor.doors, 'rug', Math.min(2.2, Math.sqrt(area) * 0.46), Math.min(1.6, Math.sqrt(area) * 0.36), baseAngle, rng, rng.pick(RUG_COLORS), false);
+        }
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'wardrobe', 1.35, 0.56, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.0, 0.58, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'nightstand', 0.6, 0.52, rng);
+      } else if (budgetTier === 2) {
+        // Купцы: + коврик + шкаф + письменный стол + сундук
+        if (area > 9) {
+          tryPlaceCenter(room, checkPoly, floor.doors, 'rug', Math.min(2.6, Math.sqrt(area) * 0.52), Math.min(1.85, Math.sqrt(area) * 0.4), baseAngle, rng, rng.pick(RUG_COLORS), false);
+        }
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'wardrobe', 1.45, 0.6, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.06, 0.6, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'desk', 1.35, 0.76, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'nightstand', 0.6, 0.54, rng);
+      } else {
+        // Знать / Поместья / Замки: королевские покои (ковёр + шкаф + стол + книжный шкаф + сундук + канделябр + цветок)
+        if (area > 10) {
+          tryPlaceCenter(room, checkPoly, floor.doors, 'rug', Math.min(3.1, Math.sqrt(area) * 0.56), Math.min(2.15, Math.sqrt(area) * 0.44), baseAngle, rng, rng.pick(RUG_COLORS), false);
+        }
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'wardrobe', 1.5, 0.62, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'desk', 1.45, 0.82, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.45, 0.54, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.1, 0.64, rng, undefined, true, chestVariant);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'washstand', 0.92, 0.66, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'folding_screen', 1.55, 0.5, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'clock', 0.82, 0.7, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'potted_plant', 0.58, 0.58, rng);
       }
     } else if (room.role === 'storage') {
-      const items = Math.max(3, Math.round(Math.min(10, area / 4.0) * density));
+      // Склад / кладовая: все ящики, бочки и винные стойки плотно расставлены ПО СТЕНАМ (0 ящиков, болтающихся по центру!)
+      const items = Math.max(3, Math.round(Math.min(12, area / 3.2) * density));
+      if (budgetTier >= 2 && area > 10) {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'wine_rack', 1.65, 0.58, rng);
+      }
       for (let k = 0; k < items; k++) {
-        const isBarrel = rng.chance(0.5);
+        const isBarrel = rng.chance(0.48);
         tryPlaceAlongWall(
           room,
           checkPoly,
           floor.doors,
           isBarrel ? 'barrel' : 'crate',
-          isBarrel ? 0.8 : 0.88,
-          isBarrel ? 0.8 : 0.88,
+          isBarrel ? 0.78 : 0.86,
+          isBarrel ? 0.78 : 0.86,
           rng
         );
       }
-      if (area > 14 && rng.chance(0.6 * density)) {
-        tryPlaceCenter(room, checkPoly, floor.doors, 'crate', 0.95, 0.95, baseAngle, rng);
+      if (budgetTier >= 2) {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.02, 0.6, rng, undefined, true, chestVariant);
       }
     } else {
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'hearth', 1.5, 0.8, rng);
-      tryPlaceCenter(room, checkPoly, floor.doors, 'table', 1.85, 0.98, baseAngle, rng);
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.48, 0.56, rng);
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.02, 0.56, rng);
-      tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.5, 0.5, rng);
+      // Общий зал / прихожая — строго по бюджету дома!
+      tryPlaceAlongWall(room, checkPoly, floor.doors, 'hearth', budgetTier >= 3 ? 1.65 : 1.4, 0.8, rng);
+      const prevL = room.props.length;
+      const placedT = tryPlaceCenter(
+        room,
+        checkPoly,
+        floor.doors,
+        'table',
+        budgetTier === 0 ? 1.45 : budgetTier >= 3 ? 2.2 : 1.8,
+        budgetTier === 0 ? 0.88 : 1.0,
+        baseAngle,
+        rng,
+        undefined,
+        true,
+        true,
+        tableVariant
+      );
+      if (placedT && budgetTier >= 2 && area > 10) {
+        const tp = room.props[prevL];
+        room.props.splice(prevL, 0, {
+          kind: 'rug',
+          pos: { ...tp.pos },
+          w: tp.w + 1.15,
+          h: tp.h + 1.0,
+          angle: tp.angle,
+          color: rng.pick(RUG_COLORS),
+        });
+      }
+      if (budgetTier >= 1) {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'chest', 1.02, 0.58, rng, undefined, true, chestVariant);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bench', 1.48, 0.5, rng);
+      }
+      if (budgetTier >= 2) {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'bookshelf', 1.5, 0.54, rng);
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'potted_plant', 0.58, 0.58, rng);
+      }
+      if (budgetTier >= 3) {
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'sofa', 1.65, 0.7, rng, '#6e3a3a');
+        tryPlaceAlongWall(room, checkPoly, floor.doors, 'candelabra', 0.48, 0.48, rng);
+      }
     }
   }
 }
@@ -779,10 +1256,43 @@ export function generateStreetProps(
   const greenD = config.greeneryDensity;
   const districtById = new Map<string, District>(districts.map((d) => [d.id, d]));
 
+  // 100% СИНХРОНИЗАЦИЯ С РЕНДЕРОМ (v52): отфильтровываем из дыр `pavedSurface` ровно те же
+  // обрезки, что замащивает `terrain.ts` (`isPavedGreenSliver`) ->
+  // НИ ОДНО дерево, куст, живая изгородь или клумба НИКОГДА не прорастут сквозь брусчатку!
+  const effectivePavedSurface = pavedSurface.map((pwh) => ({
+    outer: pwh.outer,
+    holes: pwh.holes.filter((h) => !isPavedGreenSliver(h, Boolean(config.urbanizedPaving))),
+  }));
+
   const isOnAnyRoad = (pt: Vec2, extraPad = 0.2): boolean => {
-    if (pavedSurface.some((pwh) => pointInPolyWithHoles(pt, pwh))) return true;
+    const checkPts: Vec2[] =
+      extraPad > 0.08
+        ? [
+            pt,
+            { x: pt.x + extraPad, y: pt.y },
+            { x: pt.x - extraPad, y: pt.y },
+            { x: pt.x, y: pt.y + extraPad },
+            { x: pt.x, y: pt.y - extraPad },
+          ]
+        : [pt];
+
+    for (const cp of checkPts) {
+      if (effectivePavedSurface.some((pwh) => pointInPolyWithHoles(cp, pwh))) return true;
+    }
     for (const sr of suburbRoads) {
       if (nearestOnPolyline(pt, sr.points).dist < sr.width * 0.5 + extraPad) return true;
+    }
+    return false;
+  };
+
+  const allGardenBeds: Polygon[] = blocks.flatMap((blk) => blk.gardenBeds);
+  const isNearAnyGardenBed = (pt: Vec2, pad = 0.85): boolean => {
+    for (const bed of allGardenBeds) {
+      if (bed.length < 3) continue;
+      if (pointInPoly(pt, bed)) return true;
+      for (const [b1, b2] of polyEdges(bed)) {
+        if (pointToSegmentDist(pt, b1, b2) < pad) return true;
+      }
     }
     return false;
   };
@@ -797,8 +1307,22 @@ export function generateStreetProps(
   const isOnRiverBank = (pt: Vec2): boolean =>
     river ? river.bankPolys.some((bp) => pointInPoly(pt, bp)) : false;
 
+  const bridgeExclusionPolys: Polygon[] = bridges.map((br) => {
+    const bDir: Vec2 = { x: Math.cos(br.angle), y: Math.sin(br.angle) };
+    const bSide: Vec2 = { x: -bDir.y, y: bDir.x };
+    const hl = br.length * 0.5 + 4.8;
+    const hw = br.width * 0.5 + 1.8;
+    return [
+      add(add(br.center, scale(bDir, -hl)), scale(bSide, -hw)),
+      add(add(br.center, scale(bDir, hl)), scale(bSide, -hw)),
+      add(add(br.center, scale(bDir, hl)), scale(bSide, hw)),
+      add(add(br.center, scale(bDir, -hl)), scale(bSide, hw)),
+    ];
+  });
+
   const isOnBridge = (pt: Vec2): boolean =>
-    bridges.some((br) => pointInPoly(pt, br.polygon));
+    bridges.some((br) => pointInPoly(pt, br.polygon)) ||
+    bridgeExclusionPolys.some((bp) => pointInPoly(pt, bp));
 
   const isOnInnerOrOuterFort = (pt: Vec2, pad = 1.2): boolean => {
     if (innerWall) {
@@ -826,7 +1350,7 @@ export function generateStreetProps(
     yardBox: b.yardPoly ? polyBounds(b.yardPoly) : null,
   }));
 
-  const isClearOfAllBuildings = (pt: Vec2, radius: number, ignoreYards = false): boolean => {
+  const isClearOfAllBuildings = (pt: Vec2, radius = 0, ignoreYards = false): boolean => {
     const margin = radius + 0.55;
     for (const item of buildingBoxes) {
       const { b, box, yardBox } = item;
@@ -901,7 +1425,22 @@ export function generateStreetProps(
       placeInYard('anvil', 1.1, 0.72, frontAng);
       placeInYard('barrel', 0.8, 0.8, 0);
     } else if (b.yardKind === 'patio') {
-      if (b.type === 'tavern') {
+      if (b.type === 'fighters_guild' || b.type === 'guard_hq') {
+      placeInYard('training_dummy', 0.9, 0.9, frontAng);
+      placeInYard('training_dummy', 0.9, 0.9, frontAng + 0.35);
+      placeInYard('weapon_rack', 1.6, 0.55, frontAng);
+      placeInYard('bench', 1.5, 0.5, frontAng);
+    } else if (b.type === 'royal_palace' || b.type === 'grand_estate' || b.type === 'abbey') {
+      placeInYard('fountain', 2.4, 2.4, 0);
+      placeInYard('flowerbed', 2.1, 1.0, frontAng);
+      placeInYard('flowerbed', 2.1, 1.0, frontAng);
+      placeInYard('bench', 1.6, 0.5, frontAng);
+      placeInYard('bench', 1.6, 0.5, frontAng + Math.PI * 0.5);
+    } else if (b.type === 'alchemist_lab' || b.type === 'hospital') {
+      placeInYard('flowerbed', 2.1, 1.0, frontAng);
+      placeInYard('flowerbed', 2.1, 1.0, frontAng);
+      placeInYard('bench', 1.5, 0.5, frontAng);
+    } else if (b.type === 'tavern') {
         placeInYard('round_table', 1.35, 1.35, 0);
         placeInYard('round_table', 1.35, 1.35, 0);
         placeInYard('water_trough', 1.55, 0.62, frontAng);
@@ -1010,6 +1549,185 @@ export function generateStreetProps(
     }
 
     // Ящики и бочки вдоль ступенчатых деревянных причалов-настилов
+    // --- 0.6. ЖИВЫЕ ПОРТОВЫЕ ГРУЗЫ НА КАМЕННОЙ ПЛАТФОРМЕ (v33):
+    // Вместо пустых одиноких повозок — плотные штабеля ящиков, бочек, корабельного леса и торговые лотки
+    // у оснований пирсов, верфей и перед портовыми складами!
+    if (streetD > 0.1 && sea.quayPoly.length >= 3) {
+      const seaOutV: Vec2 =
+        sea.side === 'south'
+          ? { x: 0, y: 1 }
+          : sea.side === 'north'
+            ? { x: 0, y: -1 }
+            : sea.side === 'east'
+              ? { x: 1, y: 0 }
+              : { x: -1, y: 0 };
+      const seaInV = scale(seaOutV, -1);
+      const alongV = perp(seaOutV);
+      const quayAng = angleOf(alongV);
+      const safeQuay = offsetPoly(sea.quayPoly, 1.0);
+
+      const canPlaceHarborCargo = (pt: Vec2, rad: number): boolean => {
+        if (safeQuay.length >= 3 && !pointInPoly(pt, safeQuay)) return false;
+        if (pointInPoly(pt, wallOuterPoly)) return false;
+        if (isInWaterOrMoat(pt) || isOnBridge(pt) || isOnInnerOrOuterFort(pt, 0.9)) return false;
+        if (!isClearOfAllBuildings(pt, rad + 0.55)) return false;
+        if ((sea.dryDocks ?? []).some((dd) => pointInPoly(pt, dd.basinPoly) || pointInPoly(pt, dd.wallPoly))) {
+          return false;
+        }
+        if (props.some((pr) => dist(pt, pr.pos) < (pr.w + rad * 2) * 0.45)) return false;
+        return true;
+      };
+
+      const spawnCargoCluster = (centerPt: Vec2, kindMode: 'crates' | 'timber' | 'market') => {
+        if (kindMode === 'timber') {
+          if (canPlaceHarborCargo(centerPt, 1.35)) {
+            props.push({
+              kind: 'timber_pile',
+              pos: centerPt,
+              w: 2.7,
+              h: 1.2,
+              angle: quayAng + rng.range(-0.08, 0.08),
+            });
+          }
+          for (const off of [
+            { u: 1.9, v: 0.35 },
+            { u: -1.8, v: -0.25 },
+            { u: 1.4, v: -0.65 },
+          ]) {
+            const p = add(add(centerPt, scale(alongV, off.u)), scale(seaInV, off.v));
+            if (canPlaceHarborCargo(p, 0.45)) {
+              props.push({
+                kind: rng.chance(0.5) ? 'barrel' : 'crate',
+                pos: p,
+                w: 0.78,
+                h: 0.78,
+                angle: quayAng + rng.range(-0.15, 0.15),
+              });
+            }
+          }
+          return;
+        }
+
+        if (kindMode === 'market') {
+          if (canPlaceHarborCargo(centerPt, 1.15)) {
+            props.push({
+              kind: 'stall',
+              pos: centerPt,
+              w: 2.2,
+              h: 1.15,
+              angle: quayAng,
+              color: rng.pick(STALL_COLORS),
+            });
+          }
+          const bPt = add(centerPt, scale(alongV, 1.7));
+          if (canPlaceHarborCargo(bPt, 0.45)) {
+            props.push({ kind: 'barrel', pos: bPt, w: 0.76, h: 0.76, angle: 0 });
+          }
+          return;
+        }
+
+        // Плотный грузовой штабель из 4–6 ящиков и бочек!
+        const offsets = [
+          { u: -0.85, v: -0.45 },
+          { u: 0.05, v: -0.45 },
+          { u: 0.95, v: -0.42 },
+          { u: -0.5, v: 0.48 },
+          { u: 0.45, v: 0.5 },
+          { u: 1.35, v: 0.35 },
+        ];
+        for (const off of offsets) {
+          if (!rng.chance(0.84)) continue;
+          const p = add(add(centerPt, scale(alongV, off.u)), scale(seaInV, off.v));
+          if (!canPlaceHarborCargo(p, 0.42)) continue;
+          const isBarrel = rng.chance(0.42);
+          props.push({
+            kind: isBarrel ? 'barrel' : 'crate',
+            pos: p,
+            w: isBarrel ? 0.76 : 0.82,
+            h: isBarrel ? 0.76 : 0.82,
+            angle: quayAng + rng.range(-0.18, 0.18),
+          });
+        }
+      };
+
+      // 1) Грузовые штабеля по обе стороны основания каждого грузового пирса
+      for (const pr of sea.piers) {
+        if (pr.style !== 'wood') continue;
+        for (const sgn of [-1, 1]) {
+          const base = add(add(pr.start, scale(seaInV, 3.6)), scale(alongV, sgn * (pr.width * 0.5 + 3.2)));
+          spawnCargoCluster(base, rng.chance(0.75) ? 'crates' : 'market');
+        }
+      }
+
+      // 2) Штабеля корабельного леса и бочек смолы рядом с каждой верфью
+      for (const dd of sea.dryDocks ?? []) {
+        for (const sgn of [-1, 1]) {
+          const base = add(add(dd.pos, scale(seaInV, dd.length * 0.35)), scale(alongV, sgn * (dd.width * 0.5 + 4.4)));
+          spawnCargoCluster(base, 'timber');
+        }
+      }
+
+      // 3) Товарные ящики, бочки, тележки и рыночные лотки перед фасадами портовых зданий
+      for (const b of buildings) {
+        const bc = polyCentroid(b.footprint);
+        if (!pointInPoly(bc, sea.quayPoly) || b.isLighthouse) continue;
+        const fm = mid(b.frontEdge[0], b.frontEdge[1]);
+        const fDir = norm(sub(b.frontEdge[1], b.frontEdge[0]));
+        let fOut = perp(fDir);
+        if (dot(fOut, sub(fm, bc)) < 0) fOut = scale(fOut, -1);
+        const clusterPt = add(fm, scale(fOut, 1.8));
+        if (b.type === 'warehouse') {
+          spawnCargoCluster(clusterPt, 'crates');
+        } else if (b.type === 'shop') {
+          spawnCargoCluster(clusterPt, rng.chance(0.65) ? 'market' : 'crates');
+        } else if (b.type === 'tavern') {
+          spawnCargoCluster(clusterPt, 'crates');
+          const benchPt = add(add(fm, scale(fOut, 1.25)), scale(fDir, -2.2));
+          if (canPlaceHarborCargo(benchPt, 0.65)) {
+            props.push({ kind: 'bench', pos: benchPt, w: 1.65, h: 0.52, angle: angleOf(fDir) });
+          }
+        } else if (b.type === 'smithy') {
+          spawnCargoCluster(clusterPt, 'timber');
+        } else if (rng.chance(0.55)) {
+          spawnCargoCluster(clusterPt, 'crates');
+        }
+      }
+
+      // 4) Оживлённый причальный променад вдоль всей набережной (грузы, шатры, тележки и фонари — v45)
+      if (sea.coastLine.length >= 6) {
+        const qS = Math.floor(sea.coastLine.length * 0.11);
+        const qE = Math.ceil(sea.coastLine.length * 0.89);
+        for (let ci = qS; ci <= qE; ci += 2) {
+          const cp = sea.coastLine[ci];
+          const promPt = add(cp, scale(seaInV, 3.0));
+          const mode = ci % 6 === 0 ? 'market' : ci % 4 === 0 ? 'timber' : 'crates';
+          spawnCargoCluster(promPt, mode);
+
+          // Тележка грузчиков на променаде
+          if (ci % 4 === 1) {
+            const cartPt = add(cp, scale(seaInV, 4.6));
+            if (canPlaceHarborCargo(cartPt, 1.15)) {
+              props.push({
+                kind: 'handcart',
+                pos: cartPt,
+                w: 1.9,
+                h: 1.0,
+                angle: quayAng + rng.range(-0.22, 0.22),
+              });
+            }
+          }
+
+          // Портовые фонари вдоль набережной и проспекта
+          if (ci % 3 === 0) {
+            const lampPt = add(cp, scale(seaInV, 1.45));
+            if (canPlaceHarborCargo(lampPt, 0.35) && !props.some((pr) => pr.kind === 'lamp' && dist(pr.pos, lampPt) < 6.5)) {
+              props.push({ kind: 'lamp', pos: lampPt, w: 0.45, h: 0.45, angle: 0 });
+            }
+          }
+        }
+      }
+    }
+
     if (streetD > 0.1) {
       for (const bw of sea.boardwalks ?? []) {
         const bc = polyCentroid(bw.polygon);
@@ -1072,6 +1790,24 @@ export function generateStreetProps(
           h: Math.min(2.8, pl.radius * 0.42),
           angle: 0,
         });
+      } else if (pl.centerpiece === 'execution') {
+        // Лобное место / Площадь казни (эшафот с виселицей, плахой и позорным столбом!)
+        props.push({
+          kind: 'scaffold',
+          pos: pl.center,
+          w: Math.min(4.6, Math.max(3.4, pl.radius * 0.56)),
+          h: Math.min(4.6, Math.max(3.4, pl.radius * 0.56)),
+          angle: 0,
+        });
+      } else if (pl.centerpiece === 'herald') {
+        // Площадь глашатая (трибуна оглашения указов с колоколом и доской объявлений!)
+        props.push({
+          kind: 'herald_podium',
+          pos: pl.center,
+          w: Math.min(3.4, Math.max(2.6, pl.radius * 0.44)),
+          h: Math.min(3.4, Math.max(2.6, pl.radius * 0.44)),
+          angle: 0,
+        });
       } else if (pl.centerpiece === 'well') {
         props.push({ kind: 'well', pos: pl.center, w: 1.9, h: 1.9, angle: 0 });
       }
@@ -1118,73 +1854,100 @@ export function generateStreetProps(
       }
     }
 
-    // 2. Повозки и фонари
-    const mainRoads = roads.filter((r) => r.tier === 'main');
-    const desiredCarts = Math.round(6 * streetD);
-    let placedCarts = 0;
-
-    for (let attempt = 0; attempt < desiredCarts * 12 && placedCarts < desiredCarts; attempt++) {
-      const r = rng.pick(mainRoads);
-      if (!r || r.points.length < 5) continue;
-      const idx = rng.int(2, r.points.length - 3);
-      const p = r.points[idx];
-      const tangent = norm(sub(r.points[idx + 1], r.points[idx - 1]));
-      const side = rng.chance(0.5) ? 1 : -1;
-      const pos = add(p, scale(perp(tangent), side * (r.width * 0.2)));
-
-      if (isInWaterOrMoat(pos) || isOnBridge(pos) || isOnInnerOrOuterFort(pos)) continue;
-      if (plazas.some((pl) => dist(pos, pl.center) < pl.radius + 1.6)) continue;
-      if (props.some((pr) => dist(pos, pr.pos) < 5.0)) continue;
-      if (!isClearOfAllBuildings(pos, 1.3)) continue;
-
-      props.push({
-        kind: 'cart',
-        pos,
-        w: 2.45,
-        h: 1.2,
-        angle: angleOf(tangent) + rng.range(-0.08, 0.08),
-      });
-      placedCarts++;
-    }
-
-    for (const r of roads) {
-      if (r.tier === 'alley' || r.points.length < 4) continue;
-      const stride = r.tier === 'main' ? 7 : 10;
-      for (let i = 3; i < r.points.length - 3; i += stride) {
-        if (!rng.chance(0.6 * streetD)) continue;
-        const p = r.points[i];
-        const tangent = norm(sub(r.points[i + 1], r.points[i - 1]));
-        const side = i % 2 === 0 ? 1 : -1;
-        const pos = add(p, scale(perp(tangent), side * (r.width * 0.5 + 0.34)));
-
-        if (isOnAnyRoad(pos, 0.1) || isInWaterOrMoat(pos) || isOnBridge(pos) || isOnInnerOrOuterFort(pos, 0.8)) {
-          continue;
-        }
-        if (!isClearOfAllBuildings(pos, 0.25)) continue;
-        if (props.some((pr) => pr.kind === 'lamp' && dist(pos, pr.pos) < 6.0)) continue;
-
-        props.push({ kind: 'lamp', pos, w: 0.45, h: 0.45, angle: 0 });
+    // 2. ФОРМАЛИЗОВАННЫЙ СКРИПТ РИТМИЧНОЙ УЛИЧНОЙ МЕБЕЛИ, БУЛЬВАРОВ И БАЗАРНЫХ ТУПИКОВ (v58)!
+    const urbanPavedRoads = roads.filter((r) => r.tier !== 'dirt' && !r.id.startsWith('r_port_') && r.points.length >= 2);
+    const isInDrivingLane = (pt: Vec2, pad = 0.0): boolean => {
+      for (const r of urbanPavedRoads) {
+        if (nearestOnPolyline(pt, r.points).dist < r.width * 0.44 + pad) return true;
       }
-    }
+      return false;
+    };
+    const isNearDoorway = (pt: Vec2, rad = 1.35): boolean => {
+      for (const b of buildings) {
+        const fl = b.floors[0];
+        if (!fl) continue;
+        for (const d of fl.doors) {
+          if (d.isEntrance && dist(pt, mid(d.a, d.b)) < rad) return true;
+        }
+      }
+      return false;
+    };
+    const isNearIntersection = (pt: Vec2, roadId: string, pad = 1.8): boolean => {
+      for (const r of urbanPavedRoads) {
+        if (r.id === roadId) continue;
+        if (nearestOnPolyline(pt, r.points).dist < r.width * 0.5 + pad) return true;
+      }
+      return false;
+    };
 
-    const crateCount = Math.round(buildings.length * 0.38 * streetD);
-    for (let i = 0; i < crateCount; i++) {
-      const b = rng.pick(buildings);
-      if (!b || b.type === 'temple' || b.type === 'townhall') continue;
-      const [e1, e2] = rng.pick(polyEdges(b.footprint));
-      const dir = norm(sub(e2, e1));
-      const outward = scale(perp(dir), -1);
-      const pos = add(lerp(e1, e2, rng.range(0.25, 0.75)), scale(outward, 0.65));
-      if (isOnAnyRoad(pos, 0.2) || isInWaterOrMoat(pos) || isOnInnerOrOuterFort(pos, 0.6)) continue;
-      if (buildings.some((ob) => pointInPoly(pos, ob.footprint))) continue;
-      if (props.some((pr) => dist(pos, pr.pos) < 1.15)) continue;
-      props.push({
-        kind: rng.chance(0.55) ? 'barrel' : 'crate',
-        pos,
-        w: 0.74,
-        h: 0.74,
-        angle: rng.range(0, Math.PI),
-      });
+    const streetCheckers: DecorEnvCheckers = {
+      isInDrivingLane,
+      isOnAnyRoad,
+      isInWaterOrMoat,
+      isOnBridge,
+      isOnRiverBank,
+      isOnInnerOrOuterFort,
+      isNearAnyGardenBed,
+      isClearOfAllBuildings,
+      isNearDoorway,
+      isNearIntersection,
+    };
+
+    runRhythmicStreetDecorScript(
+      config,
+      roads,
+      plazas,
+      buildings,
+      river,
+      sea,
+      wallOuterPoly,
+      streetCheckers,
+      props,
+      rng
+    );
+    runChaoticCulDeSacBazaarScript(config, roads, streetCheckers, props, rng);
+  }
+
+  // --- 2.5. Общественные многоместные уборные (`public_latrine`) у таверн, казарм, базаров и арены (v77)! ---
+  if (streetD > 0.05) {
+    for (const b of buildings) {
+      if (b.type !== 'tavern' && b.type !== 'barracks' && b.type !== 'grand_bazaar' && b.type !== 'arena') {
+        continue;
+      }
+      if (b.footprint.length < 3) continue;
+      const fDir = norm(sub(b.frontEdge[1], b.frontEdge[0]));
+      let backOut = perp(fDir);
+      const bCen = polyCentroid(b.footprint);
+      const bb = polyBounds(b.footprint);
+      if (dot(backOut, sub(bCen, mid(b.frontEdge[0], b.frontEdge[1]))) < 0) backOut = scale(backOut, -1);
+
+      for (const angOff of [0, Math.PI * 0.5, -Math.PI * 0.5]) {
+        const dirTry =
+          angOff === 0
+            ? backOut
+            : {
+                x: backOut.x * Math.cos(angOff) - backOut.y * Math.sin(angOff),
+                y: backOut.x * Math.sin(angOff) + backOut.y * Math.cos(angOff),
+              };
+        const latPt = add(bCen, scale(dirTry, Math.max(bb.w, bb.h) * 0.5 + 1.55));
+        if (
+          pointInPoly(latPt, wallOuterPoly) &&
+          isClearOfAllBuildings(latPt, 1.25) &&
+          !isOnAnyRoad(latPt, 1.0) &&
+          !isInWaterOrMoat(latPt) &&
+          !isOnBridge(latPt) &&
+          !props.some((pr) => dist(pr.pos, latPt) < 2.2)
+        ) {
+          props.push({
+            kind: 'public_latrine',
+            pos: latPt,
+            w: 2.35,
+            h: 1.32,
+            angle: angleOf(fDir),
+          });
+          break;
+        }
+      }
     }
   }
 
@@ -1242,7 +2005,7 @@ export function generateStreetProps(
     }
   }
 
-  // --- 5. Внутренние дворы кварталов (колодцы, УЛИЧНЫЕ СОРТИРЫ в бедных/простых кварталах, изгороди, зелень) ---
+  // --- 5. Внутренние дворы, ГОРОДСКИЕ ПАРКИ и СТИХИЙНЫЕ РЫНКИ НА ПЛИТКЕ (v57)! ---
   for (const blk of blocks) {
     if (blk.courtyardPoly.length < 3) continue;
     const courtArea = polyArea(blk.courtyardPoly);
@@ -1256,27 +2019,97 @@ export function generateStreetProps(
     const cb = polyBounds(zone);
     const courtCenter = polyCentroid(zone);
 
-    if (
-      streetD > 0.25 &&
-      courtArea > 34 &&
-      rng.chance(0.42 * streetD) &&
-      pointInPoly(courtCenter, zone) &&
-      !isOnAnyRoad(courtCenter, 0.4) &&
-      !isInWaterOrMoat(courtCenter) &&
-      !isOnInnerOrOuterFort(courtCenter, 1.2) &&
-      isClearOfAllBuildings(courtCenter, 1.2) &&
-      !citadels.some((c) => pointInPoly(courtCenter, c.outerPoly))
-    ) {
-      props.push({ kind: 'well', pos: courtCenter, w: 1.55, h: 1.55, angle: 0 });
+    // 5A-5C. ФОРМАЛИЗОВАННЫЕ СКРИПТЫ: ГОРОДСКИЕ ПАРКИ, СТИХИЙНЫЕ РЫНКИ/ОБОЗЫ/ЯРМАРКИ И ЛИЧНЫЕ САДЫ (v58)!
+    const blkCheckers: DecorEnvCheckers = {
+      isInDrivingLane: (pt, pad = 0) =>
+        roads.some((r) => r.tier !== 'dirt' && r.points.length >= 2 && nearestOnPolyline(pt, r.points).dist < r.width * 0.44 + pad),
+      isOnAnyRoad,
+      isInWaterOrMoat,
+      isOnBridge,
+      isOnRiverBank,
+      isOnInnerOrOuterFort,
+      isNearAnyGardenBed,
+      isClearOfAllBuildings,
+      isNearDoorway: () => false,
+      isNearIntersection: () => false,
+    };
+    if (runBlockEventScript(blk, blkDist, config, citadels, blkCheckers, props, rng)) {
+      continue;
     }
 
-    // Уличные деревянные сортиры (outhouse) ТОЛЬКО во дворах бедных/ремесленных/обычных кварталов (НИКОГДА у знати!)
-    if (!isRichBlock && streetD > 0.2 && courtArea > 18 && rng.chance(blkDist?.type === 'slums' ? 0.82 : 0.48)) {
+    if (streetD > 0.25 && courtArea > 36 && rng.chance(0.42 * streetD)) {
+      // Ищем чистое место под колодец (сначала центр, если там огород — аккуратно сдвигаем рядом с ним!)
+      const wellCands: Vec2[] = [
+        courtCenter,
+        { x: courtCenter.x + 2.6, y: courtCenter.y },
+        { x: courtCenter.x - 2.6, y: courtCenter.y },
+        { x: courtCenter.x, y: courtCenter.y + 2.4 },
+        { x: courtCenter.x, y: courtCenter.y - 2.4 },
+      ];
+      for (const wc of wellCands) {
+        if (
+          pointInPoly(wc, zone) &&
+          !isOnAnyRoad(wc, 0.85) &&
+          !isInWaterOrMoat(wc) &&
+          !isOnInnerOrOuterFort(wc, 1.2) &&
+          !isNearAnyGardenBed(wc, 1.15) &&
+          isClearOfAllBuildings(wc, 1.35) &&
+          !citadels.some((c) => pointInPoly(wc, c.outerPoly)) &&
+          !props.some((pr) => dist(wc, pr.pos) < (pr.w + 1.55) * 0.65)
+        ) {
+          const isNobleGarden = blkDist?.type === 'noble' && courtArea > 50;
+          props.push({
+            kind: isNobleGarden ? 'fountain' : 'well',
+            pos: wc,
+            w: isNobleGarden ? 2.1 : 1.55,
+            h: isNobleGarden ? 2.1 : 1.55,
+            angle: 0,
+          });
+          break;
+        }
+      }
+    }
+
+    // УХОЖЕННЫЕ ДЕКОРАТИВНЫЕ САДЫ (клумбы и скамейки) во дворах Знатного, Торгового и Жилого районов (v36)!
+    if (
+      greenD > 0.15 &&
+      courtArea > 32 &&
+      (isRichBlock || (blkDist?.type === 'residential' && blk.gardenBeds.length === 0))
+    ) {
+      const flowerTarget = isRichBlock ? 2 : 1;
+      let flowersPlaced = 0;
+      for (let att = 0; att < 14 && flowersPlaced < flowerTarget; att++) {
+        const pt: Vec2 = { x: rng.range(cb.minX + 0.8, cb.maxX - 0.8), y: rng.range(cb.minY + 0.8, cb.maxY - 0.8) };
+        if (!pointInPoly(pt, zone) || isOnAnyRoad(pt, 1.25) || isInWaterOrMoat(pt)) continue;
+        if (isNearAnyGardenBed(pt, 1.1) || !isClearOfAllBuildings(pt, 1.3)) continue;
+        if (props.some((pr) => dist(pt, pr.pos) < (pr.w + 2.1) * 0.6)) continue;
+        props.push({
+          kind: 'flowerbed',
+          pos: pt,
+          w: 2.1,
+          h: 1.05,
+          angle: rng.pick([0, Math.PI * 0.5]),
+        });
+        flowersPlaced++;
+      }
+      if (isRichBlock && rng.chance(0.7)) {
+        for (let att = 0; att < 10; att++) {
+          const pt: Vec2 = { x: rng.range(cb.minX + 0.8, cb.maxX - 0.8), y: rng.range(cb.minY + 0.8, cb.maxY - 0.8) };
+          if (!pointInPoly(pt, zone) || isOnAnyRoad(pt, 0.85) || isInWaterOrMoat(pt)) continue;
+          if (!isClearOfAllBuildings(pt, 1.1) || props.some((pr) => dist(pt, pr.pos) < 1.9)) continue;
+          props.push({ kind: 'bench', pos: pt, w: 1.55, h: 0.5, angle: rng.pick([0, Math.PI * 0.5]) });
+          break;
+        }
+      }
+    }
+
+    // Уличные деревянные сортиры (outhouse) ТОЛЬКО внутри просторных закрытых дворов (courtArea >= 32, не у мостов и улиц!)
+    if (!isRichBlock && streetD > 0.2 && courtArea >= 32 && rng.chance(blkDist?.type === 'slums' ? 0.78 : 0.44)) {
       for (let att = 0; att < 12; att++) {
         const pt: Vec2 = { x: rng.range(cb.minX, cb.maxX), y: rng.range(cb.minY, cb.maxY) };
-        if (!pointInPoly(pt, zone) || isOnAnyRoad(pt, 0.5) || isInWaterOrMoat(pt)) continue;
+        if (!pointInPoly(pt, zone) || isOnAnyRoad(pt, 0.75) || isInWaterOrMoat(pt) || isOnBridge(pt)) continue;
         if (blk.paths.some(([pa, pb]) => pointToSegmentDist(pt, pa, pb) < 1.1)) continue;
-        if (blk.gardenBeds.some((bed) => pointInPoly(pt, bed))) continue;
+        if (isNearAnyGardenBed(pt, 0.95)) continue;
         if (!isClearOfAllBuildings(pt, 0.85)) continue;
         if (props.some((pr) => dist(pt, pr.pos) < 1.8)) continue;
         props.push({
@@ -1297,11 +2130,23 @@ export function generateStreetProps(
         const dir = norm(sub(f2, f1));
         const inward = perp(dir);
         const pos = add(mid(f1, f2), scale(inward, 0.5));
-        if (pointInPoly(pos, blk.courtyardPoly) && isClearOfAllBuildings(pos, 0.45)) {
+        const hwLen = Math.min(flen * 0.82, 3.2);
+        const hEndA = add(pos, scale(dir, -hwLen * 0.48));
+        const hEndB = add(pos, scale(dir, hwLen * 0.48));
+        const hedgeClear =
+          pointInPoly(pos, blk.courtyardPoly) &&
+          pointInPoly(hEndA, blk.courtyardPoly) &&
+          pointInPoly(hEndB, blk.courtyardPoly) &&
+          !isOnAnyRoad(pos, 0.85) &&
+          !isOnAnyRoad(hEndA, 0.75) &&
+          !isOnAnyRoad(hEndB, 0.75) &&
+          !isInWaterOrMoat(pos) &&
+          isClearOfAllBuildings(pos, 0.55);
+        if (hedgeClear) {
           props.push({
             kind: 'hedge',
             pos,
-            w: Math.min(flen * 0.82, 3.2),
+            w: hwLen,
             h: 0.72,
             angle: angleOf(dir),
           });
@@ -1316,13 +2161,12 @@ export function generateStreetProps(
           x: rng.range(cb.minX, cb.maxX),
           y: rng.range(cb.minY, cb.maxY),
         };
-        if (!pointInPoly(cand, zone) || isInWaterOrMoat(cand) || isOnAnyRoad(cand, 0.4)) continue;
+        const isTree = courtArea > 26 && rng.chance(0.36);
+        const size = isTree ? rng.range(1.75, 2.85) : rng.range(0.85, 1.55);
+        if (!pointInPoly(cand, zone) || isInWaterOrMoat(cand) || isOnAnyRoad(cand, Math.max(0.85, size * 0.58))) continue;
         if (isOnInnerOrOuterFort(cand, 1.0)) continue;
         if (blk.paths.some(([pa, pb]) => pointToSegmentDist(cand, pa, pb) < 0.95)) continue;
-        if (blk.gardenBeds.some((bed) => pointInPoly(cand, bed))) continue;
-
-        const isTree = courtArea > 22 && rng.chance(0.36);
-        const size = isTree ? rng.range(1.75, 2.85) : rng.range(0.85, 1.55);
+        if (isNearAnyGardenBed(cand, Math.max(0.7, size * 0.52))) continue;
         if (!isClearOfAllBuildings(cand, size * 0.52)) continue;
         if (props.some((pr) => dist(cand, pr.pos) < (pr.w + size) * 0.5)) continue;
 

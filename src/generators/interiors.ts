@@ -55,20 +55,44 @@ interface RectBox {
 
 const TITLES: Record<BuildingType, string[]> = {
   castle: ['Донжон правителя', 'Замок Цитадели', 'Княжеский чертог'],
-  townhall: ['Ратуша', 'Зал Совета', 'Магистрат'],
-  temple: ['Собор Света', 'Храм Стражей', 'Церковь Серой Девы'],
+  townhall: ['Городская ратуша', 'Зал Совета', 'Магистрат'],
+  royal_palace: ['Королевский дворец', 'Дворец наместника', 'Резиденция короны'],
+  guard_hq: ['Штаб городской гвардии', 'Цитадель стражи', 'Управление капитана стражи'],
+  barracks: ['Казармы стражи', 'Караульный дом', 'Гарнизонный двор'],
+  prison: ['Городская тюрьма', 'Темница Долговой башни', 'Острог'],
+  manor: ['Поместье знати', 'Усадьба патриция', 'Особняк советника', 'Вилла лорда'],
+  grand_estate: ['Великое поместье герцога', 'Дворцовая усадьба', 'Резиденция великого дома'],
+  courthouse: ['Дворец правосудия', 'Высший суд города', 'Палата магистратов'],
+  bank: ['Королевский банк', 'Золотое хранилище', 'Монетный дом'],
+  trading_house: ['Великий торговый дом', 'Купеческая фактория', 'Контора Ост-торга'],
+  auction_house: ['Аукционный дом', 'Товарная биржа', 'Палата торгов'],
+  grand_bazaar: ['Крытый Большой базар', 'Торговый пассаж', 'Гостиный двор'],
+  casino: ['Игорный дом «Золотая кость»', 'Казино «Алый туз»', 'Дом фортуны'],
   tavern: [
     'Таверна «Золотой сурок»',
     'Трактир «Пьяный вепрь»',
     'Постоялый двор «У ворот»',
     'Таверна «Три кружки»',
+    'Портовый трактир «Солёный якорь»',
   ],
-  shop: ['Лавка древностей', 'Торговый дом', 'Лавка пряностей', 'Портняжная', 'Аптекарь'],
-  smithy: ['Кузница', 'Оружейная мастерская', 'Подковный двор'],
+  arena: ['Гладиаторская арена', 'Арена Чемпионов', 'Бойцовский круг'],
+  merchants_guild: ['Гильдия купцов', 'Зал торговых старшин', 'Ганзейский дом'],
+  mages_guild: ['Гильдия магов', 'Арканум-коллегия', 'Башня чародеев'],
+  fighters_guild: ['Гильдия приключенцев «Золотой грифон»', 'Гильдия искателей приключений', 'Зал Гильдии героев'],
+  thieves_guild: ['Гильдия воров «Теневой двор»', 'Притон скупщиков', 'Ночной дом'],
+  craftsmen_guild: ['Гильдия ремесленников', 'Палата мастеров', 'Цеховой дом'],
+  smithy: ['Большая кузница', 'Оружейная мастерская', 'Подковный двор'],
   stables: ['Конюшни', 'Почтовый двор', 'Конный ряд'],
-  barracks: ['Казармы стражи', 'Караульный дом'],
+  temple: ['Собор Света', 'Храм Стражей', 'Кафедральный собор'],
+  abbey: ['Монастырь тишины', 'Аббатство Святого ордена', 'Обитель писцов'],
+  library: ['Великая библиотека', 'Архив хроник', 'Книжная палата'],
+  academy: ['Городская академия', 'Университет искусств', 'Коллегия мудрецов'],
+  alchemist_lab: ['Алхимическая лаборатория', 'Дом зельеваров', 'Аптекарская коллегия'],
+  hospital: ['Городская лечебница', 'Госпиталь целителей', 'Дом милосердия'],
+  theater: ['Королевский театр', 'Амфитеатр муз', 'Дом представлений'],
+  bathhouse: ['Городские термы', 'Мраморные бани', 'Купальни знати'],
+  shop: ['Лавка древностей', 'Торговая лавка', 'Лавка пряностей', 'Портняжная', 'Аптекарь'],
   warehouse: ['Портовый склад', 'Склад гильдии', 'Амбар', 'Товарный пакгауз'],
-  manor: ['Поместье знати', 'Усадьба патриция', 'Особняк советника', 'Вилла лорда'],
   house: ['Жилой дом'],
 };
 
@@ -242,35 +266,29 @@ function pickFloorMaterial(
   tier: ResidentialTier,
   rng: RNG
 ): FloorMaterial {
-  if (role === 'throne' || role === 'sanctuary' || role === 'council') return 'stone_tile';
-  if (role === 'armory' || role === 'forge' || role === 'washroom' || role === 'bathroom') {
-    return 'stone_tile';
+  if (role === 'forge' || role === 'stall_bay') return 'dirt';
+  if (role === 'kitchen' || role === 'bathroom' || role === 'washroom' || role === 'storage' || role === 'armory') {
+    return tier === 'slum' ? 'dirt' : 'stone_tile';
   }
-  if (role === 'stall_bay') return 'dirt';
-  if (role === 'rotunda') return 'warm_tile';
-  if (role === 'kitchen') return 'warm_tile';
-  if (role === 'workshop') return 'wood_dark';
-  if (tier === 'slum') return rng.chance(0.45) ? 'dirt' : 'wood_dark';
-  if (type === 'castle') return rng.chance(0.7) ? 'stone_tile' : 'wood_dark';
-  if (type === 'temple' || type === 'townhall') return 'stone_tile';
-  if (role === 'tavern_main') return 'wood_dark';
-  if (role === 'tavern_lounge') return 'wood_light';
-  if (role === 'shop') return rng.chance(0.6) ? 'wood_light' : 'warm_tile';
-  if (role === 'storage') return rng.chance(0.6) ? 'stone_tile' : 'dirt';
-  if (role === 'barracks') return 'wood_dark';
-  if (role === 'living_room') return tier === 'noble' ? 'warm_tile' : 'wood_light';
-  if (role === 'bedroom' || role === 'vestry') return rng.chance(0.75) ? 'wood_light' : 'wood_dark';
-  if (type === 'manor') return rng.pick(['wood_light', 'warm_tile', 'stone_tile']);
-  return rng.pick(['wood_light', 'wood_dark', 'warm_tile']);
+  if (role === 'throne' || role === 'sanctuary' || role === 'council') {
+    return 'warm_tile';
+  }
+  if (type === 'castle' || type === 'temple' || type === 'prison' || type === 'guard_hq' || type === 'bank') {
+    return role === 'bedroom' ? 'wood_dark' : 'stone_tile';
+  }
+  // 5 разных деревянных полов строго по достатку (Справочник Ч.1, v77)!
+  if (tier === 'slum') {
+    return rng.chance(0.32) ? 'dirt' : 'wood_slum';
+  }
+  if (tier === 'noble' || type === 'manor' || type === 'grand_estate' || type === 'royal_palace') {
+    return rng.chance(0.68) ? 'wood_parquet' : 'wood_dark';
+  }
+  if (tier === 'merchant' || type === 'tavern' || type === 'merchants_guild' || type === 'trading_house') {
+    return rng.chance(0.55) ? 'wood_light' : 'wood_dark';
+  }
+  return rng.pick<FloorMaterial>(['wood_pine', 'wood_pine', 'wood_light', 'wood_dark']);
 }
 
-/**
- * СОЦИАЛЬНО-ФУНКЦИОНАЛЬНОЕ ЗОНИРОВАНИЕ КОМНАТ (вместо случайного набора коробок!):
- * - Нищий дом (`slum`): 1 общая комната «6 в 1» (очаг, спальное место, стол, сундук), туалет на улице.
- * - Обычный дом / ремесленник (`common`): гостиная (или мастерская в ремесленном районе) + кухня + спальня.
- * - Купеческий дом (`merchant`): гостиная + кухня + спальни + внутренняя ванная (если >= 4 комнат).
- * - Богатый дом (`noble`): парадная гостиная + кухня + спальни + ОБЯЗАТЕЛЬНАЯ внутренняя ванная (`bathroom`)!
- */
 function assignCoherentRoles(
   roomPolys: Polygon[],
   entranceIdx: number,
@@ -401,20 +419,25 @@ function buildLocationMeta(
   }
 
   let category: LocationCategory = 'residential';
-  if (type === 'townhall' || type === 'temple' || (type === 'tavern' && rng.chance(0.65))) {
-    category = 'popular';
-  } else if (
-    type === 'shop' ||
-    type === 'smithy' ||
-    type === 'stables' ||
-    type === 'barracks' ||
-    type === 'manor'
+  if (
+    type === 'townhall' ||
+    type === 'royal_palace' ||
+    type === 'temple' ||
+    type === 'bank' ||
+    type === 'grand_bazaar' ||
+    type === 'arena' ||
+    type === 'casino' ||
+    type === 'theater' ||
+    type === 'grand_estate' ||
+    type === 'academy' ||
+    type === 'library' ||
+    (type === 'tavern' && rng.chance(0.7))
   ) {
-    category = rng.chance(0.2) ? 'hidden' : 'common';
-  } else if (type === 'warehouse' && rng.chance(0.45)) {
+    category = 'popular';
+  } else if (type === 'thieves_guild' || type === 'prison' || type === 'alchemist_lab') {
     category = 'hidden';
-  } else if (type === 'tavern') {
-    category = rng.chance(0.35) ? 'hidden' : 'common';
+  } else if (type !== 'house') {
+    category = rng.chance(0.18) ? 'hidden' : 'common';
   }
 
   const title =
@@ -630,7 +653,7 @@ export function generateBuildingInterior(
   }
 
   const doorsLocal: Door[] = [];
-  const doorWidth = lot.type === 'castle' || lot.type === 'townhall' ? 1.35 : 1.05;
+  const doorWidth = lot.isLandmark || lot.type === 'castle' ? 1.32 : 1.02;
   const shuffledLinks = rng.shuffle(links).sort((a, b) => b.len - a.len);
 
   const addDoorOnSeg = (seg: Segment, width: number, isEntrance: boolean) => {

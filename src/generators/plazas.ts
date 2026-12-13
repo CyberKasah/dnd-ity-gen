@@ -331,7 +331,7 @@ export function promoteSecondaryPlazasFromRoads(
 
   candidates.sort((a, b) => b.score - a.score);
 
-  const centerpieces: Plaza['centerpiece'][] = ['market', 'well', 'statue'];
+  const centerpieces: Plaza['centerpiece'][] = ['execution', 'herald', 'market', 'statue', 'well'];
   for (const cand of candidates) {
     if (result.length >= desiredTotal) break;
     if (result.some((pl) => dist(pl.center, cand.pos) < secRadius * 2 + 22.0)) continue;

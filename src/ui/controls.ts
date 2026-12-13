@@ -7,17 +7,34 @@ import {
   type CityScale,
   type InnerWallType,
   type LandmarkBuildingType,
+  type LandmarkCountsConfig,
   type MoatType,
   type RiverMode,
   type SeaSide,
   type WallType,
 } from '../types';
+import {
+  BIOME_PALETTES,
+  TEXTURE_CATALOG,
+  getLoadedTextureState,
+  loadCustomTexturesFromFiles,
+} from '../render/textures';
+import {
+  SEASON_LABELS_RU,
+  WEATHER_LABELS_RU,
+  formatCalendarDate,
+  formatTimeOfDay,
+  getSeasonForConfig,
+  resolveEffectiveWeather,
+} from '../render/atmosphere';
+import { GM_RUMORS_POOL, rollGmEncounterEvent } from '../generators/sewers';
 
 export type ChangeKind = 'geometry' | 'render' | 'grid' | 'export_only';
 
 export interface ControlsCallbacks {
   onChange: (kind: ChangeKind, refit?: boolean) => void;
   onImportWatabou?: (rawJson: string, fileName: string) => void;
+  onToggleTimePlay?: () => boolean;
 }
 
 const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
@@ -150,26 +167,6 @@ const SCALE_PROFILES: Record<CityScale, Partial<CityConfig>> = {
 
 const FORM_PRESETS: { label: string; patch: Partial<CityConfig> }[] = [
   {
-    label: 'Деревня (Blood Lodge)',
-    patch: {
-      scale: 'village',
-      layout: 'village_bl',
-      gridWidth: 155,
-      gridHeight: 115,
-      pxPerCell: 60,
-      wallType: 'none',
-      hasWalls: false,
-      moatType: 'none',
-      seaSide: 'none',
-      riverMode: 'none',
-      citadelCount: 0,
-      hasCitadel: false,
-      hasFields: true,
-      fieldDensity: 0.85,
-      showContours: true,
-    },
-  },
-  {
     label: 'Средний 180×122',
     patch: {
       layout: 'mfcg_wards',
@@ -216,24 +213,65 @@ const BACKGROUND_BUILDING_LABELS: { key: BuildingType; label: string }[] = [
   { key: 'castle', label: 'Замки / Цитадели' },
 ];
 
-const LANDMARK_COUNTER_LABELS: { key: LandmarkBuildingType; label: string }[] = [
-  { key: 'townhall', label: 'Ратуша' },
-  { key: 'temple', label: 'Храмы / Собор' },
-  { key: 'tavern', label: 'Таверны' },
-  { key: 'stables', label: 'Конюшни' },
-  { key: 'smithy', label: 'Кузницы' },
-  { key: 'barracks', label: 'Казармы' },
-  { key: 'manor', label: 'Особняки' },
+const LANDMARK_COUNTER_LABELS: {
+  key: LandmarkBuildingType;
+  label: string;
+  cat: 'power' | 'noble' | 'trade' | 'guilds' | 'culture';
+}[] = [
+  { key: 'townhall', label: 'Ратуша / Магистрат', cat: 'power' },
+  { key: 'royal_palace', label: 'Королевский дворец', cat: 'power' },
+  { key: 'guard_hq', label: 'Штаб городской гвардии', cat: 'power' },
+  { key: 'barracks', label: 'Казармы стражи', cat: 'power' },
+  { key: 'prison', label: 'Тюрьма / Темница', cat: 'power' },
+
+  { key: 'manor', label: 'Особняк знати', cat: 'noble' },
+  { key: 'grand_estate', label: 'Огромное поместье', cat: 'noble' },
+  { key: 'courthouse', label: 'Дворец правосудия / Суд', cat: 'noble' },
+
+  { key: 'bank', label: 'Королевский банк', cat: 'trade' },
+  { key: 'trading_house', label: 'Торговый дом / Фактория', cat: 'trade' },
+  { key: 'auction_house', label: 'Аукционный дом / Биржа', cat: 'trade' },
+  { key: 'grand_bazaar', label: 'Крытый базар / Пассаж', cat: 'trade' },
+  { key: 'casino', label: 'Игорный дом / Казино', cat: 'trade' },
+  { key: 'tavern', label: 'Большая таверна', cat: 'trade' },
+  { key: 'arena', label: 'Гладиаторская арена', cat: 'trade' },
+
+  { key: 'merchants_guild', label: 'Гильдия купцов', cat: 'guilds' },
+  { key: 'mages_guild', label: 'Гильдия магов / Башня', cat: 'guilds' },
+  { key: 'fighters_guild', label: 'Гильдия приключенцев / Воинов', cat: 'guilds' },
+  { key: 'thieves_guild', label: 'Гильдия воров / Притон', cat: 'guilds' },
+  { key: 'craftsmen_guild', label: 'Гильдия ремесленников', cat: 'guilds' },
+  { key: 'smithy', label: 'Большая кузница', cat: 'guilds' },
+  { key: 'stables', label: 'Конюшни / Почтовый двор', cat: 'guilds' },
+
+  { key: 'temple', label: 'Храм / Главный собор', cat: 'culture' },
+  { key: 'abbey', label: 'Монастырь / Аббатство', cat: 'culture' },
+  { key: 'library', label: 'Великая библиотека', cat: 'culture' },
+  { key: 'academy', label: 'Академия / Университет', cat: 'culture' },
+  { key: 'alchemist_lab', label: 'Алхимическая лаборатория', cat: 'culture' },
+  { key: 'hospital', label: 'Городская лечебница', cat: 'culture' },
+  { key: 'theater', label: 'Театр / Амфитеатр', cat: 'culture' },
+  { key: 'bathhouse', label: 'Городские термы / Бани', cat: 'culture' },
+];
+
+const LANDMARK_CATEGORIES: { id: 'power' | 'noble' | 'trade' | 'guilds' | 'culture'; title: string }[] = [
+  { id: 'power', title: 'Власть, корона и оборона' },
+  { id: 'noble', title: 'Знать, поместья и суд' },
+  { id: 'trade', title: 'Торговля, банки, азарт и зрелища' },
+  { id: 'guilds', title: 'Гильдии и крупные ремёсла' },
+  { id: 'culture', title: 'Вера, наука, магия и культура' },
 ];
 
 export class ControlsPanel {
   private root: HTMLElement;
+  private themeRoot: HTMLElement;
   private config: CityConfig;
   private cb: ControlsCallbacks;
   private updaters: (() => void)[] = [];
 
-  constructor(root: HTMLElement, config: CityConfig, cb: ControlsCallbacks) {
+  constructor(root: HTMLElement, config: CityConfig, cb: ControlsCallbacks, themeRoot?: HTMLElement) {
     this.root = root;
+    this.themeRoot = themeRoot ?? root;
     this.config = config;
     this.config.enabledBuildings = {
       ...DEFAULT_ENABLED_BUILDINGS,
@@ -247,13 +285,71 @@ export class ControlsPanel {
     this.build();
   }
 
+  private textureStatusEl: HTMLElement | null = null;
+
   sync(): void {
     for (const fn of this.updaters) fn();
+    this.refreshTextureStatus();
   }
+
+  refreshTextureStatus(): void {
+    if (!this.textureStatusEl) return;
+    const st = getLoadedTextureState();
+    const srcLbl = st.source === 'local' ? 'папка с ПК' : 'встроенные WebP';
+    this.textureStatusEl.textContent =
+      st.loaded > 0
+        ? `Текстуры: ${st.loaded}/${st.total} (${srcLbl})`
+        : 'Загрузка текстур...';
+  }
+
+  private mainPane!: HTMLElement;
+  private landmarksPane!: HTMLElement;
 
   private build(): void {
     this.root.innerHTML = '';
     this.updaters = [];
+
+    // Вкладки боковой панели (v57): «Город и карта» и отдельная вкладка «Знаковые (30)»
+    const tabBar = document.createElement('div');
+    tabBar.className = 'sidebar-tabs';
+    const btnMainTab = document.createElement('button');
+    btnMainTab.type = 'button';
+    btnMainTab.className = 'sidebar-tab-btn active';
+    btnMainTab.textContent = '⚙️ Город и карта';
+
+    const btnLmTab = document.createElement('button');
+    btnLmTab.type = 'button';
+    btnLmTab.className = 'sidebar-tab-btn';
+    const updateLmTabTitle = () => {
+      const total = LANDMARK_COUNTER_LABELS.reduce(
+        (acc, it) => acc + (this.config.landmarkCounts[it.key] ?? 0),
+        0
+      );
+      btnLmTab.textContent = this.config.autoShuffleLandmarks
+        ? '🏛 Знаковые (Авто / 30)'
+        : `🏛 Знаковые (${total} / 30)`;
+    };
+    updateLmTabTitle();
+    this.updaters.push(updateLmTabTitle);
+
+    this.mainPane = document.createElement('div');
+    this.mainPane.className = 'sidebar-tab-pane';
+    this.landmarksPane = document.createElement('div');
+    this.landmarksPane.className = 'sidebar-tab-pane hidden';
+
+    const switchTab = (tab: 'main' | 'landmarks') => {
+      btnMainTab.classList.toggle('active', tab === 'main');
+      btnLmTab.classList.toggle('active', tab === 'landmarks');
+      this.mainPane.classList.toggle('hidden', tab !== 'main');
+      this.landmarksPane.classList.toggle('hidden', tab !== 'landmarks');
+    };
+    btnMainTab.addEventListener('click', () => switchTab('main'));
+    btnLmTab.addEventListener('click', () => switchTab('landmarks'));
+
+    tabBar.append(btnMainTab, btnLmTab);
+    this.root.append(tabBar, this.mainPane, this.landmarksPane);
+
+    this.buildLandmarksTab(this.landmarksPane);
 
     // --- 1. Масштаб, форма, алгоритм улиц и рельеф ---
     const gMap = this.makeGroup('Масштаб, форма и алгоритм улиц', true);
@@ -269,6 +365,7 @@ export class ControlsPanel {
       'streetsOnlyMode',
       'geometry'
     );
+    this.addCheckbox(gMap, '🎲 Случайный тип города при старте и «Новый сид» (река/ров/стены/порт)', 'randomizeArchetype', 'export_only');
     this.addScaleSelect(gMap);
     this.addSelect(
       gMap,
@@ -291,7 +388,6 @@ export class ControlsPanel {
       'layout',
       [
         { value: 'mfcg_wards', label: 'Средневековые кварталы (Watabou MFCG + переулки)' },
-        { value: 'village_bl', label: 'Деревня / Посёлок (стиль Blood Lodge)' },
         { value: 'organic', label: 'Органическая (главные оси + Т-ветви)' },
         { value: 'grid', label: 'Регулярная (ортогональная сетка)' },
         { value: 'radial', label: 'Радиально-кольцевая (исторические кольца)' },
@@ -303,6 +399,8 @@ export class ControlsPanel {
       'geometry'
     );
     this.addCheckbox(gMap, 'Кольцевая дорога вдоль стен', 'hasRingRoad', 'geometry');
+    this.addRange(gMap, 'Ширина улицы (клеток)', 'streetWidth', 1.0, 3.2, 0.1, 'geometry');
+    this.addRange(gMap, 'Ширина переулка (клеток)', 'alleyWidth', 0.7, 2.0, 0.1, 'geometry');
     this.addRange(gMap, 'Высота холмов (влияет на A*)', 'hillStrength', 0, 1, 0.05, 'geometry');
     this.addCheckbox(gMap, 'Показать изолинии рельефа (H)', 'showContours', 'render');
     this.addPresets(gMap);
@@ -329,7 +427,9 @@ export class ControlsPanel {
     // --- 2. Порт, море, гладкие реки (острова, притоки) и поля ---
     const gEnv = this.makeGroup('Порт / море, реки и поля', true);
     this.addSeaSideSelect(gEnv);
-    this.addRange(gEnv, 'Количество пирсов в гавани', 'pierCount', 1, 6, 1, 'geometry');
+    this.addRange(gEnv, 'Количество грузовых пирсов в гавани', 'pierCount', 1, 5, 1, 'geometry');
+    this.addCheckbox(gEnv, 'Большой Маяк (входимое знаковое здание)', 'hasLighthouse', 'geometry');
+    this.addCheckbox(gEnv, 'Корабельная верфь (отдельная зона стройки)', 'hasShipyard', 'geometry');
     this.addCheckbox(
       gEnv,
       'Портовые мосты через устье (отдельно от городских)',
@@ -393,6 +493,30 @@ export class ControlsPanel {
     // --- 3. Замки (0–2, 6 форм) и многослойные укрепления ---
     const gWall = this.makeGroup('Замки, стены (внутр./внеш.) и ров', true);
     this.addCitadelCountSelect(gWall);
+    this.addSelect(
+      gWall,
+      'Эпоха / стиль замков',
+      'citadelEra',
+      [
+        { value: 'mix', label: 'Микс (случайная эпоха)' },
+        { value: 'romanesque', label: 'Романский (массивный донжон-крепость)' },
+        { value: 'medieval', label: 'Средневековый (плотная цитадель + флигели)' },
+        { value: 'gothic', label: 'Готический (крестообразный дворец + шпили)' },
+        { value: 'late_medieval', label: 'Позднее средневековье (Шато / дворец-каре)' },
+      ],
+      'geometry'
+    );
+    this.addSelect(
+      gWall,
+      'Стены вокруг замков',
+      'citadelWalls',
+      [
+        { value: 'auto', label: 'Авто по эпохе (шато без стен, крепости со стенами)' },
+        { value: 'walled', label: 'Всегда с крепостной стеной' },
+        { value: 'unwalled', label: 'Без стен (открытый замок / дворец)' },
+      ],
+      'geometry'
+    );
     this.addSelect(
       gWall,
       'Форма замков / цитаделей',
@@ -493,7 +617,15 @@ export class ControlsPanel {
       'geometry'
     );
     this.addRange(gLots, 'Масштаб знаковых зданий', 'landmarkScale', 0.72, 1.4, 0.05, 'geometry');
-    this.addLandmarkCounters(gLots);
+    const openLmBtn = document.createElement('button');
+    openLmBtn.type = 'button';
+    openLmBtn.className = 'watabou-btn';
+    openLmBtn.textContent = '🏛 Настроить 30 знаковых зданий (отдельная вкладка)';
+    openLmBtn.addEventListener('click', () => {
+      const tabs = this.root.querySelectorAll('.sidebar-tab-btn');
+      if (tabs[1] instanceof HTMLButtonElement) tabs[1].click();
+    });
+    gLots.appendChild(openLmBtn);
     this.addBackgroundBuildingPicker(gLots);
     this.addSelect(
       gLots,
@@ -512,12 +644,28 @@ export class ControlsPanel {
     this.addRange(gLots, 'Зазор между домами', 'buildingGap', 0.3, 2.2, 0.05, 'geometry');
     this.addRange(gLots, 'Шанс Г-образных домов', 'lShapeChance', 0, 0.75, 0.05, 'geometry');
     this.addCheckbox(gLots, 'Заборы внутренних дворов', 'courtyardFences', 'geometry');
+    this.addCheckbox(
+      gLots,
+      'Город полностью в плитке (100% от стены до стены + рынки/обозы)',
+      'urbanizedPaving',
+      'geometry'
+    );
+    this.addCheckbox(
+      gLots,
+      'Личные сады и фермочки (огороды вдоль домов + плодовые сады)',
+      'privateGardensMode',
+      'geometry'
+    );
+    this.addCheckbox(
+      gLots,
+      'Городские парки, скверы (фонтаны/клумбы) и зелёные бульвары',
+      'cityParksMode',
+      'geometry'
+    );
 
     // --- 5. Улицы и площади ---
     const gRoads = this.makeGroup('Улицы, переулки и площади', false);
-    this.addRange(gRoads, 'Ширина главных трактов', 'mainRoadWidth', 2.2, 5.0, 0.2, 'geometry');
-    this.addRange(gRoads, 'Ширина обычных улиц', 'streetWidth', 1.4, 3.4, 0.1, 'geometry');
-    this.addRange(gRoads, 'Ширина переулков', 'alleyWidth', 1.0, 2.2, 0.1, 'geometry');
+    this.addRange(gRoads, 'Ширина главных трактов', 'mainRoadWidth', 1.6, 3.8, 0.1, 'geometry');
     this.addRange(gRoads, 'Извилистость улиц', 'roadCurviness', 0, 1, 0.05, 'geometry');
     this.addRange(gRoads, 'Плотность улиц', 'streetDensity', 0.1, 1, 0.05, 'geometry');
     this.addRange(gRoads, 'Плотность переулков', 'alleyDensity', 0, 1, 0.05, 'geometry');
@@ -545,16 +693,133 @@ export class ControlsPanel {
     this.addRange(gInt, 'Уличный декор и фонари', 'streetPropsDensity', 0, 1, 0.05, 'geometry');
     this.addRange(gInt, 'Зелень (деревья, кусты, огороды)', 'greeneryDensity', 0, 1, 0.05, 'geometry');
 
+    // --- 6.3. Канализация, Скрытые локации и Песочница Мастера (Справочник Ч.1 & Ч.7, v74) ---
+    const gGm = this.makeGroup('🕳️ Канализация, Скрытые локации и ГМ', true, this.themeRoot);
+    this.addCheckbox(gGm, '🕳️ Показать городскую канализацию и тайные ходы', 'showSewers', 'render');
+    this.addCheckbox(gGm, '👁️ Показать скрытые локации (ГМ-слой)', 'showSecretLocations', 'render');
+    this.addGmSandboxTools(gGm);
+
+    // --- 6.4. Календарь (365 дн.), сезоны, погода и время суток (v69) ---
+    const gCal = this.makeGroup('📅 Календарь (365 дн.), погода и ночь', true, this.themeRoot);
+    this.addCalendarStatusAndPlay(gCal);
+    this.addSeasonQuickButtons(gCal);
+    this.addRange(gCal, 'День года (1–365)', 'dayOfYear', 1, 365, 1, 'render');
+    this.addDayStepButtons(gCal);
+    this.addRange(gCal, 'Время суток (часы)', 'timeOfDay', 0, 23.75, 0.25, 'render');
+    this.addTimeQuickButtons(gCal);
+    this.addRange(gCal, 'Интенсивность погоды', 'weatherIntensity', 0.1, 1.0, 0.05, 'render');
+    this.addRange(gCal, 'Направление ветра (°)', 'windAngle', -45, 45, 3, 'render');
+    this.addRange(gCal, 'Скорость течения времени', 'timeSpeed', 0.25, 4.0, 0.25, 'export_only');
+    this.addSelect(
+      gCal,
+      'Сезон',
+      'seasonMode',
+      [
+        { value: 'auto', label: 'Авто (по календарю 365 дней)' },
+        { value: 'spring', label: 'Весна' },
+        { value: 'summer', label: 'Лето' },
+        { value: 'autumn', label: 'Осень (золотая листва)' },
+        { value: 'winter', label: 'Зима (снежный покров)' },
+      ],
+      'render'
+    );
+    this.addSelect(
+      gCal,
+      'Погода',
+      'weatherMode',
+      [
+        { value: 'auto', label: 'Авто (меняется по дням года)' },
+        { value: 'clear', label: 'Ясно' },
+        { value: 'rain', label: 'Дождь' },
+        { value: 'storm', label: 'Гроза / Ливень' },
+        { value: 'snow', label: 'Снегопад' },
+        { value: 'fog', label: 'Туман над рекой' },
+      ],
+      'render'
+    );
+
+    // --- 6.5. Биом и текстуры земли (Dirt / Grass / Snow, v60) ---
+    const gTex = this.makeGroup('🌍 Биом, плитка и текстуры земли', true, this.themeRoot);
+    this.addSelect(
+      gTex,
+      'Биом и палитра карты',
+      'biome',
+      (Object.keys(BIOME_PALETTES) as (keyof typeof BIOME_PALETTES)[]).map((k) => ({
+        value: k,
+        label: BIOME_PALETTES[k].label,
+      })),
+      'render'
+    );
+    this.addSelect(
+      gTex,
+      'Плитка и покрытие улиц (v66)',
+      'roadStyle',
+      [
+        { value: 'tactical_pavers', label: 'Светлая мостовая (TacticalMap — рекомендуется)' },
+        { value: 'large_tiles', label: 'Крупные квадратные плиты (гладкие, без травы)' },
+        { value: 'dirt_roads', label: 'Чистая грунтовка (спокойный Dirt по биому)' },
+        { value: 'blocky_rocks', label: 'Каменная кладка (road_rocks_blocky, мягкий контраст)' },
+        { value: 'medieval_cobble', label: 'Средневековая брусчатка (мягкая с мхом/снегом)' },
+        { value: 'dirt_rocks_warm', label: 'Грунт + камни тёплый (floor 19, мягкий)' },
+        { value: 'dirt_rocks_dark', label: 'Грунт + камни тёмный (floor 13, мягкий)' },
+      ],
+      'render'
+    );
+    this.addSelect(
+      gTex,
+      'Текстура земли / травы / снега',
+      'groundTexture',
+      [
+        { value: 'auto', label: 'Авто (по выбранному биому)' },
+        ...TEXTURE_CATALOG.filter(
+          (t) =>
+            t.group === 'grass' ||
+            t.group === 'snow' ||
+            ['dirt_normal', 'dirt_lighted', 'dirt_desatured', 'dirt_overdesatured', 'dirt_clay'].includes(t.id)
+        ).map((t) => ({ value: t.id, label: t.label })),
+      ],
+      'render'
+    );
+    this.addSelect(
+      gTex,
+      'Текстура грунтовых дорог',
+      'dirtTexture',
+      [
+        { value: 'auto', label: 'Авто (по выбранному биому)' },
+        ...TEXTURE_CATALOG.filter(
+          (t) => t.group === 'dirt' || t.id === 'snow_dark' || t.id === 'snow_super_dark'
+        ).map((t) => ({ value: t.id, label: t.label })),
+      ],
+      'render'
+    );
+    this.addRange(gTex, 'Масштаб тайла текстур', 'textureScale', 0.5, 2.2, 0.05, 'render');
+    this.addLocalTexturesFolderPicker(gTex);
+
     // --- 7. Визуал, районы и сетка TTS ---
-    const gVis = this.makeGroup('Визуал, районы и сетка D&D', true);
+    const gVis = this.makeGroup('👁️ Визуал, этажи, крыши и сетка D&D', true, this.themeRoot);
     this.addCheckbox(gVis, 'Показать ВСЕ районы и коды (D; клик — 1 район)', 'showDistricts', 'render');
+    this.addSelect(
+      gVis,
+      'Этаж зданий на карте города',
+      'activeFloorLevel',
+      [
+        { value: '-2', label: '🕳️ Канализация и коллекторы (-2)' },
+        { value: '-1', label: 'Подвал / Хранилища (-1)' },
+        { value: '0', label: '1 этаж (Главный)' },
+        { value: '1', label: '2 этаж (Переговоры и покои)' },
+        { value: '2', label: '3 этаж (Башни и архив)' },
+        { value: '3', label: '4 этаж (Верхний ярус башен)' },
+      ],
+      'render',
+      true
+    );
     this.addRange(gVis, 'Интенсивность теней', 'shadowIntensity', 0, 1, 0.05, 'render');
     this.addRange(gVis, 'Детализация брусчатки', 'cobbleDetail', 0, 1, 0.05, 'render');
     this.addCheckbox(gVis, 'Показывать сетку 5×5 фт (G)', 'showGrid', 'grid');
     this.addRange(gVis, 'Прозрачность сетки', 'gridOpacity', 0.05, 0.55, 0.02, 'grid');
   }
 
-  private makeGroup(title: string, open: boolean): HTMLElement {
+  private makeGroup(title: string, open: boolean, host?: HTMLElement): HTMLElement {
     const details = document.createElement('details');
     details.className = 'ctrl-group';
     details.open = open;
@@ -565,7 +830,7 @@ export class ControlsPanel {
     body.className = 'ctrl-body';
 
     details.append(summary, body);
-    this.root.appendChild(details);
+    (host ?? this.mainPane ?? this.root).appendChild(details);
     return body;
   }
 
@@ -678,9 +943,7 @@ export class ControlsPanel {
     select.addEventListener('change', () => {
       const ss = select.value as SeaSide;
       this.config.seaSide = ss;
-      if (ss !== 'none' && this.config.moatType === 'dry') {
-        this.config.moatType = 'water';
-      } else if (ss === 'none' && this.config.riverMode === 'none' && this.config.moatType === 'water') {
+      if (this.config.riverMode === 'none' && this.config.moatType === 'water') {
         this.config.moatType = 'dry';
       }
       this.sync();
@@ -701,8 +964,8 @@ export class ControlsPanel {
     const select = document.createElement('select');
     const opts: { value: MoatType; label: string }[] = [
       { value: 'none', label: 'Без рва' },
-      { value: 'water', label: 'Водный ров (сливается с рекой / морем)' },
-      { value: 'dry', label: 'Сухой ров с кольями (без реки и моря)' },
+      { value: 'water', label: 'Водный ров (питается от реки)' },
+      { value: 'dry', label: 'Сухой ров с кольями (без реки)' },
     ];
     for (const o of opts) {
       const opt = document.createElement('option');
@@ -720,11 +983,10 @@ export class ControlsPanel {
     select.addEventListener('change', () => {
       const mt = select.value as MoatType;
       this.config.moatType = mt;
-      if (mt === 'water' && this.config.riverMode === 'none' && this.config.seaSide === 'none') {
+      if (mt === 'water' && this.config.riverMode === 'none') {
         this.config.riverMode = 'edge';
       } else if (mt === 'dry') {
         this.config.riverMode = 'none';
-        this.config.seaSide = 'none';
       }
       this.sync();
       this.cb.onChange('geometry', false);
@@ -763,7 +1025,7 @@ export class ControlsPanel {
     select.addEventListener('change', () => {
       const rm = select.value as RiverMode;
       this.config.riverMode = rm;
-      if (rm === 'none' && this.config.seaSide === 'none' && this.config.moatType === 'water') {
+      if (rm === 'none' && this.config.moatType === 'water') {
         this.config.moatType = 'dry';
       } else if (rm !== 'none' && this.config.moatType === 'dry') {
         this.config.moatType = 'water';
@@ -776,40 +1038,42 @@ export class ControlsPanel {
     parent.appendChild(row);
   }
 
-  private addLandmarkCounters(parent: HTMLElement): void {
-    const wrap = document.createElement('div');
-    wrap.className = 'ctrl-row';
+  private buildLandmarksTab(parent: HTMLElement): void {
+    const gTop = this.makeGroup('Режим и пресеты знаковых мест (30 типов)', true, parent);
 
-    const header = document.createElement('div');
-    header.className = 'ctrl-label';
-    header.innerHTML = '<span>Кол-во знаковых зданий (0–6 шт.)</span>';
+    this.addCheckbox(
+      gTop,
+      'Авто-тасование по сиду, масштабу и достатку города',
+      'autoShuffleLandmarks',
+      'geometry'
+    );
+
+    const note = document.createElement('div');
+    note.className = 'lm-note';
+    note.textContent =
+      'При включённом «Авто-тасовании» каждый сид сам подбирает живой набор из 30 знаковых зданий по масштабу и богатству районов (от гильдий, банков и казино до королевских дворцов). Можно также задать точное количество вручную!';
+    gTop.appendChild(note);
+
+    this.addRange(gTop, 'Масштаб знаковых зданий', 'landmarkScale', 0.72, 1.4, 0.05, 'geometry');
 
     const quick = document.createElement('div');
     quick.className = 'preset-row';
 
-    const btnStd = document.createElement('button');
-    btnStd.textContent = 'Стандарт';
-    btnStd.addEventListener('click', () => {
-      Object.assign(this.config.landmarkCounts, DEFAULT_LANDMARK_COUNTS);
+    const setPreset = (counts: Partial<LandmarkCountsConfig>, autoMode = false) => {
+      this.config.autoShuffleLandmarks = autoMode;
       for (const item of LANDMARK_COUNTER_LABELS) {
-        this.config.enabledBuildings[item.key] = this.config.landmarkCounts[item.key] > 0;
+        const v = counts[item.key] ?? 0;
+        this.config.landmarkCounts[item.key] = v;
+        this.config.enabledBuildings[item.key] = autoMode ? true : v > 0;
       }
       this.sync();
       this.cb.onChange('geometry', false);
-    });
+    };
 
-    const btnRich = document.createElement('button');
-    btnRich.textContent = 'Столица';
-    btnRich.addEventListener('click', () => {
-      Object.assign(this.config.landmarkCounts, {
-        townhall: 1,
-        temple: 2,
-        tavern: 3,
-        stables: 2,
-        smithy: 2,
-        barracks: 2,
-        manor: 3,
-      });
+    const btnAuto = document.createElement('button');
+    btnAuto.textContent = 'Авто-микс';
+    btnAuto.addEventListener('click', () => {
+      this.config.autoShuffleLandmarks = true;
       for (const item of LANDMARK_COUNTER_LABELS) {
         this.config.enabledBuildings[item.key] = true;
       }
@@ -817,71 +1081,139 @@ export class ControlsPanel {
       this.cb.onChange('geometry', false);
     });
 
-    const btnZero = document.createElement('button');
-    btnZero.textContent = 'Обнулить';
-    btnZero.addEventListener('click', () => {
-      for (const item of LANDMARK_COUNTER_LABELS) {
-        this.config.landmarkCounts[item.key] = 0;
-        this.config.enabledBuildings[item.key] = false;
-      }
-      this.sync();
-      this.cb.onChange('geometry', false);
+    const btnCapital = document.createElement('button');
+    btnCapital.textContent = 'Столица';
+    btnCapital.addEventListener('click', () =>
+      setPreset({
+        townhall: 1,
+        royal_palace: 1,
+        guard_hq: 1,
+        barracks: 1,
+        prison: 1,
+        manor: 2,
+        grand_estate: 1,
+        courthouse: 1,
+        bank: 1,
+        trading_house: 1,
+        auction_house: 1,
+        grand_bazaar: 1,
+        casino: 1,
+        tavern: 2,
+        arena: 1,
+        merchants_guild: 1,
+        mages_guild: 1,
+        fighters_guild: 1,
+        craftsmen_guild: 1,
+        smithy: 1,
+        stables: 1,
+        temple: 1,
+        library: 1,
+        academy: 1,
+        hospital: 1,
+        theater: 1,
+        bathhouse: 1,
+      })
+    );
+
+    const btnTrade = document.createElement('button');
+    btnTrade.textContent = 'Торговый полис';
+    btnTrade.addEventListener('click', () =>
+      setPreset({
+        townhall: 1,
+        guard_hq: 1,
+        bank: 1,
+        trading_house: 2,
+        auction_house: 1,
+        grand_bazaar: 1,
+        casino: 1,
+        tavern: 3,
+        merchants_guild: 1,
+        thieves_guild: 1,
+        craftsmen_guild: 1,
+        smithy: 2,
+        stables: 1,
+        temple: 1,
+        alchemist_lab: 1,
+        bathhouse: 1,
+      })
+    );
+
+    const btnAllOne = document.createElement('button');
+    btnAllOne.textContent = 'Все 30 по 1';
+    btnAllOne.addEventListener('click', () => {
+      const allOne: Partial<LandmarkCountsConfig> = {};
+      for (const item of LANDMARK_COUNTER_LABELS) allOne[item.key] = 1;
+      setPreset(allOne);
     });
 
-    quick.append(btnStd, btnRich, btnZero);
+    const btnZero = document.createElement('button');
+    btnZero.textContent = 'Обнулить';
+    btnZero.addEventListener('click', () => setPreset({}));
 
-    const list = document.createElement('div');
-    list.className = 'counter-list';
+    quick.append(btnAuto, btnCapital, btnTrade, btnAllOne, btnZero);
+    gTop.appendChild(quick);
 
-    for (const item of LANDMARK_COUNTER_LABELS) {
-      const row = document.createElement('div');
-      row.className = 'counter-row';
+    const gList = this.makeGroup('Выбор знаковых зданий (0–4 шт.)', true, parent);
+    for (const cat of LANDMARK_CATEGORIES) {
+      const catTitle = document.createElement('div');
+      catTitle.className = 'lm-cat-title';
+      catTitle.textContent = cat.title;
+      gList.appendChild(catTitle);
 
-      const name = document.createElement('span');
-      name.textContent = item.label;
+      const list = document.createElement('div');
+      list.className = 'counter-list';
 
-      const stepper = document.createElement('div');
-      stepper.className = 'stepper';
+      for (const item of LANDMARK_COUNTER_LABELS.filter((x) => x.cat === cat.id)) {
+        const row = document.createElement('div');
+        row.className = 'counter-row';
 
-      const btnMinus = document.createElement('button');
-      btnMinus.textContent = '−';
+        const name = document.createElement('span');
+        name.textContent = item.label;
 
-      const valSpan = document.createElement('strong');
+        const stepper = document.createElement('div');
+        stepper.className = 'stepper';
 
-      const btnPlus = document.createElement('button');
-      btnPlus.textContent = '+';
+        const btnMinus = document.createElement('button');
+        btnMinus.textContent = '−';
 
-      const syncRow = () => {
-        const v = this.config.landmarkCounts[item.key] ?? 0;
-        valSpan.textContent = String(v);
-        row.classList.toggle('dim', v === 0);
-      };
-      syncRow();
-      this.updaters.push(syncRow);
+        const valSpan = document.createElement('strong');
 
-      btnMinus.addEventListener('click', () => {
-        const next = Math.max(0, (this.config.landmarkCounts[item.key] ?? 0) - 1);
-        this.config.landmarkCounts[item.key] = next;
-        this.config.enabledBuildings[item.key] = next > 0;
+        const btnPlus = document.createElement('button');
+        btnPlus.textContent = '+';
+
+        const syncRow = () => {
+          const v = this.config.landmarkCounts[item.key] ?? 0;
+          valSpan.textContent = String(v);
+          row.classList.toggle('dim', v === 0 && !this.config.autoShuffleLandmarks);
+        };
         syncRow();
-        this.cb.onChange('geometry', false);
-      });
+        this.updaters.push(syncRow);
 
-      btnPlus.addEventListener('click', () => {
-        const next = Math.min(6, (this.config.landmarkCounts[item.key] ?? 0) + 1);
-        this.config.landmarkCounts[item.key] = next;
-        this.config.enabledBuildings[item.key] = next > 0;
-        syncRow();
-        this.cb.onChange('geometry', false);
-      });
+        btnMinus.addEventListener('click', () => {
+          const next = Math.max(0, (this.config.landmarkCounts[item.key] ?? 0) - 1);
+          this.config.landmarkCounts[item.key] = next;
+          this.config.enabledBuildings[item.key] = next > 0;
+          this.config.autoShuffleLandmarks = false;
+          this.sync();
+          this.cb.onChange('geometry', false);
+        });
 
-      stepper.append(btnMinus, valSpan, btnPlus);
-      row.append(name, stepper);
-      list.appendChild(row);
+        btnPlus.addEventListener('click', () => {
+          const next = Math.min(4, (this.config.landmarkCounts[item.key] ?? 0) + 1);
+          this.config.landmarkCounts[item.key] = next;
+          this.config.enabledBuildings[item.key] = next > 0;
+          this.config.autoShuffleLandmarks = false;
+          this.sync();
+          this.cb.onChange('geometry', false);
+        });
+
+        stepper.append(btnMinus, valSpan, btnPlus);
+        row.append(name, stepper);
+        list.appendChild(row);
+      }
+
+      gList.appendChild(list);
     }
-
-    wrap.append(header, quick, list);
-    parent.appendChild(wrap);
   }
 
   private addBackgroundBuildingPicker(parent: HTMLElement): void {
@@ -938,7 +1270,6 @@ export class ControlsPanel {
 
     const select = document.createElement('select');
     const opts: { value: CityScale; label: string }[] = [
-      { value: 'village', label: 'Деревня — Blood Lodge (155×115)' },
       { value: 'small', label: 'Малый город (180×122)' },
       { value: 'large', label: 'Большой город (220×150)' },
       { value: 'huge', label: 'Огромный порт-крепость (265×175)' },
@@ -1282,4 +1613,192 @@ export class ControlsPanel {
     row.append(btnReset, btnSave, btnLoad, btnWatabou);
     parent.appendChild(row);
   }
+
+  private addLocalTexturesFolderPicker(parent: HTMLElement): void {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row';
+
+    const status = document.createElement('div');
+    status.className = 'tex-status-badge';
+    this.textureStatusEl = status;
+    this.refreshTextureStatus();
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ctrl-action-btn';
+    btn.textContent = '📁 Подхватить папку Textures с ПК (PNG)';
+    btn.title = 'Выбери C:\\Users\\bulba\\Downloads\\Textures — файлы _step_ и .meta игнорируются автоматически';
+
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.accept = '.png,.webp,.jpg,.jpeg';
+    input.setAttribute('webkitdirectory', '');
+    input.setAttribute('directory', '');
+    input.style.display = 'none';
+
+    btn.addEventListener('click', () => input.click());
+    input.addEventListener('change', async () => {
+      if (!input.files || input.files.length === 0) return;
+      status.textContent = 'Загружаем текстуры из папки...';
+      const st = await loadCustomTexturesFromFiles(input.files);
+      this.refreshTextureStatus();
+      if (st.loaded > 0) {
+        this.cb.onChange('render', false);
+      }
+      input.value = '';
+    });
+
+    row.append(status, btn, input);
+    parent.appendChild(row);
+  }
+
+
+  private addCalendarStatusAndPlay(parent: HTMLElement): void {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row';
+
+    const badge = document.createElement('div');
+    badge.className = 'cal-status-badge';
+
+    const updateBadge = () => {
+      const dt = formatCalendarDate(this.config.dayOfYear);
+      const tm = formatTimeOfDay(this.config.timeOfDay);
+      const s = SEASON_LABELS_RU[getSeasonForConfig(this.config)];
+      const w = WEATHER_LABELS_RU[resolveEffectiveWeather(this.config)];
+      badge.textContent = `${dt} (${s}) • ${tm} • ${w}`;
+    };
+    updateBadge();
+    this.updaters.push(updateBadge);
+
+    const btnPlay = document.createElement('button');
+    btnPlay.type = 'button';
+    btnPlay.className = 'ctrl-action-btn';
+    btnPlay.textContent = '▶ Запустить ход времени (365 дней / день-ночь)';
+    btnPlay.addEventListener('click', () => {
+      const playing = this.cb.onToggleTimePlay?.() ?? false;
+      btnPlay.textContent = playing
+        ? '⏸ Пауза хода времени'
+        : '▶ Запустить ход времени (365 дней / день-ночь)';
+    });
+
+    row.append(badge, btnPlay);
+    parent.appendChild(row);
+  }
+
+  private addTimeQuickButtons(parent: HTMLElement): void {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row preset-grid';
+    const presets: { label: string; hour: number }[] = [
+      { label: '🌅 Утро', hour: 6.5 },
+      { label: '☀️ День', hour: 13.5 },
+      { label: '🌇 Закат', hour: 18.75 },
+      { label: '🌙 Ночь', hour: 23.0 },
+    ];
+    for (const p of presets) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'preset-btn';
+      b.textContent = p.label;
+      b.addEventListener('click', () => {
+        this.config.timeOfDay = p.hour;
+        this.sync();
+        this.cb.onChange('render', false);
+      });
+      row.appendChild(b);
+    }
+    parent.appendChild(row);
+  }
+
+
+  private addSeasonQuickButtons(parent: HTMLElement): void {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row preset-grid';
+    const seasons: { label: string; day: number }[] = [
+      { label: '🌱 Весна', day: 105 },
+      { label: '☀️ Лето', day: 195 },
+      { label: '🍂 Осень', day: 285 },
+      { label: '❄️ Зима', day: 15 },
+    ];
+    for (const s of seasons) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'preset-btn';
+      b.textContent = s.label;
+      b.addEventListener('click', () => {
+        this.config.seasonMode = 'auto';
+        this.config.dayOfYear = s.day;
+        this.sync();
+        this.cb.onChange('render', false);
+      });
+      row.appendChild(b);
+    }
+    parent.appendChild(row);
+  }
+
+  private addDayStepButtons(parent: HTMLElement): void {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row preset-grid';
+    const steps: { label: string; delta: number }[] = [
+      { label: '−7 дн', delta: -7 },
+      { label: '−1 дн', delta: -1 },
+      { label: '+1 дн', delta: 1 },
+      { label: '+7 дн', delta: 7 },
+      { label: '+30 дн', delta: 30 },
+    ];
+    for (const st of steps) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'preset-btn';
+      b.textContent = st.label;
+      b.addEventListener('click', () => {
+        const cur = this.config.dayOfYear ?? 172;
+        this.config.dayOfYear = ((cur - 1 + st.delta + 3650) % 365) + 1;
+        this.sync();
+        this.cb.onChange('render', false);
+      });
+      row.appendChild(b);
+    }
+    parent.appendChild(row);
+  }
+
+
+  private addGmSandboxTools(parent: HTMLElement): void {
+    const row = document.createElement('div');
+    row.className = 'ctrl-row';
+
+    const btnGrid = document.createElement('div');
+    btnGrid.className = 'preset-grid';
+
+    const outBox = document.createElement('div');
+    outBox.className = 'gm-roll-box hidden';
+
+    const btnRumor = document.createElement('button');
+    btnRumor.type = 'button';
+    btnRumor.className = 'preset-btn';
+    btnRumor.textContent = '🗣️ Случайный слух';
+    btnRumor.addEventListener('click', () => {
+      const rum = GM_RUMORS_POOL[Math.floor(Math.random() * GM_RUMORS_POOL.length)];
+      outBox.classList.remove('hidden');
+      outBox.innerHTML = `<strong>🗣️ Городской слух:</strong><br>${rum}`;
+    });
+
+    const btnEnc = document.createElement('button');
+    btnEnc.type = 'button';
+    btnEnc.className = 'preset-btn';
+    btnEnc.textContent = '⚔️ Столкновение (d6/2d6)';
+    btnEnc.addEventListener('click', () => {
+      const ev = rollGmEncounterEvent();
+      outBox.classList.remove('hidden');
+      outBox.innerHTML =
+        `<strong>⚔️ Городское столкновение:</strong><br>${ev.text}` +
+        `<div class="gm-roll-meta">Дистанция (d6=${ev.distRoll}): <b>${ev.distLabel}</b><br>` +
+        `Реакция (2d6=${ev.reactRoll}): <b>${ev.reactLabel}</b></div>`;
+    });
+
+    btnGrid.append(btnRumor, btnEnc);
+    row.append(btnGrid, outBox);
+    parent.appendChild(row);
+  }
+
 }

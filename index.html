@@ -17,6 +17,13 @@
 
       <main id="viewport">
         <canvas id="map-canvas"></canvas>
+        <aside id="theme-drawer" class="theme-drawer hidden">
+          <div class="td-header">
+            <strong>🎨 Темы, Погода и ГМ-слои</strong>
+            <button type="button" id="btn-close-theme-drawer" title="Закрыть панель">×</button>
+          </div>
+          <div id="theme-controls-root"></div>
+        </aside>
         <div id="hud">
           <span id="hud-info">110×60 клеток • 7040×3840 px</span>
           <div class="hud-actions">
